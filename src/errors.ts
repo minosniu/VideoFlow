@@ -7,6 +7,9 @@ export const EXIT_CODE = {
   MISSING_CAS_OBJECT: 6,
   CORRUPT_SNAPSHOT: 7,
   SNAPSHOT_NOT_FOUND: 8,
+  WORKFLOW_PARSE: 9,
+  GIT: 10,
+  AGENT_CLI: 11,
 } as const;
 
 export class VideoFlowError extends Error {
@@ -107,5 +110,26 @@ export class SnapshotNotFoundError extends VideoFlowError {
       'SNAPSHOT_NOT_FOUND',
     );
     this.snapshotId = snapshotId;
+  }
+}
+
+export class WorkflowParseError extends VideoFlowError {
+  readonly line: number;
+
+  constructor(message: string, line: number) {
+    super(`line ${line}: ${message}`, EXIT_CODE.WORKFLOW_PARSE, 'WORKFLOW_PARSE');
+    this.line = line;
+  }
+}
+
+export class GitError extends VideoFlowError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.GIT, 'GIT', options);
+  }
+}
+
+export class AgentCliError extends VideoFlowError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.AGENT_CLI, 'AGENT_CLI', options);
   }
 }
