@@ -14,7 +14,6 @@ import {
   assertCasDigest,
   assertPosixRelativePath,
   isPathEqualOrInside,
-  resolvePathInsideDir,
   resolveThroughExistingAncestor,
 } from './paths.js';
 import type {
@@ -87,6 +86,80 @@ export function classifyWorkspacePath(relPosix: string): PathClass {
   return 'stateFiles';
 }
 
+function assignNormalized(
+  out: Record<string, CasDigest>,
+  rel: string,
+  digest: CasDigest,
+): void {
+  const existing = out[rel];
+  if (existing !== undefined && existing !== digest) {
+    throw new InvalidPathError(`Conflicting target entries for ${rel}`);
+  }
+  out[rel] = digest;
+}
+
+export function normalizeTargetMaps(
+  targetStateFiles: Record<string, CasDigest>,
+  targetAssets: Record<string, CasDigest>,
+): WorkspaceMaps {
+  const stateFiles: Record<string, CasDigest> = {};
+  const assets: Record<string, CasDigest> = {};
+
+  for (const [raw, digest] of Object.entries(targetStateFiles)) {
+    if (digest === undefined) {
+      continue;
+    }
+    const rel = assertPosixRelativePath(raw);
+    const cls = classifyWorkspacePath(rel);
+    if (cls !== 'stateFiles') {
+      throw new InvalidPathError(
+        cls === 'ignore'
+          ? `Path is ignored and cannot be synced: ${raw}`
+          : `Path must be a state file, not an asset: ${raw}`,
+      );
+    }
+    assignNormalized(stateFiles, rel, digest);
+  }
+
+  for (const [raw, digest] of Object.entries(targetAssets)) {
+    if (digest === undefined) {
+      continue;
+    }
+    const rel = assertPosixRelativePath(raw);
+    const cls = classifyWorkspacePath(rel);
+    if (cls !== 'assets') {
+      throw new InvalidPathError(
+        cls === 'ignore'
+          ? `Path is ignored and cannot be synced: ${raw}`
+          : `Path must be an asset, not a state file: ${raw}`,
+      );
+    }
+    assignNormalized(assets, rel, digest);
+  }
+
+  return { stateFiles: sortRecord(stateFiles), assets: sortRecord(assets) };
+}
+
+function posixRelFromRoot(root: string, abs: string): string {
+  const rel = path.relative(root, abs);
+  return rel.split(path.sep).join('/');
+}
+
+function workspaceMapsDirty(
+  maps: WorkspaceMaps,
+  head: Snapshot | null,
+): boolean {
+  if (head === null) {
+    return (
+      Object.keys(maps.stateFiles).length + Object.keys(maps.assets).length > 0
+    );
+  }
+  return (
+    !mapsEqual(maps.stateFiles, head.stateFiles) ||
+    !mapsEqual(maps.assets, head.assets)
+  );
+}
+
 export function assertSnapshotId(id: string): void {
   if (!SNAPSHOT_ID_PATTERN.test(id)) {
     throw new InvalidIdError(
@@ -122,22 +195,34 @@ export function projectMetadataPath(projectDir: string): string {
   return path.join(projectDir, '.vf', 'project.json');
 }
 
+function isEnoent(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as NodeJS.ErrnoException).code === 'ENOENT'
+  );
+}
+
 function atomicWriteFile(filePath: string, contents: string, mode?: number): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = path.join(
     path.dirname(filePath),
     `.${path.basename(filePath)}.${randomUUID()}.tmp`,
   );
-  const fd = fs.openSync(tmpPath, 'w');
   try {
-    fs.writeFileSync(fd, contents);
-    fs.fsyncSync(fd);
-  } catch (err) {
+    const fd = fs.openSync(tmpPath, 'w');
     try {
+      fs.writeFileSync(fd, contents);
+      fs.fsyncSync(fd);
+    } finally {
       fs.closeSync(fd);
-    } catch {
-      // already failed
     }
+    if (mode !== undefined) {
+      fs.chmodSync(tmpPath, mode);
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
     try {
       fs.unlinkSync(tmpPath);
     } catch {
@@ -145,11 +230,6 @@ function atomicWriteFile(filePath: string, contents: string, mode?: number): voi
     }
     throw err;
   }
-  fs.closeSync(fd);
-  if (mode !== undefined) {
-    fs.chmodSync(tmpPath, mode);
-  }
-  fs.renameSync(tmpPath, filePath);
 }
 
 function writeImmutableJson(filePath: string, data: unknown): void {
@@ -299,6 +379,7 @@ export function writeSnapshotRecord(
 export function walkWorkspaceFiles(
   projectDir: string,
   onFile: (relPosix: string, absPath: string) => void,
+  onDirSymlink?: (relPosix: string, absPath: string) => void,
 ): void {
   const realRoot = resolveThroughExistingAncestor(projectDir);
 
@@ -316,24 +397,41 @@ export function walkWorkspaceFiles(
       const lst = fs.lstatSync(childAbs);
 
       if (lst.isSymbolicLink()) {
-        const resolved = resolveThroughExistingAncestor(childAbs);
+        let resolved: string;
+        try {
+          resolved = resolveThroughExistingAncestor(childAbs);
+        } catch (err) {
+          throw new InvalidPathError(
+            `Cannot resolve symlink ${childRel}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
         if (!isPathEqualOrInside(resolved, realRoot)) {
           throw new InvalidPathError(
             `Path escapes the workspace: ${childRel} -> ${resolved}`,
           );
         }
-        const followed = fs.statSync(childAbs);
+        const targetRel = posixRelFromRoot(realRoot, resolved);
+        if (classifyWorkspacePath(targetRel) === 'ignore') {
+          throw new InvalidPathError(
+            `Symlink targets an ignored path: ${childRel} -> ${targetRel}`,
+          );
+        }
+
+        let followed: fs.Stats;
+        try {
+          followed = fs.statSync(childAbs);
+        } catch (err) {
+          if (isEnoent(err)) {
+            throw new InvalidPathError(`Dangling symlink: ${childRel}`);
+          }
+          throw err;
+        }
+
         if (followed.isDirectory()) {
-          const key = `${followed.dev}:${followed.ino}`;
-          if (seen.has(key)) {
-            continue;
-          }
-          if (classifyWorkspacePath(childRel) === 'ignore') {
-            continue;
-          }
-          seen.add(key);
-          walk(childAbs, childRel, seen);
-        } else if (followed.isFile()) {
+          onDirSymlink?.(assertPosixRelativePath(childRel), childAbs);
+          continue;
+        }
+        if (followed.isFile()) {
           if (classifyWorkspacePath(childRel) === 'ignore') {
             continue;
           }
@@ -411,16 +509,7 @@ export async function isWorkspaceDirty(
   projectDir: string,
   head: Snapshot | null,
 ): Promise<boolean> {
-  const maps = await hashWorkspace(projectDir);
-  if (head === null) {
-    return (
-      Object.keys(maps.stateFiles).length + Object.keys(maps.assets).length > 0
-    );
-  }
-  return (
-    !mapsEqual(maps.stateFiles, head.stateFiles) ||
-    !mapsEqual(maps.assets, head.assets)
-  );
+  return workspaceMapsDirty(await hashWorkspace(projectDir), head);
 }
 
 export function diffAssets(
@@ -502,9 +591,10 @@ export async function syncWorkspace(
   targetStateFiles: Record<string, CasDigest>,
   targetAssets: Record<string, CasDigest>,
 ): Promise<void> {
+  const maps = normalizeTargetMaps(targetStateFiles, targetAssets);
   const finalMap: Record<string, CasDigest> = {
-    ...targetStateFiles,
-    ...targetAssets,
+    ...maps.stateFiles,
+    ...maps.assets,
   };
 
   const missing: CasDigest[] = [];
@@ -525,11 +615,17 @@ export async function syncWorkspace(
   const realRoot = resolveThroughExistingAncestor(projectDir);
   const keep = new Set(Object.keys(finalMap));
   const toDelete: string[] = [];
-  walkWorkspaceFiles(projectDir, (rel, abs) => {
-    if (!keep.has(rel)) {
+  walkWorkspaceFiles(
+    projectDir,
+    (rel, abs) => {
+      if (!keep.has(rel)) {
+        toDelete.push(abs);
+      }
+    },
+    (_rel, abs) => {
       toDelete.push(abs);
-    }
-  });
+    },
+  );
   for (const abs of toDelete) {
     fs.unlinkSync(abs);
   }
@@ -542,12 +638,10 @@ export async function syncWorkspace(
     const dest = absFromPosix(realRoot, rel);
     if (fs.existsSync(dest)) {
       const st = fs.lstatSync(dest);
-      if (st.isFile() || st.isSymbolicLink()) {
-        if (st.isFile()) {
-          const current = await hashFile(dest);
-          if (current === digest) {
-            continue;
-          }
+      if (st.isFile()) {
+        const current = await hashFile(dest);
+        if (current === digest) {
+          continue;
         }
       }
     }
@@ -589,14 +683,95 @@ export async function planCheckout(
   const head = meta.headSnapshotId
     ? readSnapshot(projectDir, meta.headSnapshotId)
     : null;
-  const dirty = await isWorkspaceDirty(projectDir, head);
-  const target = readSnapshot(projectDir, targetSnapId);
   const current = await hashWorkspace(projectDir);
+  const target = readSnapshot(projectDir, targetSnapId);
   return {
-    dirty,
+    dirty: workspaceMapsDirty(current, head),
     target,
     diffs: diffAssets(current.assets, target.assets),
   };
+}
+
+function metadataAfterCheckout(
+  meta: ProjectMetadata,
+  headSnapshotId: string,
+  currentStage: string,
+  updatedAt: string,
+): ProjectMetadata {
+  return {
+    id: meta.id,
+    workflowId: meta.workflowId,
+    workflowCommit: meta.workflowCommit,
+    headSnapshotId,
+    currentStage,
+    status: 'active',
+    createdAt: meta.createdAt,
+    updatedAt,
+  };
+}
+
+async function ingestMissingForceAssets(
+  projectDir: string,
+  cas: CasStore,
+  maps: WorkspaceMaps,
+): Promise<void> {
+  const realRoot = resolveThroughExistingAncestor(projectDir);
+  const pendingPuts: string[] = [];
+  const missing: CasDigest[] = [];
+  const seenMissing = new Set<CasDigest>();
+
+  const noteMissing = (digest: CasDigest): void => {
+    if (!seenMissing.has(digest)) {
+      missing.push(digest);
+      seenMissing.add(digest);
+    }
+  };
+
+  for (const digest of Object.values(maps.stateFiles)) {
+    if (digest === undefined) {
+      continue;
+    }
+    if (!cas.exists(digest)) {
+      noteMissing(digest);
+    }
+  }
+
+  for (const [rel, digest] of Object.entries(maps.assets)) {
+    if (digest === undefined) {
+      continue;
+    }
+    if (cas.exists(digest)) {
+      continue;
+    }
+    const abs = absFromPosix(realRoot, rel);
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(abs);
+    } catch (err) {
+      if (isEnoent(err)) {
+        noteMissing(digest);
+        continue;
+      }
+      throw err;
+    }
+    if (!st.isFile() || st.isSymbolicLink()) {
+      noteMissing(digest);
+      continue;
+    }
+    const actual = await hashFile(abs);
+    if (actual !== digest) {
+      noteMissing(digest);
+      continue;
+    }
+    pendingPuts.push(abs);
+  }
+
+  if (missing.length > 0) {
+    throw new MissingCasObjectError(missing);
+  }
+  for (const abs of pendingPuts) {
+    await cas.put(abs);
+  }
 }
 
 export async function applyCheckout(
@@ -616,34 +791,20 @@ export async function applyCheckout(
   }
 
   const target = readSnapshot(projectDir, targetSnapId);
+  const maps = normalizeTargetMaps(target.stateFiles, targetAssets);
 
   if (opts.force) {
-    for (const [rel, digest] of Object.entries(targetAssets)) {
-      if (digest === undefined) {
-        continue;
-      }
-      if (!cas.exists(digest)) {
-        const abs = resolvePathInsideDir(projectDir, rel);
-        const actual = await cas.put(abs);
-        if (actual !== digest) {
-          throw new MissingCasObjectError(
-            [digest],
-            `Kept file ${rel} hashed to ${actual}, not ${digest}.`,
-          );
-        }
-      }
-    }
+    await ingestMissingForceAssets(projectDir, cas, maps);
   }
 
-  await syncWorkspace(projectDir, cas, target.stateFiles, targetAssets);
+  await syncWorkspace(projectDir, cas, maps.stateFiles, maps.assets);
 
-  if (mapsEqual(targetAssets, target.assets)) {
-    writeProjectMetadata(projectDir, {
-      ...meta,
-      headSnapshotId: target.id,
-      currentStage: target.currentStage,
-      updatedAt: new Date().toISOString(),
-    });
+  if (mapsEqual(maps.assets, target.assets)) {
+    const updatedAt = new Date().toISOString();
+    writeProjectMetadata(
+      projectDir,
+      metadataAfterCheckout(meta, target.id, target.currentStage, updatedAt),
+    );
     return { headSnapshotId: target.id, snapshot: target, derived: false };
   }
 
@@ -653,14 +814,17 @@ export async function applyCheckout(
     workflowId: target.workflowId,
     workflowCommit: target.workflowCommit,
     currentStage: target.currentStage,
-    stateFiles: target.stateFiles,
-    assets: targetAssets,
+    stateFiles: maps.stateFiles,
+    assets: maps.assets,
   });
-  writeProjectMetadata(projectDir, {
-    ...meta,
-    headSnapshotId: derived.id,
-    currentStage: target.currentStage,
-    updatedAt: derived.createdAt,
-  });
+  writeProjectMetadata(
+    projectDir,
+    metadataAfterCheckout(
+      meta,
+      derived.id,
+      target.currentStage,
+      derived.createdAt,
+    ),
+  );
   return { headSnapshotId: derived.id, snapshot: derived, derived: true };
 }

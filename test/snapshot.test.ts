@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { FilesystemCasStore } from '../src/cas.js';
-import { DirtyWorkspaceError, MissingCasObjectError } from '../src/errors.js';
+import {
+  DirtyWorkspaceError,
+  InvalidPathError,
+  MissingCasObjectError,
+} from '../src/errors.js';
 import {
   applyCheckout,
   classifyWorkspacePath,
@@ -12,6 +16,7 @@ import {
   diffAssets,
   hashWorkspace,
   loadProjectMetadata,
+  planCheckout,
   snapshotFilePath,
   syncWorkspace,
   writeProjectMetadata,
@@ -264,6 +269,199 @@ describe('dirty guard, missing CAS abort, and .vf protection', () => {
     assert.equal(readRel(projectDir, 'assets/a.bin'), 'alpha');
     assert.equal(readRel(projectDir, '.vf/marker.txt'), markerBefore);
     assert.ok(fs.existsSync(path.join(projectDir, '.vf', 'snapshots')));
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe('syncWorkspace path validation', () => {
+  it('rejects ignored and mismatched paths before any disk change', async () => {
+    const home = makeTempDir('vf-path-guard-');
+    const { projectDir, cas } = initProject(home);
+    writeRel(projectDir, 'brief.txt', 'hi');
+    writeRel(projectDir, 'assets/keep.bin', 'keep');
+    const s1 = await createSnapshot(projectDir, cas, 'v1');
+    const briefDigest = s1.stateFiles['brief.txt'];
+    assert.ok(briefDigest);
+    const projectJsonBefore = fs.readFileSync(
+      path.join(projectDir, '.vf', 'project.json'),
+      'utf8',
+    );
+    const keepBefore = readRel(projectDir, 'assets/keep.bin');
+
+    await assert.rejects(
+      () =>
+        syncWorkspace(projectDir, cas, s1.stateFiles, {
+          '.vf/project.json': briefDigest,
+        }),
+      InvalidPathError,
+    );
+    assert.equal(
+      fs.readFileSync(path.join(projectDir, '.vf', 'project.json'), 'utf8'),
+      projectJsonBefore,
+    );
+    assert.equal(readRel(projectDir, 'assets/keep.bin'), keepBefore);
+
+    await assert.rejects(
+      () =>
+        syncWorkspace(projectDir, cas, s1.stateFiles, {
+          '../escape.txt': briefDigest,
+        }),
+      InvalidPathError,
+    );
+    assert.equal(readRel(projectDir, 'assets/keep.bin'), keepBefore);
+    assert.equal(existsRel(projectDir, 'brief.txt'), true);
+
+    await assert.rejects(
+      () =>
+        syncWorkspace(projectDir, cas, s1.stateFiles, {
+          'brief.txt': briefDigest,
+        }),
+      InvalidPathError,
+    );
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('normalizes ./ prefixes so keep-set matching still works', async () => {
+    const home = makeTempDir('vf-norm-');
+    const { projectDir, cas } = initProject(home);
+    writeRel(projectDir, 'brief.txt', 'hi');
+    writeRel(projectDir, 'assets/voice.wav', 'v1');
+    const s1 = await createSnapshot(projectDir, cas, 'v1');
+    const voice = s1.assets['assets/voice.wav'];
+    assert.ok(voice);
+    await syncWorkspace(projectDir, cas, s1.stateFiles, {
+      './assets/voice.wav': voice,
+    });
+    assert.equal(readRel(projectDir, 'assets/voice.wav'), 'v1');
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe('applyCheckout force ingest safety', () => {
+  it('throws MissingCasObjectError when a historical object and workspace file are both missing', async () => {
+    const home = makeTempDir('vf-force-enoent-');
+    const { projectDir, cas } = initProject(home);
+    writeRel(projectDir, 'brief.txt', 'v1');
+    writeRel(projectDir, 'assets/v1.bin', 'historical');
+    const s1 = await createSnapshot(projectDir, cas, 'v1');
+    const digest = s1.assets['assets/v1.bin'];
+    assert.ok(digest);
+    fs.unlinkSync(cas.objectPath(digest));
+    fs.unlinkSync(path.join(projectDir, 'assets', 'v1.bin'));
+    await assert.rejects(
+      () => applyCheckout(projectDir, cas, s1.id, s1.assets, { force: true }),
+      MissingCasObjectError,
+    );
+    assert.equal(cas.exists(digest), false);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('does not put mismatched dirty bytes into CAS when a historical object is missing', async () => {
+    const home = makeTempDir('vf-force-mismatch-');
+    const { projectDir, cas } = initProject(home);
+    writeRel(projectDir, 'brief.txt', 'v1');
+    writeRel(projectDir, 'assets/v1.bin', 'historical');
+    const s1 = await createSnapshot(projectDir, cas, 'v1');
+    const digest = s1.assets['assets/v1.bin'];
+    assert.ok(digest);
+    fs.unlinkSync(cas.objectPath(digest));
+    writeRel(projectDir, 'assets/v1.bin', 'dirty-v2');
+    const dirtyDigest = (await hashWorkspace(projectDir)).assets['assets/v1.bin'];
+    assert.ok(dirtyDigest);
+    assert.notEqual(dirtyDigest, digest);
+
+    await assert.rejects(
+      () => applyCheckout(projectDir, cas, s1.id, s1.assets, { force: true }),
+      MissingCasObjectError,
+    );
+    assert.equal(cas.exists(digest), false);
+    assert.equal(cas.exists(dirtyDigest), false);
+    assert.equal(readRel(projectDir, 'assets/v1.bin'), 'dirty-v2');
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe('workspace symlink containment', () => {
+  it('rejects a symlink into .vf and leaves snapshot files intact', async () => {
+    const home = makeTempDir('vf-link-vf-');
+    const { projectDir, cas } = initProject(home);
+    writeRel(projectDir, 'brief.txt', 'v1');
+    writeRel(projectDir, 'assets/a.bin', 'a1');
+    const s1 = await createSnapshot(projectDir, cas, 'v1');
+    const snapPath = snapshotFilePath(projectDir, s1.id);
+    const snapBefore = fs.readFileSync(snapPath);
+    const projectBefore = fs.readFileSync(
+      path.join(projectDir, '.vf', 'project.json'),
+    );
+    fs.symlinkSync('../.vf', path.join(projectDir, 'assets', 'vflink'));
+
+    await assert.rejects(
+      () => syncWorkspace(projectDir, cas, s1.stateFiles, s1.assets),
+      InvalidPathError,
+    );
+    assert.deepEqual(fs.readFileSync(snapPath), snapBefore);
+    assert.deepEqual(
+      fs.readFileSync(path.join(projectDir, '.vf', 'project.json')),
+      projectBefore,
+    );
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('rejects a dangling in-workspace symlink without crashing', async () => {
+    const home = makeTempDir('vf-dangling-');
+    const { projectDir, cas } = initProject(home);
+    writeRel(projectDir, 'brief.txt', 'v1');
+    writeRel(projectDir, 'assets/a.bin', 'a1');
+    const s1 = await createSnapshot(projectDir, cas, 'v1');
+    fs.symlinkSync('./missing.bin', path.join(projectDir, 'assets', 'dangling.bin'));
+    await assert.rejects(
+      () => hashWorkspace(projectDir),
+      InvalidPathError,
+    );
+    await assert.rejects(
+      () => syncWorkspace(projectDir, cas, s1.stateFiles, s1.assets),
+      InvalidPathError,
+    );
+    assert.equal(readRel(projectDir, 'assets/a.bin'), 'a1');
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('unlinks a directory symlink instead of deleting files through it', async () => {
+    const home = makeTempDir('vf-dirlink-');
+    const { projectDir, cas } = initProject(home);
+    writeRel(projectDir, 'brief.txt', 'v1');
+    writeRel(projectDir, 'assets/keep/keep.bin', 'keep-bytes');
+    const s1 = await createSnapshot(projectDir, cas, 'v1');
+    fs.symlinkSync('keep', path.join(projectDir, 'assets', 'alias'));
+    await syncWorkspace(projectDir, cas, s1.stateFiles, s1.assets);
+    assert.equal(readRel(projectDir, 'assets/keep/keep.bin'), 'keep-bytes');
+    assert.equal(
+      fs.existsSync(path.join(projectDir, 'assets', 'alias')),
+      false,
+    );
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe('applyCheckout completed status reset', () => {
+  it('sets status back to active and omits completedAt', async () => {
+    const home = makeTempDir('vf-completed-');
+    const { projectDir, cas } = initProject(home);
+    writeRel(projectDir, 'brief.txt', 'v1');
+    writeRel(projectDir, 'assets/a.bin', 'a1');
+    const s1 = await createSnapshot(projectDir, cas, 'v1');
+    writeProjectMetadata(projectDir, {
+      ...loadProjectMetadata(projectDir),
+      status: 'completed',
+      completedAt: '2026-01-02T00:00:00Z',
+    });
+    await applyCheckout(projectDir, cas, s1.id, s1.assets, { force: true });
+    const meta = loadProjectMetadata(projectDir);
+    assert.equal(meta.status, 'active');
+    assert.equal(meta.completedAt, undefined);
+    assert.equal(meta.headSnapshotId, s1.id);
+    const plan = await planCheckout(projectDir, s1.id);
+    assert.equal(plan.dirty, false);
     fs.rmSync(home, { recursive: true, force: true });
   });
 });

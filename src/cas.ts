@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
-import { CorruptSnapshotError } from './errors.js';
+import { CorruptSnapshotError, MissingCasObjectError } from './errors.js';
 import { assertCasDigest, isCasDigest } from './paths.js';
 import type { CasDigest, GcResult } from './types.js';
 
@@ -179,7 +179,7 @@ export class FilesystemCasStore implements CasStore {
   materialize(digest: CasDigest, destPath: string): void {
     const src = this.objectPath(digest);
     if (!this.exists(digest)) {
-      throw new Error(`CAS object is missing: ${digest}`);
+      throw new MissingCasObjectError([digest]);
     }
 
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -220,7 +220,11 @@ export class FilesystemCasStore implements CasStore {
         }
         const bucket = path.join(shaRoot, ab.name);
         for (const entry of fs.readdirSync(bucket, { withFileTypes: true })) {
-          if (!entry.isFile() || !/^[0-9a-f]{64}$/.test(entry.name)) {
+          if (
+            !entry.isFile() ||
+            !/^[0-9a-f]{64}$/.test(entry.name) ||
+            !entry.name.startsWith(ab.name)
+          ) {
             continue;
           }
           const digest = digestFromHex(entry.name);

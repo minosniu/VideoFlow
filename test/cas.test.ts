@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { FilesystemCasStore, hashFile } from '../src/cas.js';
-import { CorruptSnapshotError } from '../src/errors.js';
+import { CorruptSnapshotError, MissingCasObjectError } from '../src/errors.js';
 import type { CasDigest } from '../src/types.js';
 
 function makeTempDir(prefix: string): string {
@@ -95,6 +95,14 @@ describe('FilesystemCasStore', () => {
     fs.rmSync(fallbackHome, { recursive: true, force: true });
   });
 
+  it('throws MissingCasObjectError when materializing a missing digest', async () => {
+    const missing = `sha256:${'f'.repeat(64)}` as CasDigest;
+    assert.throws(
+      () => cas.materialize(missing, path.join(home, 'nope.txt')),
+      MissingCasObjectError,
+    );
+  });
+
   it('falls back from CoW clone on EXDEV', async () => {
     const fallbackHome = makeTempDir('vf-cas-exdev-');
     const fallbackCas = new FilesystemCasStore(fallbackHome, {
@@ -170,5 +178,37 @@ describe('CAS gc', { concurrency: false }, () => {
     assert.throws(() => cas.gc({ dryRun: false }), CorruptSnapshotError);
     assert.ok(cas.exists(extraDigest));
     assert.ok(cas.exists(liveDigest));
+  });
+});
+
+describe('CAS gc prefix guard', () => {
+  it('ignores 64-hex objects stored in the wrong sha256 bucket', async () => {
+    const home = makeTempDir('vf-cas-prefix-');
+    const cas = new FilesystemCasStore(home);
+    const src = path.join(home, 'live.txt');
+    writeFile(src, 'prefix-live');
+    const digest = await cas.put(src);
+    const hex = digest.slice('sha256:'.length);
+    const wrongBucket = path.join(cas.shaRoot(), hex.startsWith('00') ? 'ff' : '00');
+    fs.mkdirSync(wrongBucket, { recursive: true });
+    const misplaced = path.join(wrongBucket, hex);
+    fs.copyFileSync(cas.objectPath(digest), misplaced);
+
+    const snapDir = path.join(home, 'projects', 'demo', '.vf', 'snapshots');
+    fs.mkdirSync(snapDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(snapDir, 'snap-20260101-000000-bbbb.json'),
+      JSON.stringify({
+        id: 'snap-20260101-000000-bbbb',
+        stateFiles: { 'brief.txt': digest },
+        assets: {},
+      }),
+    );
+
+    const result = cas.gc({ dryRun: false });
+    assert.equal(result.orphans.includes(digest), false);
+    assert.ok(fs.existsSync(misplaced));
+    assert.ok(cas.exists(digest));
+    fs.rmSync(home, { recursive: true, force: true });
   });
 });
