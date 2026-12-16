@@ -1,0 +1,32 @@
+{
+  "name": "videoflow",
+  "version": "0.1.0",
+  "description": "Lightweight workflow, snapshot, and CAS layer for OpenMontage-compatible video projects",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "vf": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'"
+  },
+  "files": [
+    "dist",
+    "workflows"
+  ],
+  "license": "UNLICENSED",
+  "dependencies": {
+    "mdast-util-from-markdown": "^2.0.2",
+    "picomatch": "^4.0.3",
+    "yaml": "^2.8.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/picomatch": "^4.0.2",
+    "typescript": "^5.9.3"
+  }
+}
