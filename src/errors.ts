@@ -3,6 +3,10 @@ export const EXIT_CODE = {
   HOME_INSIDE_REPO: 2,
   CONFIG: 3,
   VALIDATION: 4,
+  DIRTY_WORKSPACE: 5,
+  MISSING_CAS_OBJECT: 6,
+  CORRUPT_SNAPSHOT: 7,
+  SNAPSHOT_NOT_FOUND: 8,
 } as const;
 
 export class VideoFlowError extends Error {
@@ -56,5 +60,52 @@ export class InvalidIdError extends VideoFlowError {
 export class InvalidPathError extends VideoFlowError {
   constructor(message: string) {
     super(message, EXIT_CODE.VALIDATION, 'INVALID_PATH');
+  }
+}
+
+export class DirtyWorkspaceError extends VideoFlowError {
+  constructor(message = 'Workspace has unsaved changes. Run vf snap first, or pass --force.') {
+    super(message, EXIT_CODE.DIRTY_WORKSPACE, 'DIRTY_WORKSPACE');
+  }
+}
+
+export class MissingCasObjectError extends VideoFlowError {
+  readonly digests: string[];
+
+  constructor(digests: string[], message?: string) {
+    super(
+      message ??
+        `Missing CAS object(s): ${digests.join(', ')}. Aborting before any workspace change.`,
+      EXIT_CODE.MISSING_CAS_OBJECT,
+      'MISSING_CAS_OBJECT',
+    );
+    this.digests = digests;
+  }
+}
+
+export class CorruptSnapshotError extends VideoFlowError {
+  readonly source: string;
+
+  constructor(source: string, options?: { cause?: unknown }) {
+    super(
+      `Snapshot is unreadable or invalid: ${source}. GC aborted without deleting objects.`,
+      EXIT_CODE.CORRUPT_SNAPSHOT,
+      'CORRUPT_SNAPSHOT',
+      options,
+    );
+    this.source = source;
+  }
+}
+
+export class SnapshotNotFoundError extends VideoFlowError {
+  readonly snapshotId: string;
+
+  constructor(snapshotId: string) {
+    super(
+      `Snapshot "${snapshotId}" was not found.`,
+      EXIT_CODE.SNAPSHOT_NOT_FOUND,
+      'SNAPSHOT_NOT_FOUND',
+    );
+    this.snapshotId = snapshotId;
   }
 }

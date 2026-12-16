@@ -61,7 +61,18 @@ export function resolveThroughExistingAncestor(
   if (stat.isSymbolicLink()) {
     seen.add(absolute);
     const target = fs.readlinkSync(absolute);
-    const next = path.resolve(path.dirname(absolute), target);
+    const parentDir = path.dirname(absolute);
+    let resolvedParent: string;
+    try {
+      // Relative symlink targets must be resolved against the canonical
+      // parent path. path.resolve(dirname(symlink), target) walks `..`
+      // against the un-canonicalized parent, which is wrong when that
+      // parent is itself a symlink.
+      resolvedParent = fs.realpathSync(parentDir);
+    } catch {
+      resolvedParent = resolveThroughExistingAncestor(parentDir, seen);
+    }
+    const next = path.resolve(resolvedParent, target);
     return resolveThroughExistingAncestor(next, seen);
   }
 
