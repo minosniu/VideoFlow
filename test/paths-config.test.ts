@@ -19,9 +19,10 @@ import {
   assertProjectId,
   assertStageId,
   assertWorkflowId,
+  resolvePathInsideDir,
   resolveThroughExistingAncestor,
 } from '../src/paths.js';
-import { runCli } from '../src/cli.js';
+import { resolveHomeDir, runCli } from '../src/cli.js';
 
 const SHA256_A = `sha256:${'a'.repeat(64)}`;
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -75,6 +76,24 @@ describe('assertHomeOutsideRepo', () => {
     fs.mkdirSync(nested);
     assert.throws(
       () => assertHomeOutsideRepo(nested, repo),
+      HomeInsideRepoError,
+    );
+  });
+
+  it('rejects a home directory named with a .. prefix inside the repo', () => {
+    const dotted = path.join(repo, '..home');
+    fs.mkdirSync(dotted);
+    assert.throws(
+      () => assertHomeOutsideRepo(dotted, repo),
+      HomeInsideRepoError,
+    );
+  });
+
+  it('rejects a dangling symlink whose target is inside the repo', () => {
+    const dangling = path.join(root, 'dangling-home');
+    fs.symlinkSync(path.join(repo, 'future-home'), dangling);
+    assert.throws(
+      () => assertHomeOutsideRepo(dangling, repo),
       HomeInsideRepoError,
     );
   });
@@ -195,6 +214,50 @@ describe('ID and POSIX path validation', () => {
   });
 });
 
+describe('resolvePathInsideDir', () => {
+  let root: string;
+  let project: string;
+
+  before(() => {
+    root = makeTempDir('vf-inside-');
+    project = path.join(root, 'project');
+    fs.mkdirSync(path.join(project, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(project, 'assets', 'a.txt'), 'ok');
+  });
+
+  after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('resolves a POSIX relative path that stays inside the workspace', () => {
+    assert.equal(
+      resolvePathInsideDir(project, 'assets/a.txt'),
+      fs.realpathSync(path.join(project, 'assets', 'a.txt')),
+    );
+  });
+
+  it('rejects a symlink that escapes the workspace', () => {
+    const secret = path.join(root, 'secret.txt');
+    fs.writeFileSync(secret, 'secret');
+    fs.symlinkSync(secret, path.join(project, 'assets', 'link.txt'));
+    assert.throws(
+      () => resolvePathInsideDir(project, 'assets/link.txt'),
+      InvalidPathError,
+    );
+  });
+
+  it('rejects a dangling symlink whose target is outside the workspace', () => {
+    fs.symlinkSync(
+      path.join(root, 'missing-outside.txt'),
+      path.join(project, 'assets', 'dangling.txt'),
+    );
+    assert.throws(
+      () => resolvePathInsideDir(project, 'assets/dangling.txt'),
+      InvalidPathError,
+    );
+  });
+});
+
 describe('loadConfig', () => {
   let home: string;
 
@@ -264,6 +327,21 @@ describe('loadConfig', () => {
     assert.throws(() => loadConfig(badHome), ConfigError);
     fs.rmSync(badHome, { recursive: true, force: true });
   });
+
+  it('does not treat Object.prototype keys as agent profiles', () => {
+    assert.throws(
+      () =>
+        parseConfig({
+          defaultAgent: 'toString',
+          agents: { claude: { cmd: 'claude', args: [] } },
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof ConfigError);
+        assert.match(err.message, /defaultAgent "toString"/);
+        return true;
+      },
+    );
+  });
 });
 
 describe('CLI home/repo guard', () => {
@@ -293,16 +371,29 @@ describe('CLI home/repo guard', () => {
     assert.notEqual(result.exitCode, 0);
     assert.match(result.stderr, /must stay outside/);
   });
+
+  it('treats empty or whitespace VIDEOFLOW_HOME as unset', () => {
+    const userHome = '/tmp/vf-user-home';
+    assert.equal(
+      resolveHomeDir({ VIDEOFLOW_HOME: '' }, userHome),
+      path.join(userHome, '.videoflow'),
+    );
+    assert.equal(
+      resolveHomeDir({ VIDEOFLOW_HOME: '   ' }, userHome),
+      path.join(userHome, '.videoflow'),
+    );
+    assert.equal(
+      resolveHomeDir({ VIDEOFLOW_HOME: '/custom/home' }, userHome),
+      '/custom/home',
+    );
+  });
 });
 
 describe('compiled CLI binary', () => {
   const distCli = path.join(REPO_DIR, 'dist', 'cli.js');
 
-  it('exits 0 for --help when home is outside the repo', (t) => {
-    if (!fs.existsSync(distCli)) {
-      t.skip('dist/cli.js is not built yet');
-      return;
-    }
+  it('exits 0 for --help when home is outside the repo', () => {
+    assert.ok(fs.existsSync(distCli), 'dist/cli.js must exist; npm test builds first');
     const result = spawnSync(process.execPath, [distCli, '--help'], {
       env: {
         ...process.env,
@@ -314,11 +405,8 @@ describe('compiled CLI binary', () => {
     assert.match(result.stdout, /VideoFlow CLI/);
   });
 
-  it('exits non-zero when VIDEOFLOW_HOME is <repo>/tmp-home', (t) => {
-    if (!fs.existsSync(distCli)) {
-      t.skip('dist/cli.js is not built yet');
-      return;
-    }
+  it('exits non-zero when VIDEOFLOW_HOME is <repo>/tmp-home', () => {
+    assert.ok(fs.existsSync(distCli), 'dist/cli.js must exist; npm test builds first');
     const result = spawnSync(process.execPath, [distCli, '--help'], {
       env: {
         ...process.env,
@@ -328,5 +416,35 @@ describe('compiled CLI binary', () => {
     });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /must stay outside/);
+  });
+
+  it('runs and enforces the Home/Repo guard when invoked through a symlink', () => {
+    assert.ok(fs.existsSync(distCli), 'dist/cli.js must exist; npm test builds first');
+    const tmp = makeTempDir('vf-cli-link-');
+    const link = path.join(tmp, 'vf');
+    fs.symlinkSync(distCli, link);
+    try {
+      const help = spawnSync(process.execPath, [link, '--help'], {
+        env: {
+          ...process.env,
+          VIDEOFLOW_HOME: path.join(os.tmpdir(), 'vf-cli-link-home'),
+        },
+        encoding: 'utf8',
+      });
+      assert.equal(help.status, 0);
+      assert.match(help.stdout, /VideoFlow CLI/);
+
+      const blocked = spawnSync(process.execPath, [link, '--help'], {
+        env: {
+          ...process.env,
+          VIDEOFLOW_HOME: path.join(REPO_DIR, 'tmp-home'),
+        },
+        encoding: 'utf8',
+      });
+      assert.notEqual(blocked.status, 0);
+      assert.match(blocked.stderr, /must stay outside/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

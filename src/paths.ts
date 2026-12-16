@@ -18,26 +18,54 @@ export function defaultHomeDir(userHome: string): string {
   return path.join(userHome, DEFAULT_HOME_DIRNAME);
 }
 
+function isEnoent(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as NodeJS.ErrnoException).code === 'ENOENT'
+  );
+}
+
 /**
  * Resolve a path through the deepest existing ancestor.
- * This follows macOS `/var` → `/private/var` symlinks even when the leaf does not exist.
+ * Follows dangling symlinks via lstat/readlink (existsSync cannot see them)
+ * and macOS `/var` → `/private/var` even when the leaf does not exist.
  */
-export function resolveThroughExistingAncestor(inputPath: string): string {
+export function resolveThroughExistingAncestor(
+  inputPath: string,
+  seen: Set<string> = new Set(),
+): string {
   const absolute = path.resolve(inputPath);
-  const missing: string[] = [];
-  let current = absolute;
-
-  while (!fs.existsSync(current)) {
-    const parent = path.dirname(current);
-    missing.unshift(path.basename(current));
-    if (parent === current) {
-      break;
-    }
-    current = parent;
+  if (seen.has(absolute)) {
+    throw new InvalidPathError(`Symlink loop at ${absolute}`);
   }
 
-  const realBase = fs.existsSync(current) ? fs.realpathSync(current) : current;
-  return missing.length === 0 ? realBase : path.join(realBase, ...missing);
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(absolute);
+  } catch (err) {
+    if (!isEnoent(err)) {
+      throw err;
+    }
+    const parent = path.dirname(absolute);
+    if (parent === absolute) {
+      return absolute;
+    }
+    return path.join(
+      resolveThroughExistingAncestor(parent, seen),
+      path.basename(absolute),
+    );
+  }
+
+  if (stat.isSymbolicLink()) {
+    seen.add(absolute);
+    const target = fs.readlinkSync(absolute);
+    const next = path.resolve(path.dirname(absolute), target);
+    return resolveThroughExistingAncestor(next, seen);
+  }
+
+  return fs.realpathSync(absolute);
 }
 
 export function isPathEqualOrInside(child: string, parent: string): boolean {
@@ -45,7 +73,11 @@ export function isPathEqualOrInside(child: string, parent: string): boolean {
   if (rel === '') {
     return true;
   }
-  return !rel.startsWith('..') && !path.isAbsolute(rel);
+  return (
+    rel !== '..' &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  );
 }
 
 export function assertHomeOutsideRepo(homeDir: string, repoDir: string): void {
@@ -130,4 +162,17 @@ export function assertPosixRelativePath(relPath: string): string {
     throw new InvalidPathError('Path must be a non-empty POSIX relative path.');
   }
   return normalized;
+}
+
+export function resolvePathInsideDir(rootDir: string, relPath: string): string {
+  const normalized = assertPosixRelativePath(relPath);
+  const realRoot = resolveThroughExistingAncestor(rootDir);
+  const candidate = path.join(realRoot, normalized);
+  const resolved = resolveThroughExistingAncestor(candidate);
+  if (!isPathEqualOrInside(resolved, realRoot)) {
+    throw new InvalidPathError(
+      `Path escapes the workspace: ${relPath} -> ${resolved}`,
+    );
+  }
+  return resolved;
 }

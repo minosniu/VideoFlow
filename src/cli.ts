@@ -3,20 +3,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VideoFlowError } from './errors.js';
-import { assertHomeOutsideRepo, defaultHomeDir } from './paths.js';
+import {
+  assertHomeOutsideRepo,
+  defaultHomeDir,
+  resolveThroughExistingAncestor,
+} from './paths.js';
 
 export const VERSION = '0.1.0';
 
 export function resolveRepoDir(cliFileUrl = import.meta.url): string {
-  const cliDir = path.dirname(fileURLToPath(cliFileUrl));
-  return path.resolve(cliDir, '..');
+  const cliPath = resolveThroughExistingAncestor(fileURLToPath(cliFileUrl));
+  return path.resolve(path.dirname(cliPath), '..');
 }
 
 export function resolveHomeDir(
   env: NodeJS.ProcessEnv = process.env,
   userHome: string = os.homedir(),
 ): string {
-  return env.VIDEOFLOW_HOME ?? defaultHomeDir(userHome);
+  const raw = env.VIDEOFLOW_HOME;
+  if (raw === undefined || raw.trim() === '') {
+    return defaultHomeDir(userHome);
+  }
+  return raw;
 }
 
 export function renderHelp(version = VERSION): string {
@@ -54,12 +62,17 @@ export function runCli(argv: string[], options?: {
   return { exitCode: 0, stdout: renderHelp(), stderr: '' };
 }
 
-function isDirectRun(): boolean {
-  const entry = process.argv[1];
+export function isDirectRun(
+  entry = process.argv[1],
+  selfPath = fileURLToPath(import.meta.url),
+): boolean {
   if (!entry) {
     return false;
   }
-  return path.resolve(entry) === fileURLToPath(import.meta.url);
+  return (
+    resolveThroughExistingAncestor(entry) ===
+    resolveThroughExistingAncestor(selfPath)
+  );
 }
 
 if (isDirectRun()) {

@@ -56,7 +56,7 @@ export function parseConfig(value: unknown, source = 'config'): VideoFlowConfig 
   if (Object.keys(agents).length === 0) {
     throw new ConfigError(`${source} must declare at least one agent profile.`);
   }
-  if (!(value.defaultAgent in agents)) {
+  if (!Object.hasOwn(agents, value.defaultAgent)) {
     throw new ConfigError(
       `${source} defaultAgent "${value.defaultAgent}" is not in agents.`,
     );
