@@ -10,6 +10,11 @@ export const EXIT_CODE = {
   WORKFLOW_PARSE: 9,
   GIT: 10,
   AGENT_CLI: 11,
+  PROJECT_NOT_FOUND: 12,
+  PROJECT_EXISTS: 13,
+  UNKNOWN_AGENT: 14,
+  MISSING_OUTPUTS: 15,
+  CONCURRENT_RUN: 16,
 } as const;
 
 export class VideoFlowError extends Error {
@@ -131,5 +136,79 @@ export class GitError extends VideoFlowError {
 export class AgentCliError extends VideoFlowError {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, EXIT_CODE.AGENT_CLI, 'AGENT_CLI', options);
+  }
+}
+
+export class ProjectNotFoundError extends VideoFlowError {
+  readonly projectId: string;
+
+  constructor(projectId: string) {
+    super(`Project "${projectId}" was not found.`, EXIT_CODE.PROJECT_NOT_FOUND, 'PROJECT_NOT_FOUND');
+    this.projectId = projectId;
+  }
+}
+
+export class ProjectExistsError extends VideoFlowError {
+  readonly projectId: string;
+
+  constructor(projectId: string) {
+    super(`Project "${projectId}" already exists.`, EXIT_CODE.PROJECT_EXISTS, 'PROJECT_EXISTS');
+    this.projectId = projectId;
+  }
+}
+
+export class UnknownAgentError extends VideoFlowError {
+  readonly agent: string;
+
+  constructor(agent: string, known: string[]) {
+    const list = known.length > 0 ? known.join(', ') : '(none)';
+    super(
+      `Unknown agent "${agent}". Known agents: ${list}.`,
+      EXIT_CODE.UNKNOWN_AGENT,
+      'UNKNOWN_AGENT',
+    );
+    this.agent = agent;
+  }
+}
+
+export class MissingOutputsError extends VideoFlowError {
+  readonly stageId: string;
+  readonly missing: string[];
+
+  constructor(stageId: string, missing: string[]) {
+    const lines = missing.map((pattern) => `- ${pattern}`).join('\n');
+    super(
+      `Stage "${stageId}" is missing outputs:\n${lines}`,
+      EXIT_CODE.MISSING_OUTPUTS,
+      'MISSING_OUTPUTS',
+    );
+    this.stageId = stageId;
+    this.missing = missing;
+  }
+}
+
+export class ConcurrentRunError extends VideoFlowError {
+  readonly projectId: string;
+
+  constructor(projectId: string) {
+    super(
+      `Project "${projectId}" already has a running Agent CLI process.`,
+      EXIT_CODE.CONCURRENT_RUN,
+      'CONCURRENT_RUN',
+    );
+    this.projectId = projectId;
+  }
+}
+
+export class ProjectCompletedError extends VideoFlowError {
+  readonly projectId: string;
+
+  constructor(projectId: string) {
+    super(
+      `Project "${projectId}" is completed. Check out an earlier snapshot to resume.`,
+      EXIT_CODE.VALIDATION,
+      'PROJECT_COMPLETED',
+    );
+    this.projectId = projectId;
   }
 }
