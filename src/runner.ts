@@ -1,0 +1,245 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AgentProfile, WorkflowSpec, WorkflowStage } from './types.js';
+import { AgentCliError } from './errors.js';
+
+export const ASSET_REUSE_RULE =
+  '工作区中已存在的素材为已保留产物，直接复用且禁止无故覆盖；缺失的素材按本阶段要求生成';
+
+export const DEFAULT_KILL_TIMEOUT_MS = 2_000;
+
+export interface BuildStagePromptInput {
+  workflow: WorkflowSpec;
+  stage: WorkflowStage;
+  existingAssets: string[];
+  userInstruction: string;
+}
+
+export interface AgentChunk {
+  stream: 'stdout' | 'stderr';
+  text: string;
+}
+
+export interface RunAgentCliOptions {
+  profile: AgentProfile;
+  projectDir: string;
+  prompt: string;
+  signal?: AbortSignal;
+  onChunk?: (chunk: AgentChunk) => void;
+  killTimeoutMs?: number;
+}
+
+export interface RunAgentCliResult {
+  exitCode: number | null;
+  aborted: boolean;
+  durationMs: number;
+}
+
+function walkFiles(root: string): string[] {
+  if (!fs.existsSync(root)) {
+    return [];
+  }
+  const out: string[] = [];
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    if (dir === undefined) {
+      continue;
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      const abs = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        stack.push(abs);
+        continue;
+      }
+      if (ent.isFile()) {
+        const rel = path.relative(root, abs).split(path.sep).join('/');
+        if (rel.length > 0 && !rel.startsWith('..')) {
+          out.push(rel);
+        }
+      }
+    }
+  }
+  return out.sort();
+}
+
+export function listExistingAssets(projectDir: string): string[] {
+  const assets: string[] = [];
+  for (const top of ['assets', 'renders'] as const) {
+    const prefix = `${top}/`;
+    for (const rel of walkFiles(path.join(projectDir, top))) {
+      assets.push(`${prefix}${rel}`);
+    }
+  }
+  return assets.sort();
+}
+
+function formatList(items: string[]): string {
+  if (items.length === 0) {
+    return '(none)';
+  }
+  return items.map((item) => `- ${item}`).join('\n');
+}
+
+export function buildStagePrompt(input: BuildStagePromptInput): string {
+  const { workflow, stage, existingAssets, userInstruction } = input;
+  const assets = [...existingAssets].sort();
+  const tools =
+    stage.contract.tools.length > 0 ? stage.contract.tools.join(', ') : '(none)';
+  const instructions = stage.instructions.trim().length > 0
+    ? stage.instructions.trim()
+    : '(none)';
+  const constraints = stage.constraints.trim().length > 0
+    ? stage.constraints.trim()
+    : '(none)';
+  const instruction = userInstruction.trim().length > 0
+    ? userInstruction.trim()
+    : '(none)';
+
+  return [
+    `# Stage: ${stage.id}`,
+    '',
+    `Workflow: ${workflow.id} (${workflow.name})`,
+    '',
+    '## Contract',
+    `- outputs: ${stage.contract.outputs.join(', ')}`,
+    `- gate: ${stage.contract.gate}`,
+    `- snapshot: ${stage.contract.snapshot ? 'true' : 'false'}`,
+    `- tools: ${tools}`,
+    '',
+    '## Instructions',
+    instructions,
+    '',
+    '## Constraints',
+    constraints,
+    '',
+    '## Existing workspace assets',
+    formatList(assets),
+    '',
+    '## Reuse rule',
+    ASSET_REUSE_RULE,
+    '',
+    '## User instruction',
+    instruction,
+    '',
+  ].join('\n');
+}
+
+function substitutePrompt(args: readonly string[], prompt: string): string[] {
+  return args.map((arg) => arg.split('{{prompt}}').join(prompt));
+}
+
+export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliResult> {
+  const started = Date.now();
+  const killTimeoutMs = options.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS;
+  const args = substitutePrompt(options.profile.args, options.prompt);
+
+  if (options.signal?.aborted) {
+    return Promise.resolve({
+      exitCode: null,
+      aborted: true,
+      durationMs: Date.now() - started,
+    });
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let aborted = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let child;
+
+    try {
+      child = spawn(options.profile.cmd, args, {
+        cwd: options.projectDir,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (cause) {
+      reject(
+        new AgentCliError(
+          `Failed to spawn agent CLI "${options.profile.cmd}".`,
+          { cause },
+        ),
+      );
+      return;
+    }
+
+    const finish = (exitCode: number | null, err?: unknown): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+      }
+      options.signal?.removeEventListener('abort', onAbort);
+      if (err) {
+        reject(
+          err instanceof AgentCliError
+            ? err
+            : new AgentCliError(
+                `Agent CLI "${options.profile.cmd}" failed.`,
+                { cause: err },
+              ),
+        );
+        return;
+      }
+      resolve({
+        exitCode,
+        aborted,
+        durationMs: Date.now() - started,
+      });
+    };
+
+    const onAbort = (): void => {
+      if (settled || aborted) {
+        return;
+      }
+      aborted = true;
+      if (!child.killed) {
+        child.kill('SIGINT');
+      }
+      killTimer = setTimeout(() => {
+        if (!settled && !child.killed) {
+          child.kill('SIGTERM');
+        }
+      }, killTimeoutMs);
+    };
+
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (text: string) => {
+      options.onChunk?.({ stream: 'stdout', text });
+    });
+    child.stderr?.on('data', (text: string) => {
+      options.onChunk?.({ stream: 'stderr', text });
+    });
+    child.on('error', (cause) => {
+      finish(
+        null,
+        new AgentCliError(
+          `Failed to spawn agent CLI "${options.profile.cmd}".`,
+          { cause },
+        ),
+      );
+    });
+    child.on('close', (code) => {
+      finish(code);
+    });
+
+    if (options.signal) {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+      if (options.signal.aborted) {
+        onAbort();
+      }
+    }
+  });
+}
