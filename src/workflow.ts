@@ -7,6 +7,7 @@ import { parseDocument } from 'yaml';
 import { GitError, InvalidPathError, WorkflowParseError } from './errors.js';
 import {
   STAGE_ID_PATTERN,
+  assertGitCommitSha,
   assertPosixRelativePath,
   assertStageId,
   assertWorkflowId,
@@ -187,7 +188,7 @@ function parseContract(
   if (firstError) {
     throw new WorkflowParseError(
       `Invalid yaml contract: ${firstError.message}`,
-      yamlErrorLine(firstError, line - 1, line),
+      yamlErrorLine(firstError, line, line),
     );
   }
   const data: unknown = doc.toJS();
@@ -533,6 +534,7 @@ export function loadWorkflowAtCommit(
   workflowId: string,
   commitSha: string,
 ): WorkflowSpec {
+  assertGitCommitSha(commitSha);
   const rel = workflowRelPath(workflowId);
   const raw = gitExec(repoDir, ['show', `${commitSha}:${rel}`]);
   return parseWorkflow(workflowId, raw);

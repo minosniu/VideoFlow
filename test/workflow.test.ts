@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { WorkflowParseError } from '../src/errors.js';
+import { InvalidIdError, WorkflowParseError } from '../src/errors.js';
 import {
   checkStageOutputs,
   listWorkflows,
@@ -185,6 +185,15 @@ describe('parseWorkflow', () => {
   it('rejects an unauthorized H3 heading', () => {
     expectParseError(readFixture('illegal-h3.wf.md'), 'illegal-h3', /Unauthorized H3/);
   });
+
+  it('reports yaml contract syntax errors on the file line of the bad token', () => {
+    const err = expectParseError(
+      readFixture('invalid-contract-yaml.wf.md'),
+      'invalid-contract-yaml',
+      /Invalid yaml contract/,
+    );
+    assert.equal(err.line, 11);
+  });
 });
 
 describe('listWorkflows', () => {
@@ -275,6 +284,24 @@ gate: human
     assert.deepEqual(lockedV1.stages[0]?.contract.outputs, ['v1.txt']);
     assert.equal(lockedV1.stages[0]?.contract.gate, 'auto');
     assert.equal(lockedV1.stages[0]?.contract.snapshot, false);
+  });
+
+  it('rejects option-like commitSha before spawning git', () => {
+    const probe = path.join(os.tmpdir(), `vf-git-probe-${process.pid}`);
+    fs.rmSync(probe, { force: true });
+    assert.throws(
+      () => loadWorkflowAtCommit(repo, 'locked', `--output=${probe}`),
+      InvalidIdError,
+    );
+    assert.throws(
+      () => loadWorkflowAtCommit('/nonexistent-videoflow-repo', 'locked', '--output=/tmp/probe'),
+      InvalidIdError,
+    );
+    assert.throws(
+      () => loadWorkflowAtCommit(repo, 'locked', 'abc'),
+      InvalidIdError,
+    );
+    assert.equal(fs.existsSync(probe), false);
   });
 });
 

@@ -13,6 +13,7 @@ export const WORKFLOW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const STAGE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const PROJECT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 export const CAS_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
+export const GIT_COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 export function defaultHomeDir(userHome: string): string {
   return path.join(userHome, DEFAULT_HOME_DIRNAME);
@@ -136,6 +137,14 @@ export function assertCasDigest(value: string): asserts value is CasDigest {
   if (!isCasDigest(value)) {
     throw new InvalidIdError(
       `Invalid CasDigest "${value}". Use sha256: followed by 64 lowercase hex characters.`,
+    );
+  }
+}
+
+export function assertGitCommitSha(value: string): void {
+  if (!GIT_COMMIT_SHA_PATTERN.test(value)) {
+    throw new InvalidIdError(
+      `Invalid Git commit SHA "${value}". Use 40 lowercase hex characters.`,
     );
   }
 }

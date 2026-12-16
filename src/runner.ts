@@ -37,7 +37,13 @@ export interface RunAgentCliResult {
 }
 
 function walkFiles(root: string): string[] {
-  if (!fs.existsSync(root)) {
+  let rootStat: fs.Stats;
+  try {
+    rootStat = fs.lstatSync(root);
+  } catch {
+    return [];
+  }
+  if (!rootStat.isDirectory()) {
     return [];
   }
   const out: string[] = [];
@@ -199,18 +205,28 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
       });
     };
 
+    const processAlive = (): boolean =>
+      !settled && child.exitCode === null && child.signalCode === null;
+
+    const sendSignal = (signal: NodeJS.Signals): void => {
+      if (!processAlive()) {
+        return;
+      }
+      try {
+        child.kill(signal);
+      } catch {
+        // The child exited between the liveness check and kill.
+      }
+    };
+
     const onAbort = (): void => {
       if (settled || aborted) {
         return;
       }
       aborted = true;
-      if (!child.killed) {
-        child.kill('SIGINT');
-      }
+      sendSignal('SIGINT');
       killTimer = setTimeout(() => {
-        if (!settled && !child.killed) {
-          child.kill('SIGTERM');
-        }
+        sendSignal('SIGTERM');
       }, killTimeoutMs);
     };
 

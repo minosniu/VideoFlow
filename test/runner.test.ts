@@ -60,6 +60,25 @@ function mockProfile(extraArgs: string[]): AgentProfile {
   };
 }
 
+function waitForReady(chunks: AgentChunk[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const tick = (): void => {
+      const text = chunks.map((chunk) => chunk.text).join('');
+      if (text.includes('READY\n')) {
+        resolve();
+        return;
+      }
+      if (Date.now() - started > 5_000) {
+        reject(new Error(`Timed out waiting for READY. got: ${JSON.stringify(text)}`));
+        return;
+      }
+      setTimeout(tick, 10);
+    };
+    tick();
+  });
+}
+
 describe('buildStagePrompt', () => {
   it('includes existing assets, the reuse rule, contract, and user instruction', () => {
     const workflow = loadExplainer();
@@ -108,6 +127,21 @@ describe('runAgentCli', () => {
       'assets/audio/kept.wav',
       'renders/draft.mp4',
     ]);
+  });
+
+  it('does not follow a top-level assets or renders symlink', () => {
+    const isolated = makeTempDir('vf-runner-symlink-');
+    const outside = makeTempDir('vf-runner-outside-');
+    try {
+      writeRel(outside, 'secret.bin', 'nope');
+      fs.symlinkSync(outside, path.join(isolated, 'assets'));
+      fs.mkdirSync(path.join(isolated, 'renders'));
+      writeRel(isolated, 'renders/ok.mp4', 'ok');
+      assert.deepEqual(listExistingAssets(isolated), ['renders/ok.mp4']);
+    } finally {
+      fs.rmSync(isolated, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('streams stdout then stderr, writes outputs in cwd, and returns exit 0', async () => {
@@ -161,12 +195,44 @@ describe('runAgentCli', () => {
       onChunk: (chunk) => chunks.push(chunk),
       killTimeoutMs: 500,
     });
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await waitForReady(chunks);
     controller.abort();
     const result = await running;
     assert.equal(result.aborted, true);
     assert.equal(result.exitCode, 0);
     const text = chunks.map((chunk) => chunk.text).join('');
+    assert.match(text, /READY/);
     assert.match(text, /interrupted:SIGINT/);
+    assert.doesNotMatch(text, /TIMED_OUT_NO_SIGTERM/);
+  });
+
+  it('falls back to SIGTERM when SIGINT is ignored', async () => {
+    const controller = new AbortController();
+    const chunks: AgentChunk[] = [];
+    const running = runAgentCli({
+      profile: mockProfile([
+        '--linger',
+        '--ignore-sigint',
+        '--sleep-ms',
+        '2000',
+        '--exit',
+        '99',
+      ]),
+      projectDir,
+      prompt: 'hang',
+      signal: controller.signal,
+      onChunk: (chunk) => chunks.push(chunk),
+      killTimeoutMs: 200,
+    });
+    await waitForReady(chunks);
+    controller.abort();
+    const result = await running;
+    assert.equal(result.aborted, true);
+    assert.equal(result.exitCode, 0);
+    assert.ok(result.durationMs < 1500);
+    const text = chunks.map((chunk) => chunk.text).join('');
+    assert.match(text, /GOT_SIGINT_IGNORING/);
+    assert.match(text, /interrupted:SIGTERM/);
+    assert.doesNotMatch(text, /TIMED_OUT_NO_SIGTERM/);
   });
 });

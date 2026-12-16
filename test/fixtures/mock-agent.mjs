@@ -16,6 +16,7 @@ let exitCode = 0;
 let linger = false;
 let sleepMs = 0;
 let chunkDelayMs = 25;
+let ignoreSigint = false;
 
 for (let i = 0; i < args.length; i += 1) {
   const arg = args[i];
@@ -33,6 +34,8 @@ for (let i = 0; i < args.length; i += 1) {
     exitCode = Number(next());
   } else if (arg === '--linger') {
     linger = true;
+  } else if (arg === '--ignore-sigint') {
+    ignoreSigint = true;
   } else if (arg === '--sleep-ms') {
     sleepMs = Number(next());
   } else if (arg === '--chunk-delay-ms') {
@@ -79,9 +82,17 @@ if (linger || sleepMs > 0) {
     process.stdout.write(`interrupted:${signal}\n`);
     process.exit(0);
   };
-  process.on('SIGINT', () => stop('SIGINT'));
+  if (ignoreSigint) {
+    process.on('SIGINT', () => {
+      process.stdout.write('GOT_SIGINT_IGNORING\n');
+    });
+  } else {
+    process.on('SIGINT', () => stop('SIGINT'));
+  }
   process.on('SIGTERM', () => stop('SIGTERM'));
+  process.stdout.write('READY\n');
   await delay(sleepMs > 0 ? sleepMs : 30_000);
+  process.stdout.write('TIMED_OUT_NO_SIGTERM\n');
 }
 
 process.exit(Number.isFinite(exitCode) ? exitCode : 1);
