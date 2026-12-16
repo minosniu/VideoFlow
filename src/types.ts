@@ -65,6 +65,25 @@ export interface StageOutputCheckResult {
   checks: Array<{ pattern: string; matched: string[]; missing: boolean }>;
 }
 
+export interface GcResult {
+  dryRun: boolean;
+  referencedCount: number;
+  orphans: CasDigest[];
+  deleted: CasDigest[];
+}
+
+export interface CheckoutPlan {
+  dirty: boolean;
+  target: Snapshot;
+  diffs: AssetDiffEntry[];
+}
+
+export interface CheckoutResult {
+  headSnapshotId: string;
+  snapshot: Snapshot;
+  derived: boolean;
+}
+
 export interface AgentProfile {
   cmd: string;
   args: string[];

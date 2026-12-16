@@ -258,6 +258,39 @@ describe('resolvePathInsideDir', () => {
   });
 });
 
+describe('relative symlink in a symlinked parent directory', () => {
+  let root: string;
+
+  before(() => {
+    root = makeTempDir('vf-rel-link-');
+    fs.mkdirSync(path.join(root, 'actual', 'dir'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'actual', 'escaped.txt'), 'canonical');
+    fs.writeFileSync(path.join(root, 'escaped.txt'), 'uncanonical');
+    fs.symlinkSync(path.join(root, 'actual', 'dir'), path.join(root, 'alias'));
+    fs.symlinkSync('../escaped.txt', path.join(root, 'alias', 'rel-link'));
+  });
+
+  after(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('resolves a relative target against the realpath of the symlink parent', () => {
+    const resolved = resolveThroughExistingAncestor(
+      path.join(root, 'alias', 'rel-link'),
+    );
+    assert.equal(resolved, fs.realpathSync(path.join(root, 'actual', 'escaped.txt')));
+    assert.equal(fs.readFileSync(resolved, 'utf8'), 'canonical');
+    assert.notEqual(resolved, path.join(root, 'escaped.txt'));
+  });
+
+  it('rejects that relative link when the canonical target leaves the workspace', () => {
+    assert.throws(
+      () => resolvePathInsideDir(path.join(root, 'alias'), 'rel-link'),
+      InvalidPathError,
+    );
+  });
+});
+
 describe('loadConfig', () => {
   let home: string;
 
