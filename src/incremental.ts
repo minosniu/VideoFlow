@@ -1,9 +1,30 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  createDefaultCostProviderAdapter,
+  createReservationAttempt,
+  evaluateBudgetSummary,
+  loadBudgetPolicy,
+  loadCostLedger,
+  markAttemptDispatching,
+  markAttemptReconciliationRequired,
+  recoverLedgerAttempts,
+  releaseAttempt,
+  saveCostLedger,
+  settleAttempt,
+  throwBudgetBlockedError,
+  type CostProviderAdapter,
+  type CostQuote,
+} from './budget.js';
 import type { CasStore } from './cas.js';
 import { hashFile } from './cas.js';
-import { SmokeMediaError, SmokeScriptError, VideoFlowError } from './errors.js';
+import {
+  ReconciliationRequiredError,
+  SmokeMediaError,
+  SmokeScriptError,
+  StalePlanError,
+} from './errors.js';
 import {
   ASSET_MANIFEST_REL,
   assertSafeProjectRelPathReadOnly,
@@ -82,6 +103,11 @@ export interface IncrementalOptions {
   pathEnv?: string;
   deps?: LocalExplainerDeps;
   hooks?: IncrementalHooks;
+  costAdapter?: CostProviderAdapter;
+}
+
+export interface IncrementalPlanOptions {
+  costAdapter?: CostProviderAdapter;
 }
 
 interface IncrementalJournal {
@@ -925,7 +951,8 @@ async function evaluateNodeAgainstDisk(
 export async function planIncrementalBuild(
   projectDir: string,
   edit: IncrementalEditRequest,
-): Promise<InternalPlan> {
+  planOptions?: IncrementalPlanOptions,
+): Promise<InternalPlan & { nodeQuotes: Map<string, CostQuote | null>; nodeInputHashes: Map<string, CasDigest> }> {
   const warnings: string[] = [];
   if (fs.existsSync(path.join(projectDir, JOURNAL_REL))) {
     warnings.push('Interrupted incremental publication journal detected; execution will recover prior state first.');
@@ -1059,17 +1086,78 @@ export async function planIncrementalBuild(
     }
   }
 
+  // Compute budget quotes for all planned steps (read-only)
+  const policy = loadBudgetPolicy(projectDir);
+  const ledger = loadCostLedger(projectDir);
+  const adapter =
+    planOptions?.costAdapter ?? createDefaultCostProviderAdapter(policy.currency);
+
+  const nodeQuotes = new Map<string, CostQuote | null>();
+  const nodeInputHashes = new Map<string, CasDigest>();
+  const budgetQuoteItems: Array<{ nodeId: string; quote: CostQuote | null }> = [];
+  const plannedByNodeId = new Map(steps.map((s) => [s.nodeId, s]));
+
+  for (const spec of nodeSpecs) {
+    const planned = plannedByNodeId.get(spec.nodeId)!;
+    const inputHash = sha256String(
+      canonicalJson({
+        nodeId: spec.nodeId,
+        step: spec.step,
+        inputs: spec.inputs,
+        parameters: spec.parameters,
+        dependencies: spec.dependencies,
+      }),
+    );
+    nodeInputHashes.set(spec.nodeId, inputHash);
+    if (planned.action === 'reuse') {
+      nodeQuotes.set(spec.nodeId, null);
+      budgetQuoteItems.push({ nodeId: spec.nodeId, quote: null });
+    } else {
+      const quote = adapter.quote({
+        projectId: meta.id,
+        operation: `incremental:${spec.step}`,
+        nodeId: spec.nodeId,
+        ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
+        inputHash,
+      });
+      nodeQuotes.set(spec.nodeId, quote);
+      budgetQuoteItems.push({ nodeId: spec.nodeId, quote });
+    }
+  }
+
+  const budget = evaluateBudgetSummary({
+    policy,
+    ledger,
+    items: budgetQuoteItems,
+  });
+
   const digest = sha256String(
     canonicalJson({
-      version: 1,
+      version: 2,
+      projectId: meta.id,
       workflowId: meta.workflowId,
       workflowCommit: meta.workflowCommit,
       headSnapshotId: meta.headSnapshotId,
       baseSourceDigest,
       persistedEdits,
       indexStatus,
+      warnings,
       fileEvidence,
       steps: steps.map((s) => ({ nodeId: s.nodeId, action: s.action })),
+      policy: { currency: policy.currency, limit: policy.limit },
+      quotes: budgetQuoteItems.map(({ nodeId, quote }) => ({
+        nodeId,
+        quote: quote
+          ? {
+              provider: quote.provider,
+              model: quote.model,
+              currency: quote.currency,
+              unitRate: quote.unitRate,
+              estimate: quote.estimate,
+            }
+          : null,
+      })),
+      budgetEstimate: budget.estimate,
     }),
   );
 
@@ -1080,6 +1168,7 @@ export async function planIncrementalBuild(
       indexStatus,
       steps,
       warnings,
+      budget,
     },
     meta,
     baseScript,
@@ -1090,6 +1179,8 @@ export async function planIncrementalBuild(
     ...(musicSha256 !== undefined ? { musicSha256 } : {}),
     nodeSpecs,
     priorRecords,
+    nodeQuotes,
+    nodeInputHashes,
   };
 }
 
@@ -1114,16 +1205,46 @@ export async function runIncrementalExecution(params: {
     options,
   } = params;
 
-  // Recover any interrupted publication journal first
+  // Recover any interrupted publication journal and ledger attempts first
   recoverIncrementalJournal(projectDir);
+  const policy = loadBudgetPolicy(projectDir);
+  const adapter =
+    options?.costAdapter ?? createDefaultCostProviderAdapter(policy.currency);
+  await recoverLedgerAttempts(projectDir, adapter);
 
-  const plan = await planIncrementalBuild(projectDir, edit);
+  const plan = await planIncrementalBuild(projectDir, edit, { costAdapter: adapter });
   if (plan.preview.digest !== expectedDigest) {
-    throw new VideoFlowError(
+    throw new StalePlanError(
       `Incremental plan is stale (expected digest ${expectedDigest}, got ${plan.preview.digest}). Re-run previewIncremental before executing.`,
-      4,
-      'STALE_PLAN',
+      { budget: plan.preview.budget },
     );
+  }
+  if (!plan.preview.budget.allowed) {
+    throwBudgetBlockedError(plan.preview.budget);
+  }
+
+  // Whole-plan reservation before the first billable call
+  const ledger = loadCostLedger(projectDir);
+  const reservedAttemptByNode = new Map<string, string>();
+  let reservedCount = 0;
+  for (const spec of plan.nodeSpecs) {
+    const quote = plan.nodeQuotes.get(spec.nodeId) ?? null;
+    if (quote && (quote.estimate === null || quote.estimate > 0)) {
+      const attempt = createReservationAttempt({
+        projectId: plan.meta.id,
+        operation: `incremental:${spec.step}`,
+        nodeId: spec.nodeId,
+        ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
+        inputHash: plan.nodeInputHashes.get(spec.nodeId)!,
+        quote,
+      });
+      ledger.attempts.push(attempt);
+      reservedAttemptByNode.set(spec.nodeId, attempt.attemptId);
+      reservedCount += 1;
+    }
+  }
+  if (reservedCount > 0) {
+    saveCostLedger(projectDir, ledger);
   }
 
   const runCommand = options?.deps?.runCommand ?? defaultRunCommand;
@@ -1205,6 +1326,11 @@ export async function runIncrementalExecution(params: {
       }
 
       if (finalAction === 'reuse') {
+        const skippedAttemptId = reservedAttemptByNode.get(spec.nodeId);
+        if (skippedAttemptId !== undefined) {
+          releaseAttempt(projectDir, ledger, skippedAttemptId, 'skipped_reuse');
+          reservedAttemptByNode.delete(spec.nodeId);
+        }
         const record = priorRecord!;
         resolvedDepActions.set(spec.nodeId, 'reuse');
         resolvedDepDigests.set(spec.nodeId, combineOutputDigests(record.outputs));
@@ -1231,9 +1357,51 @@ export async function runIncrementalExecution(params: {
       const maxAttempts = 1 + maxTransientRetries;
       let attempts = 0;
       let outputs: StageOutputRecord[] = [];
+      const nodeQuote = plan.nodeQuotes.get(spec.nodeId) ?? null;
+      const isBillableNode =
+        nodeQuote !== null && (nodeQuote.estimate === null || nodeQuote.estimate > 0);
+      let reusableAttemptId: string | undefined;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         attempts = attempt;
+        let currentAttemptId: string | undefined;
+
+        if (isBillableNode && nodeQuote) {
+          if (attempt === 1 && reservedAttemptByNode.has(spec.nodeId)) {
+            currentAttemptId = reservedAttemptByNode.get(spec.nodeId)!;
+            reservedAttemptByNode.delete(spec.nodeId);
+          } else if (reusableAttemptId !== undefined) {
+            currentAttemptId = reusableAttemptId;
+            reusableAttemptId = undefined;
+          } else {
+            // Distinct billable retry needs a new attempt ID and fresh budget admission check
+            const retrySummary = evaluateBudgetSummary({
+              policy,
+              ledger,
+              items: [{ nodeId: spec.nodeId, quote: nodeQuote }],
+            });
+            if (!retrySummary.allowed) {
+              throwBudgetBlockedError(retrySummary, {
+                nodeId: spec.nodeId,
+                step: spec.step,
+                ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
+              });
+            }
+            const retryAttempt = createReservationAttempt({
+              projectId: plan.meta.id,
+              operation: `incremental:${spec.step}`,
+              nodeId: spec.nodeId,
+              ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
+              inputHash: plan.nodeInputHashes.get(spec.nodeId)!,
+              quote: nodeQuote,
+            });
+            ledger.attempts.push(retryAttempt);
+            saveCostLedger(projectDir, ledger);
+            currentAttemptId = retryAttempt.attemptId;
+          }
+          markAttemptDispatching(projectDir, ledger, currentAttemptId);
+        }
+
         try {
           options?.hooks?.onNodeExecute?.(spec.nodeId, spec.step, spec.shotId);
           const outRel = spec.expectedOutputs[0]!;
@@ -1357,10 +1525,53 @@ export async function runIncrementalExecution(params: {
             });
           }
 
+          if (currentAttemptId !== undefined) {
+            settleAttempt(projectDir, ledger, currentAttemptId);
+          }
+
           stagedFiles.set(outRel, outAbs);
           outputs = [{ path: outRel, sha256: await hashFile(outAbs) }];
           break;
         } catch (err) {
+          if (currentAttemptId !== undefined) {
+            const errRec =
+              typeof err === 'object' && err !== null
+                ? (err as Record<string, unknown>)
+                : undefined;
+            const errCode = typeof errRec?.code === 'string' ? errRec.code : undefined;
+            if (errRec?.providerCharged === false) {
+              releaseAttempt(projectDir, ledger, currentAttemptId, errCode ?? 'unsent');
+            } else if (errRec?.providerCharged === true) {
+              settleAttempt(projectDir, ledger, currentAttemptId);
+            } else if (nodeQuote?.deduplicatable === true && attempt < maxAttempts && isTransientError(err)) {
+              reusableAttemptId = currentAttemptId;
+            } else {
+              // Ambiguous dispatch failure / timeout / crash: retain hold and block resubmission
+              markAttemptReconciliationRequired(
+                projectDir,
+                ledger,
+                currentAttemptId,
+                errCode ?? 'ambiguous_dispatch',
+              );
+              const blockedSummary = evaluateBudgetSummary({
+                policy,
+                ledger,
+                items: [{ nodeId: spec.nodeId, quote: nodeQuote }],
+                blockingReconciliation: true,
+              });
+              throw new ReconciliationRequiredError(
+                `Node "${spec.nodeId}" failed after dispatch; hold retained pending reconciliation (attempt ${currentAttemptId}).`,
+                {
+                  budget: blockedSummary,
+                  nodeId: spec.nodeId,
+                  step: spec.step,
+                  ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
+                  attemptId: currentAttemptId,
+                },
+                { cause: err },
+              );
+            }
+          }
           if (attempt < maxAttempts && isTransientError(err)) {
             continue;
           }
@@ -1556,6 +1767,11 @@ export async function runIncrementalExecution(params: {
       outputHashes,
     };
   } catch (err) {
+    // Release any remaining provably-unsent reservations from this run
+    for (const [, attemptId] of reservedAttemptByNode.entries()) {
+      releaseAttempt(projectDir, ledger, attemptId, 'aborted_before_dispatch');
+    }
+    reservedAttemptByNode.clear();
     // Restore prior workspace state if journal was written, otherwise just clean up stageDir
     if (fs.existsSync(path.join(projectDir, JOURNAL_REL))) {
       recoverIncrementalJournal(projectDir);

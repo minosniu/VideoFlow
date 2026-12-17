@@ -263,7 +263,43 @@ function createMockEngine(options?: {
       indexStatus: 'valid',
       steps: [],
       warnings: [],
+      budget: {
+        currency: 'CNY',
+        limit: null,
+        spent: 0,
+        reserved: 0,
+        available: null,
+        estimate: 0,
+        allowed: true,
+        code: null,
+        items: [],
+      },
     }),
+    getBudgetPolicy: () => ({
+      version: 1 as const,
+      currency: 'CNY',
+      limit: null,
+      updatedAt: new Date(0).toISOString(),
+    }),
+    setBudgetPolicy: (_projectId: string, opts: { limit: number | null; currency?: string }) => ({
+      version: 1 as const,
+      currency: opts.currency ?? 'CNY',
+      limit: opts.limit,
+      updatedAt: new Date(0).toISOString(),
+    }),
+    getProjectCosts: () => ({
+      policy: {
+        version: 1 as const,
+        currency: 'CNY',
+        limit: null,
+        updatedAt: new Date(0).toISOString(),
+      },
+      totalsByCurrency: {},
+      attempts: [],
+    }),
+    reconcileCostAttempt: () => {
+      throw new Error('not implemented in mock');
+    },
     executeIncremental: async () => ({
       digest: digest('p'),
       baseSnapshotId: target.id,

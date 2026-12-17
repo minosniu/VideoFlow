@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  formatMillionths,
+  parseCurrencyAmountToMillionths,
+} from './budget.js';
 import { formatSafeFailureSummary } from './diagnostics.js';
 import { createEngine, type VideoFlowEngineImpl } from './engine.js';
 import { DirtyWorkspaceError, VideoFlowError } from './errors.js';
@@ -90,6 +94,14 @@ export interface ParsedArgs {
     port?: string;
     host?: string;
     project?: string;
+    set?: string;
+    currency?: string;
+    off: boolean;
+    details: boolean;
+    reconcile?: string;
+    resolution?: string;
+    amount?: string;
+    reason?: string;
   };
 }
 
@@ -154,6 +166,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
     exact: false,
     force: false,
     apply: false,
+    off: false,
+    details: false,
     keep: [],
   };
   const positional: string[] = [];
@@ -184,6 +198,22 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.force = true;
     } else if (arg === '--apply') {
       flags.apply = true;
+    } else if (arg === '--off') {
+      flags.off = true;
+    } else if (arg === '--details') {
+      flags.details = true;
+    } else if (arg === '--set') {
+      flags.set = takeValue(arg);
+    } else if (arg === '--currency') {
+      flags.currency = takeValue(arg);
+    } else if (arg === '--reconcile') {
+      flags.reconcile = takeValue(arg);
+    } else if (arg === '--resolution') {
+      flags.resolution = takeValue(arg);
+    } else if (arg === '--amount') {
+      flags.amount = takeValue(arg);
+    } else if (arg === '--reason') {
+      flags.reason = takeValue(arg);
     } else if (arg === '-m' || arg === '--message') {
       flags.message = takeValue(arg);
     } else if (arg === '--workflow') {
@@ -973,6 +1003,111 @@ async function dispatch(
       handle.server.once('error', reject);
       handle.server.once('close', () => resolve());
     });
+    return 0;
+  }
+
+  if (command === 'budget') {
+    const projectId = requirePositional(parsed.positional, 0, 'projectId');
+    if (parsed.flags.set !== undefined && parsed.flags.off) {
+      throw new VideoFlowError('Cannot combine --set and --off.', 4, 'VALIDATION');
+    }
+    if (parsed.flags.off) {
+      const policy = engine.setBudgetPolicy(projectId, {
+        limit: null,
+        ...(parsed.flags.currency !== undefined ? { currency: parsed.flags.currency } : {}),
+      });
+      writeOut(`Budget cap disabled for ${projectId} (currency: ${policy.currency}).\n`);
+      return 0;
+    }
+    if (parsed.flags.set !== undefined) {
+      const limit = parseCurrencyAmountToMillionths(parsed.flags.set);
+      const policy = engine.setBudgetPolicy(projectId, {
+        limit,
+        ...(parsed.flags.currency !== undefined ? { currency: parsed.flags.currency } : {}),
+      });
+      writeOut(
+        `Budget set for ${projectId}: ${formatMillionths(policy.limit!, policy.currency)}\n`,
+      );
+      return 0;
+    }
+    const summary = engine.getProjectCosts(projectId);
+    const policy = summary.policy;
+    const totals = summary.totalsByCurrency[policy.currency];
+    const spent = totals?.spent ?? 0;
+    const reserved = totals?.reserved ?? 0;
+    const unknownCount = totals?.unknownCount ?? 0;
+    const available = policy.limit === null ? null : Math.max(0, policy.limit - spent - reserved);
+    writeOut(`Project: ${projectId}\n`);
+    writeOut(`Currency: ${policy.currency}\n`);
+    writeOut(
+      `Limit: ${policy.limit === null ? 'uncapped' : formatMillionths(policy.limit, policy.currency)}\n`,
+    );
+    writeOut(`Spent: ${formatMillionths(spent, policy.currency)}\n`);
+    writeOut(`Reserved: ${formatMillionths(reserved, policy.currency)}\n`);
+    writeOut(
+      `Available: ${available === null ? 'uncapped' : formatMillionths(available, policy.currency)}\n`,
+    );
+    writeOut(`Unknown-price attempts: ${unknownCount}\n`);
+    return 0;
+  }
+
+  if (command === 'costs') {
+    const projectId = requirePositional(parsed.positional, 0, 'projectId');
+    if (parsed.flags.reconcile !== undefined) {
+      const resolution = parsed.flags.resolution;
+      if (resolution !== 'charged' && resolution !== 'not-charged') {
+        throw new VideoFlowError(
+          'Flag --resolution must be "charged" or "not-charged".',
+          4,
+          'VALIDATION',
+        );
+      }
+      const actualAmount =
+        parsed.flags.amount !== undefined
+          ? parseCurrencyAmountToMillionths(parsed.flags.amount)
+          : undefined;
+      const updated = engine.reconcileCostAttempt(projectId, {
+        attemptId: parsed.flags.reconcile,
+        resolution,
+        ...(actualAmount !== undefined ? { actualAmount } : {}),
+        ...(parsed.flags.reason !== undefined ? { reason: parsed.flags.reason } : {}),
+      });
+      writeOut(
+        `Reconciled ${updated.attemptId}: status=${updated.status} amount=${updated.amount === null ? 'unknown' : formatMillionths(updated.amount, updated.currency)} pricing=${updated.pricingStatus}\n`,
+      );
+      return 0;
+    }
+
+    const summary = engine.getProjectCosts(projectId);
+    const currencies = Object.keys(summary.totalsByCurrency).sort();
+    writeOut(`Project: ${projectId}\n`);
+    writeOut(
+      `Policy: ${summary.policy.limit === null ? 'uncapped' : formatMillionths(summary.policy.limit, summary.policy.currency)} (${summary.policy.currency})\n`,
+    );
+    if (currencies.length === 0) {
+      writeOut('No cost attempts recorded.\n');
+    } else {
+      for (const cur of currencies) {
+        const t = summary.totalsByCurrency[cur]!;
+        writeOut(
+          `[${cur}] spent=${formatMillionths(t.spent, cur)} reserved=${formatMillionths(t.reserved, cur)} unknown=${t.unknownCount} settled=${t.settledCount} released=${t.releasedCount} pending_reconcile=${t.reconciliationRequiredCount} total=${t.totalAttempts}\n`,
+        );
+      }
+    }
+    if (parsed.flags.details && summary.attempts.length > 0) {
+      writeOut('\nDetails:\n');
+      for (const a of summary.attempts) {
+        const amountStr =
+          a.amount === null ? 'unknown' : formatMillionths(a.amount, a.currency);
+        const rateStr =
+          a.unitRate === null ? 'unknown' : formatMillionths(a.unitRate, a.currency);
+        const usageStr = a.usage ? `${a.usage.quantity} ${a.usage.unit}` : 'unknown';
+        const target = a.nodeId ?? a.stage ?? '-';
+        writeOut(
+          `${a.attemptId}  ${a.status}  ${a.operation}  target=${target}  provider=${a.provider}/${a.model}  usage=${usageStr}  rate=${rateStr}  amount=${amountStr}  pricing=${a.pricingStatus}  at=${a.updatedAt}\n`,
+        );
+      }
+    }
     return 0;
   }
 
