@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createEngine, type VideoFlowEngineImpl } from './engine.js';
-import { VideoFlowError } from './errors.js';
+import { DirtyWorkspaceError, VideoFlowError } from './errors.js';
 import {
   assertHomeOutsideRepo,
   assertPosixRelativePath,
@@ -321,10 +321,14 @@ export function renderPicker(state: PickerState, targetId: string): string {
   return `${lines.join('\n')}\n`;
 }
 
-function applyPickerKey(
+export const ESC_FLUSH_MS = 50;
+
+export type PickerAction = 'confirm' | 'cancel' | 'continue';
+
+export function applyPickerKey(
   state: PickerState,
   key: string,
-): { state: PickerState; action: 'confirm' | 'cancel' | 'continue' } {
+): { state: PickerState; action: PickerAction } {
   if (key === '\u0003' || key === 'q' || key === 'Q' || key === '\u001b') {
     return { state, action: 'cancel' };
   }
@@ -344,6 +348,85 @@ function applyPickerKey(
     return { state: movePickerCursor(state, 1), action: 'continue' };
   }
   return { state, action: 'continue' };
+}
+
+function takeCsiSequence(buffer: string): string | null {
+  if (!buffer.startsWith('\u001b[')) {
+    return null;
+  }
+  for (let i = 2; i < buffer.length; i += 1) {
+    const code = buffer.charCodeAt(i);
+    if (code >= 0x40 && code <= 0x7e) {
+      return buffer.slice(0, i + 1);
+    }
+    if (code < 0x20 || code > 0x3f) {
+      return buffer.slice(0, i);
+    }
+  }
+  return null;
+}
+
+export function consumePickerBuffer(
+  buffer: string,
+  options: { flushEsc?: boolean } = {},
+): { rest: string; keys: string[]; pendingEsc: boolean } {
+  const keys: string[] = [];
+  let rest = buffer;
+  let pendingEsc = false;
+
+  while (rest.length > 0) {
+    if (rest[0] !== '\u001b') {
+      keys.push(rest[0] ?? '');
+      rest = rest.slice(1);
+      continue;
+    }
+
+    if (rest.length === 1) {
+      pendingEsc = true;
+      break;
+    }
+
+    if (rest[1] === '[') {
+      const csi = takeCsiSequence(rest);
+      if (csi === null) {
+        pendingEsc = true;
+        break;
+      }
+      rest = rest.slice(csi.length);
+      if (csi === '\u001b[A' || csi === '\u001b[B') {
+        keys.push(csi);
+      }
+      continue;
+    }
+
+    if (rest[1] === 'O') {
+      if (rest.length < 3) {
+        pendingEsc = true;
+        break;
+      }
+      const seq = rest.slice(0, 3);
+      rest = rest.slice(3);
+      if (seq === '\u001bOA') {
+        keys.push('\u001b[A');
+      } else if (seq === '\u001bOB') {
+        keys.push('\u001b[B');
+      }
+      continue;
+    }
+
+    keys.push('\u001b');
+    rest = rest.slice(1);
+  }
+
+  if (options.flushEsc && pendingEsc) {
+    if (rest === '\u001b') {
+      keys.push('\u001b');
+    }
+    rest = '';
+    pendingEsc = false;
+  }
+
+  return { rest, keys, pendingEsc };
 }
 
 async function runInteractiveCheckout(
@@ -379,51 +462,86 @@ async function runInteractiveCheckout(
   try {
     return await new Promise((resolve, reject) => {
       let buffer = '';
-      const onData = (chunk: string): void => {
-        buffer += chunk;
-        while (buffer.length > 0) {
-          let key = buffer[0] ?? '';
-          if (key === '\u001b' && buffer.length >= 3 && buffer.slice(0, 3) === '\u001b[A') {
-            key = '\u001b[A';
-            buffer = buffer.slice(3);
-          } else if (key === '\u001b' && buffer.length >= 3 && buffer.slice(0, 3) === '\u001b[B') {
-            key = '\u001b[B';
-            buffer = buffer.slice(3);
-          } else if (key === '\u001b' && buffer.length === 1) {
-            return;
-          } else {
-            buffer = buffer.slice(1);
-            if (key === '\u001b') {
-              key = '\u001b';
-            }
-          }
-          const next = applyPickerKey(state, key);
-          state = next.state;
-          if (next.action === 'cancel') {
-            cleanup();
-            resolve(null);
-            return;
-          }
-          if (next.action === 'confirm') {
-            cleanup();
-            resolve(targetAssetsFromPicker(plan, state));
-            return;
-          }
-          redraw();
+      let settled = false;
+      let escTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearEscTimer = (): void => {
+        if (escTimer !== null) {
+          clearTimeout(escTimer);
+          escTimer = null;
         }
       };
+
+      const onError = (err: Error): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
       const cleanup = (): void => {
+        clearEscTimer();
         stdin.off('data', onData);
+        stdin.off('error', onError);
         stdin.pause();
         if (stdin.isTTY) {
           stdin.setRawMode(wasRaw);
         }
       };
+
+      const applyKeys = (keys: string[]): boolean => {
+        for (const key of keys) {
+          const next = applyPickerKey(state, key);
+          state = next.state;
+          if (next.action === 'cancel') {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              resolve(null);
+            }
+            return true;
+          }
+          if (next.action === 'confirm') {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              resolve(targetAssetsFromPicker(plan, state));
+            }
+            return true;
+          }
+          redraw();
+        }
+        return false;
+      };
+
+      const processBuffer = (flushEsc: boolean): void => {
+        if (settled) {
+          return;
+        }
+        const consumed = consumePickerBuffer(buffer, { flushEsc });
+        buffer = consumed.rest;
+        if (applyKeys(consumed.keys)) {
+          return;
+        }
+        if (consumed.pendingEsc) {
+          clearEscTimer();
+          escTimer = setTimeout(() => {
+            escTimer = null;
+            processBuffer(true);
+          }, ESC_FLUSH_MS);
+        }
+      };
+
+      const onData = (chunk: string | Buffer): void => {
+        buffer += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        clearEscTimer();
+        processBuffer(false);
+      };
+
       stdin.on('data', onData);
-      stdin.on('error', (err) => {
-        cleanup();
-        reject(err);
-      });
+      stdin.on('error', onError);
     });
   } catch (err) {
     if (stdin.isTTY) {
@@ -533,7 +651,11 @@ async function dispatch(
       if (result.snapshot) {
         writeOut(`Snapshot ${result.snapshot.id} (${result.snapshot.label})\n`);
       }
-      writeOut(`Advanced to ${result.currentStage}.\n`);
+      if (result.status === 'completed') {
+        writeOut(`Project completed at stage ${result.currentStage}.\n`);
+      } else {
+        writeOut(`Advanced to ${result.currentStage}.\n`);
+      }
     } else {
       writeOut(
         `Stage ${result.currentStage} outputs are ready. Gate is human. Run vf next to advance.\n`,
@@ -587,6 +709,9 @@ async function dispatch(
     const plan = await engine.planCheckout(projectId, snapId, {
       force: parsed.flags.force,
     });
+    if (plan.dirty && !parsed.flags.force) {
+      throw new DirtyWorkspaceError();
+    }
     let targetAssets: Record<string, CasDigest>;
     if (parsed.flags.exact || parsed.flags.keep.length > 0) {
       targetAssets = targetAssetsFromPlan(plan, {

@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   applyExactAlign,
+  applyPickerKey,
+  consumePickerBuffer,
   createPickerState,
+  ESC_FLUSH_MS,
   movePickerCursor,
   parseArgs,
   runCli,
@@ -16,8 +20,14 @@ import {
   togglePickerRow,
   type CliResult,
 } from '../src/cli.js';
-import { createEngine } from '../src/engine.js';
-import { EXIT_CODE } from '../src/errors.js';
+import {
+  canonicalRunLockPath,
+  createEngine,
+  parseLockPayload,
+  pidAlive,
+  STALE_PENDING_MS,
+} from '../src/engine.js';
+import { ConcurrentRunError, EXIT_CODE } from '../src/errors.js';
 import type { AssetDiffEntry, CasDigest } from '../src/types.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -42,6 +52,7 @@ function findRepoDir(startDir: string): string {
 
 const REPO_DIR = findRepoDir(TEST_DIR);
 const MOCK_AGENT = path.join(REPO_DIR, 'test', 'fixtures', 'mock-agent.mjs');
+const RUN_ONCE = path.join(REPO_DIR, 'test', 'fixtures', 'run-once.mjs');
 const DIST_CLI = path.join(REPO_DIR, 'dist', 'cli.js');
 
 function ensureGitOnPath(): void {
@@ -80,7 +91,26 @@ function digest(hexChar: string): CasDigest {
   return `sha256:${hexChar.repeat(64)}`;
 }
 
-function writeMockConfig(homeDir: string): void {
+function writeMockConfig(
+  homeDir: string,
+  extra: { sleepMs?: number; startMarker?: string } = {},
+): void {
+  const args = [
+    MOCK_AGENT,
+    '--chunk-delay-ms',
+    '0',
+    '--write-outputs-from-prompt',
+    '--dump-prompt',
+    '.vf/last-prompt.txt',
+    '--prompt',
+    '{{prompt}}',
+  ];
+  if (extra.sleepMs !== undefined) {
+    args.push('--sleep-ms', String(extra.sleepMs));
+  }
+  if (extra.startMarker) {
+    args.push('--start-marker', extra.startMarker);
+  }
   writeRel(
     homeDir,
     'config.json',
@@ -90,16 +120,7 @@ function writeMockConfig(homeDir: string): void {
         agents: {
           mock: {
             cmd: process.execPath,
-            args: [
-              MOCK_AGENT,
-              '--chunk-delay-ms',
-              '0',
-              '--write-outputs-from-prompt',
-              '--dump-prompt',
-              '.vf/last-prompt.txt',
-              '--prompt',
-              '{{prompt}}',
-            ],
+            args,
           },
         },
       },
@@ -107,6 +128,80 @@ function writeMockConfig(homeDir: string): void {
       2,
     )}\n`,
   );
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function waitUntil(
+  predicate: () => boolean,
+  ms: number,
+  message: string,
+): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > ms) {
+      throw new Error(message);
+    }
+    await delay(10);
+  }
+}
+
+function makeFakeTtyStdin(): NodeJS.ReadStream {
+  const stream = new PassThrough();
+  const tty = stream as PassThrough & {
+    isTTY: boolean;
+    isRaw: boolean;
+    setRawMode: (mode: boolean) => NodeJS.ReadStream;
+  };
+  tty.isTTY = true;
+  tty.isRaw = false;
+  tty.setRawMode = function setRawMode(mode: boolean) {
+    this.isRaw = mode;
+    return this as unknown as NodeJS.ReadStream;
+  };
+  return tty as unknown as NodeJS.ReadStream;
+}
+
+function spawnRunOnce(args: string[]): ChildProcess {
+  return spawn(process.execPath, [RUN_ONCE, ...args], {
+    env: { ...process.env },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function waitChild(
+  child: ChildProcess,
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', reject);
+    child.on('close', (status) => {
+      resolve({ status, stdout, stderr });
+    });
+  });
+}
+
+function writeStaleLock(projectRoot: string, pid: number, token = 'stale-token'): string {
+  const lockPath = canonicalRunLockPath(projectRoot);
+  fs.writeFileSync(lockPath, `${JSON.stringify({ pid, token })}\n`);
+  return lockPath;
+}
+
+function deadPid(): number {
+  const child = spawnSync(process.execPath, ['-e', '']);
+  assert.ok(child.pid, 'expected a pid from spawnSync');
+  return child.pid;
 }
 
 async function vf(
@@ -237,6 +332,90 @@ describe('parseArgs and checkout picker', () => {
     state = applyExactAlign(state);
     assert.deepEqual(targetAssetsFromPicker(plan, state), {
       'assets/generated/shot.png': digest('c'),
+    });
+  });
+
+  it('maps Esc/q to cancel, Enter to confirm, and ignores Left/Right arrows', () => {
+    const diffs: AssetDiffEntry[] = [
+      {
+        path: 'assets/audio/extra.wav',
+        status: 'only_current',
+        currentDigest: digest('a'),
+      },
+      {
+        path: 'assets/generated/shot.png',
+        status: 'modified',
+        currentDigest: digest('b'),
+        targetDigest: digest('c'),
+      },
+    ];
+    const state = createPickerState(diffs);
+    assert.equal(applyPickerKey(state, '\u001b').action, 'cancel');
+    assert.equal(applyPickerKey(state, 'q').action, 'cancel');
+    assert.equal(applyPickerKey(state, 'Q').action, 'cancel');
+    assert.equal(applyPickerKey(state, '\r').action, 'confirm');
+    assert.equal(applyPickerKey(state, '\u001b[C').action, 'continue');
+    assert.equal(applyPickerKey(state, '\u001b[D').action, 'continue');
+    const down = applyPickerKey(state, '\u001b[B');
+    assert.equal(down.action, 'continue');
+    assert.equal(down.state.cursor, 1);
+    const toggled = applyPickerKey(state, ' ');
+    assert.equal(toggled.state.rows[0]?.keepCurrent, true);
+    const aligned = applyPickerKey(toggled.state, 'a');
+    assert.equal(aligned.state.exactAlign, true);
+    assert.equal(aligned.state.rows[0]?.keepCurrent, false);
+  });
+
+  it('distinguishes standalone Esc from CSI sequences in the picker buffer', () => {
+    assert.deepEqual(consumePickerBuffer('\u001b'), {
+      rest: '\u001b',
+      keys: [],
+      pendingEsc: true,
+    });
+    assert.deepEqual(consumePickerBuffer('\u001b', { flushEsc: true }), {
+      rest: '',
+      keys: ['\u001b'],
+      pendingEsc: false,
+    });
+    assert.deepEqual(consumePickerBuffer('q'), {
+      rest: '',
+      keys: ['q'],
+      pendingEsc: false,
+    });
+    assert.deepEqual(consumePickerBuffer('\u001b[A'), {
+      rest: '',
+      keys: ['\u001b[A'],
+      pendingEsc: false,
+    });
+    assert.deepEqual(consumePickerBuffer('\u001b[B'), {
+      rest: '',
+      keys: ['\u001b[B'],
+      pendingEsc: false,
+    });
+    assert.deepEqual(consumePickerBuffer('\u001b[C'), {
+      rest: '',
+      keys: [],
+      pendingEsc: false,
+    });
+    assert.deepEqual(consumePickerBuffer('\u001b[D'), {
+      rest: '',
+      keys: [],
+      pendingEsc: false,
+    });
+    assert.deepEqual(consumePickerBuffer('\u001b['), {
+      rest: '\u001b[',
+      keys: [],
+      pendingEsc: true,
+    });
+    assert.deepEqual(consumePickerBuffer(' a\r'), {
+      rest: '',
+      keys: [' ', 'a', '\r'],
+      pendingEsc: false,
+    });
+    assert.deepEqual(consumePickerBuffer('\u001bOA'), {
+      rest: '',
+      keys: ['\u001b[A'],
+      pendingEsc: false,
     });
   });
 });
@@ -535,5 +714,354 @@ describe('compiled vf binary Stage 1 commands', () => {
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('run lock payload and pidAlive', () => {
+  it('rejects empty files and pid 0 instead of treating them as a live owner', () => {
+    assert.equal(parseLockPayload(''), null);
+    assert.equal(parseLockPayload('   \n'), null);
+    assert.equal(parseLockPayload('0'), null);
+    assert.equal(parseLockPayload('{"pid":0,"token":"x"}'), null);
+    assert.equal(parseLockPayload('{"pid":12,"token":""}'), null);
+    assert.deepEqual(parseLockPayload('{"pid":12,"token":"abc"}'), {
+      pid: 12,
+      token: 'abc',
+    });
+    assert.deepEqual(parseLockPayload('4242\n'), { pid: 4242, token: '' });
+  });
+
+  it('treats the current process as alive and ESRCH pids as dead', () => {
+    assert.equal(pidAlive(process.pid), true);
+    assert.equal(pidAlive(0), false);
+    assert.equal(pidAlive(-1), false);
+    assert.equal(pidAlive(deadPid()), false);
+    assert.equal(pidAlive(1), true);
+  });
+});
+
+describe('per-project run lock', { concurrency: 1 }, () => {
+  let homeDir: string;
+  let demo: string;
+
+  before(async () => {
+    homeDir = makeTempDir('vf-t4-lock-');
+    demo = projectDir(homeDir, 'lockdemo');
+    writeMockConfig(homeDir);
+    const init = await vf(homeDir, [
+      'init',
+      'lockdemo',
+      '--workflow',
+      'animated-explainer',
+    ]);
+    assert.equal(init.exitCode, 0, init.stderr);
+  });
+
+  after(() => {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  it('rejects a second run on the same engine instance while the first Agent is live', async () => {
+    writeMockConfig(homeDir, { sleepMs: 600 });
+    const engine = createEngine({ homeDir, repoDir: REPO_DIR });
+    let ready = false;
+    const first = engine.runStage('lockdemo', 'hold', {
+      onChunk: (chunk) => {
+        if (chunk.text.includes('READY')) {
+          ready = true;
+        }
+      },
+    });
+    await waitUntil(() => ready, 3_000, 'first agent never printed READY');
+    await assert.rejects(
+      () => engine.runStage('lockdemo', 'second'),
+      (err: unknown) => err instanceof ConcurrentRunError,
+    );
+    const result = await first;
+    assert.equal(result.exitCode, 0);
+  });
+
+  it('rejects a second VideoFlowEngine instance in the same process', async () => {
+    writeMockConfig(homeDir, { sleepMs: 600 });
+    const firstEngine = createEngine({ homeDir, repoDir: REPO_DIR });
+    const secondEngine = createEngine({ homeDir, repoDir: REPO_DIR });
+    let ready = false;
+    const first = firstEngine.runStage('lockdemo', 'hold', {
+      onChunk: (chunk) => {
+        if (chunk.text.includes('READY')) {
+          ready = true;
+        }
+      },
+    });
+    await waitUntil(() => ready, 3_000, 'first instance never printed READY');
+    await assert.rejects(
+      () => secondEngine.runStage('lockdemo', 'second'),
+      (err: unknown) => err instanceof ConcurrentRunError,
+    );
+    const result = await first;
+    assert.equal(result.exitCode, 0);
+  });
+
+  it('rejects a second runCli() in the same process', async () => {
+    const marker = path.join(demo, '.vf', 'agent-starts.log');
+    fs.rmSync(marker, { force: true });
+    writeMockConfig(homeDir, { sleepMs: 700, startMarker: '.vf/agent-starts.log' });
+    const first = vf(homeDir, ['run', 'lockdemo', 'hold']);
+    await waitUntil(
+      () => fs.existsSync(marker) && fs.readFileSync(marker, 'utf8').trim().length > 0,
+      3_000,
+      'runCli agent never wrote start marker',
+    );
+    const second = await vf(homeDir, ['run', 'lockdemo', 'second']);
+    assert.equal(second.exitCode, EXIT_CODE.CONCURRENT_RUN, second.stderr);
+    assert.match(second.stderr, /already has a running Agent CLI process/);
+    const firstResult = await first;
+    assert.equal(firstResult.exitCode, 0, firstResult.stderr);
+  });
+
+  it('rejects a second OS process while the first Agent holds the lock', async () => {
+    const marker = path.join(demo, '.vf', 'agent-starts.log');
+    fs.rmSync(marker, { force: true });
+    writeMockConfig(homeDir, { sleepMs: 800, startMarker: '.vf/agent-starts.log' });
+    const first = spawnRunOnce([
+      '--home',
+      homeDir,
+      '--repo',
+      REPO_DIR,
+      '--project',
+      'lockdemo',
+      '--instruction',
+      'hold',
+    ]);
+    await waitUntil(
+      () => fs.existsSync(marker) && fs.readFileSync(marker, 'utf8').trim().length > 0,
+      3_000,
+      'cross-process agent never wrote start marker',
+    );
+    const second = await waitChild(
+      spawnRunOnce([
+        '--home',
+        homeDir,
+        '--repo',
+        REPO_DIR,
+        '--project',
+        'lockdemo',
+        '--instruction',
+        'second',
+      ]),
+    );
+    assert.equal(second.status, EXIT_CODE.CONCURRENT_RUN, second.stderr);
+    const firstResult = await waitChild(first);
+    assert.equal(firstResult.status, 0, firstResult.stderr);
+  });
+
+  it('recovers a lock whose owner PID is dead', async () => {
+    writeMockConfig(homeDir);
+    writeStaleLock(demo, deadPid());
+    const result = await vf(homeDir, ['run', 'lockdemo', 'after stale pid']);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(fs.existsSync(canonicalRunLockPath(demo)), false);
+  });
+
+  it('treats a recently empty lock file as held', async () => {
+    const lockPath = canonicalRunLockPath(demo);
+    fs.writeFileSync(lockPath, '');
+    const result = await vf(homeDir, ['run', 'lockdemo', 'empty pending']);
+    assert.equal(result.exitCode, EXIT_CODE.CONCURRENT_RUN, result.stderr);
+    fs.rmSync(lockPath, { force: true });
+  });
+
+  it('reclaims an old empty lock file', async () => {
+    const lockPath = canonicalRunLockPath(demo);
+    fs.writeFileSync(lockPath, '');
+    const aged = new Date(Date.now() - STALE_PENDING_MS - 5_000);
+    fs.utimesSync(lockPath, aged, aged);
+    const result = await vf(homeDir, ['run', 'lockdemo', 'old empty']);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(fs.existsSync(lockPath), false);
+  });
+
+  it('lets only one of two processes reclaim a stale lock and start an Agent', async () => {
+    const marker = path.join(demo, '.vf', 'agent-starts.log');
+    fs.rmSync(marker, { force: true });
+    writeMockConfig(homeDir, { sleepMs: 500, startMarker: '.vf/agent-starts.log' });
+    writeStaleLock(demo, deadPid());
+    const waitFile = path.join(homeDir, 'go-reclaim');
+    fs.rmSync(waitFile, { force: true });
+    const args = [
+      '--home',
+      homeDir,
+      '--repo',
+      REPO_DIR,
+      '--project',
+      'lockdemo',
+      '--instruction',
+      'reclaim',
+      '--wait-file',
+      waitFile,
+    ];
+    const first = spawnRunOnce(args);
+    const second = spawnRunOnce(args);
+    await delay(400);
+    fs.writeFileSync(waitFile, 'go\n');
+    const results = await Promise.all([waitChild(first), waitChild(second)]);
+    const statuses = results.map((item) => item.status).sort();
+    assert.deepEqual(
+      statuses,
+      [0, EXIT_CODE.CONCURRENT_RUN],
+      results.map((item) => `${item.status}: ${item.stderr}`).join(' | '),
+    );
+    const started = fs.existsSync(marker)
+      ? fs.readFileSync(marker, 'utf8').trim().split('\n').filter(Boolean)
+      : [];
+    assert.equal(started.length, 1, `expected one agent start, got ${started.join(',')}`);
+  });
+});
+
+describe('TTY checkout picker', { concurrency: 1 }, () => {
+  let homeDir: string;
+  let demo: string;
+  let v1: string;
+
+  before(async () => {
+    homeDir = makeTempDir('vf-t4-tty-');
+    demo = projectDir(homeDir, 'demo');
+    writeMockConfig(homeDir);
+    const init = await vf(homeDir, [
+      'init',
+      'demo',
+      '--workflow',
+      'animated-explainer',
+    ]);
+    assert.equal(init.exitCode, 0, init.stderr);
+    writeRel(demo, 'assets/generated/shot_01.png', 'shot-v1');
+    const snap1 = await vf(homeDir, ['snap', 'demo', '-m', 'v1']);
+    assert.equal(snap1.exitCode, 0, snap1.stderr);
+    v1 = parseSnapshotId(snap1.stdout);
+    writeRel(demo, 'assets/audio/extra.wav', 'audio-extra');
+    writeRel(demo, 'assets/generated/shot_01.png', 'shot-v2');
+    const snap2 = await vf(homeDir, ['snap', 'demo', '-m', 'v2']);
+    assert.equal(snap2.exitCode, 0, snap2.stderr);
+    assert.match(snap2.stdout, /Snapshot /);
+  });
+
+  after(() => {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  async function runPicker(
+    keys: Array<string | number>,
+    args: string[] = ['checkout', 'demo', v1],
+  ): Promise<{ result: CliResult; rendered: string }> {
+    const stdin = makeFakeTtyStdin();
+    const stdout = new PassThrough();
+    let rendered = '';
+    stdout.on('data', (chunk) => {
+      rendered += String(chunk);
+    });
+    const pending = runCli(args, {
+      homeDir,
+      repoDir: REPO_DIR,
+      stdin,
+      stdout,
+      isTTY: true,
+    });
+    await waitUntil(
+      () => rendered.includes('Mode: exact align') || rendered.includes('Checkout cancelled'),
+      3_000,
+      'interactive picker never rendered',
+    );
+    for (const key of keys) {
+      if (typeof key === 'number') {
+        await delay(key);
+        continue;
+      }
+      stdin.write(key);
+    }
+    const result = await pending;
+    stdin.end();
+    return { result, rendered };
+  }
+
+  it('cancels on Esc after the flush timeout instead of hanging', async () => {
+    const started = Date.now();
+    const { result } = await runPicker(['\u001b', ESC_FLUSH_MS + 80]);
+    assert.equal(result.exitCode, 1, result.stderr);
+    assert.match(result.stdout, /Checkout cancelled/);
+    assert.ok(Date.now() - started < 1_500, 'Esc cancel hung');
+  });
+
+  it('cancels on q', async () => {
+    const { result } = await runPicker(['q']);
+    assert.equal(result.exitCode, 1, result.stderr);
+    assert.match(result.stdout, /Checkout cancelled/);
+  });
+
+  it('ignores Left/Right arrows and still accepts a later cancel', async () => {
+    const stdin = makeFakeTtyStdin();
+    const stdout = new PassThrough();
+    let rendered = '';
+    stdout.on('data', (chunk) => {
+      rendered += String(chunk);
+    });
+    const pending = runCli(['checkout', 'demo', v1], {
+      homeDir,
+      repoDir: REPO_DIR,
+      stdin,
+      stdout,
+      isTTY: true,
+    });
+    await waitUntil(
+      () => rendered.includes('Mode: exact align'),
+      3_000,
+      'picker never rendered for arrow test',
+    );
+    stdin.write('\u001b[C');
+    const afterRight = await Promise.race([
+      pending.then((result) => ({ done: true as const, result })),
+      delay(120).then(() => ({ done: false as const })),
+    ]);
+    assert.equal(afterRight.done, false, 'Right arrow cancelled the picker');
+    stdin.write('\u001b[D');
+    const afterLeft = await Promise.race([
+      pending.then((result) => ({ done: true as const, result })),
+      delay(120).then(() => ({ done: false as const })),
+    ]);
+    assert.equal(afterLeft.done, false, 'Left arrow cancelled the picker');
+    stdin.write('q');
+    const result = await pending;
+    assert.equal(result.exitCode, 1, result.stderr);
+    assert.match(result.stdout, /Checkout cancelled/);
+  });
+
+  it('navigates with arrows, space, a, and Enter', async () => {
+    const { result } = await runPicker(['\u001b[B', ' ', 'a', '\r']);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.match(result.stdout, /HEAD points at the target snapshot/);
+    assert.equal(readRel(demo, 'assets/generated/shot_01.png'), 'shot-v1');
+    assert.equal(existsRel(demo, 'assets/audio/extra.wav'), false);
+  });
+
+  it('rejects a dirty TTY checkout before opening the picker', async () => {
+    const back = await vf(homeDir, ['checkout', 'demo', v1, '--exact', '--force']);
+    assert.equal(back.exitCode, 0, back.stderr);
+    writeRel(demo, 'brief.txt', 'dirty brief');
+    const stdin = makeFakeTtyStdin();
+    const stdout = new PassThrough();
+    let rendered = '';
+    stdout.on('data', (chunk) => {
+      rendered += String(chunk);
+    });
+    const result = await runCli(['checkout', 'demo', v1], {
+      homeDir,
+      repoDir: REPO_DIR,
+      stdin,
+      stdout,
+      isTTY: true,
+    });
+    assert.equal(result.exitCode, EXIT_CODE.DIRTY_WORKSPACE, result.stderr);
+    assert.match(result.stderr, /unsaved changes/);
+    assert.equal(rendered.includes('Mode: exact align'), false);
+    assert.equal(rendered.includes('Checkout'), false);
   });
 });

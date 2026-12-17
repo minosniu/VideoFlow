@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createCasStore, type CasStore } from './cas.js';
@@ -93,33 +94,212 @@ const PROJECT_LAYOUT = [
   path.join('.vf', 'snapshots'),
 ] as const;
 
-function pidAlive(pid: number): boolean {
+/** Empty/invalid lock files newer than this are treated as a live writer, not stale. */
+export const STALE_PENDING_MS = 2_000;
+
+export interface RunLockPayload {
+  pid: number;
+  token: string;
+}
+
+const inProcessLocks = new Map<string, string>();
+
+function isErrnoCode(err: unknown, code: string): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as NodeJS.ErrnoException).code === code
+  );
+}
+
+export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) {
     return false;
   }
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    return !isErrnoCode(err, 'ESRCH');
   }
 }
 
-function readLockPid(lockPath: string): number | null {
-  try {
-    const raw = fs.readFileSync(lockPath, 'utf8').trim();
-    const pid = Number(raw);
-    return Number.isInteger(pid) ? pid : null;
-  } catch {
+export function parseLockPayload(raw: string): RunLockPayload | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
     return null;
   }
+  try {
+    const value: unknown = JSON.parse(trimmed);
+    if (typeof value === 'object' && value !== null) {
+      const pid = (value as { pid?: unknown }).pid;
+      const token = (value as { token?: unknown }).token;
+      if (
+        typeof pid === 'number' &&
+        Number.isInteger(pid) &&
+        pid > 0 &&
+        typeof token === 'string' &&
+        token.length > 0
+      ) {
+        return { pid, token };
+      }
+    }
+  } catch {
+    // Fall through to the legacy bare-PID form.
+  }
+  if (/^[1-9][0-9]*$/.test(trimmed)) {
+    return { pid: Number(trimmed), token: '' };
+  }
+  return null;
+}
+
+export function readLockPayload(lockPath: string): RunLockPayload | null {
+  try {
+    return parseLockPayload(fs.readFileSync(lockPath, 'utf8'));
+  } catch (err) {
+    if (isErrnoCode(err, 'ENOENT')) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export function canonicalRunLockPath(projectDir: string): string {
+  const vfDir = path.join(projectDir, '.vf');
+  fs.mkdirSync(vfDir, { recursive: true });
+  let canonicalVf: string;
+  try {
+    canonicalVf = fs.realpathSync(vfDir);
+  } catch {
+    canonicalVf = path.resolve(vfDir);
+  }
+  return path.join(canonicalVf, 'run.lock');
+}
+
+function tryCreateRunLock(lockPath: string, payload: string): boolean {
+  try {
+    const fd = fs.openSync(lockPath, 'wx');
+    try {
+      fs.writeFileSync(fd, payload);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    return true;
+  } catch (err) {
+    if (isErrnoCode(err, 'EEXIST')) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+function isReclaimableLock(lockPath: string): boolean {
+  try {
+    const stat = fs.statSync(lockPath);
+    const parsed = readLockPayload(lockPath);
+    if (!parsed) {
+      return Date.now() - stat.mtimeMs >= STALE_PENDING_MS;
+    }
+    if (parsed.pid === process.pid) {
+      return true;
+    }
+    return !pidAlive(parsed.pid);
+  } catch (err) {
+    if (isErrnoCode(err, 'ENOENT')) {
+      return true;
+    }
+    throw err;
+  }
+}
+
+function unlinkIfReclaimable(lockPath: string): void {
+  try {
+    const snapshot = readLockPayload(lockPath);
+    if (snapshot && pidAlive(snapshot.pid) && snapshot.pid !== process.pid) {
+      return;
+    }
+    if (!snapshot) {
+      const stat = fs.statSync(lockPath);
+      if (Date.now() - stat.mtimeMs < STALE_PENDING_MS) {
+        return;
+      }
+    }
+    const again = readLockPayload(lockPath);
+    const same =
+      snapshot === null
+        ? again === null
+        : again !== null &&
+          again.pid === snapshot.pid &&
+          again.token === snapshot.token;
+    if (!same) {
+      return;
+    }
+    if (again && pidAlive(again.pid) && again.pid !== process.pid) {
+      return;
+    }
+    fs.unlinkSync(lockPath);
+  } catch {
+    // File already gone or raced.
+  }
+}
+
+function unlinkIfTokenMatches(lockPath: string, token: string): void {
+  try {
+    const current = readLockPayload(lockPath);
+    if (current && current.token === token) {
+      fs.unlinkSync(lockPath);
+    }
+  } catch {
+    // Lock already gone.
+  }
+}
+
+function acquireProjectRunLock(projectId: string, projectDir: string): () => void {
+  const lockPath = canonicalRunLockPath(projectDir);
+  if (inProcessLocks.has(lockPath)) {
+    throw new ConcurrentRunError(projectId);
+  }
+
+  const token = randomUUID();
+  inProcessLocks.set(lockPath, token);
+  const payload = `${JSON.stringify({ pid: process.pid, token })}\n`;
+
+  try {
+    if (!tryCreateRunLock(lockPath, payload)) {
+      if (!isReclaimableLock(lockPath)) {
+        throw new ConcurrentRunError(projectId);
+      }
+      unlinkIfReclaimable(lockPath);
+      if (!tryCreateRunLock(lockPath, payload)) {
+        throw new ConcurrentRunError(projectId);
+      }
+    }
+  } catch (err) {
+    if (inProcessLocks.get(lockPath) === token) {
+      inProcessLocks.delete(lockPath);
+    }
+    throw err;
+  }
+
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    if (inProcessLocks.get(lockPath) === token) {
+      inProcessLocks.delete(lockPath);
+    }
+    unlinkIfTokenMatches(lockPath, token);
+  };
 }
 
 export class VideoFlowEngineImpl implements VideoFlowEngine {
   readonly homeDir: string;
   readonly repoDir: string;
   readonly cas: CasStore;
-  private readonly inProcessRuns = new Set<string>();
 
   constructor(options: VideoFlowEngineOptions) {
     assertHomeOutsideRepo(options.homeDir, options.repoDir);
@@ -452,67 +632,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
   }
 
   private acquireRunLock(projectId: string, projectDir: string): () => void {
-    if (this.inProcessRuns.has(projectId)) {
-      throw new ConcurrentRunError(projectId);
-    }
-
-    const lockPath = path.join(projectDir, '.vf', 'run.lock');
-    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-    try {
-      const fd = fs.openSync(lockPath, 'wx');
-      try {
-        fs.writeFileSync(fd, `${process.pid}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch (err) {
-      if (
-        typeof err === 'object' &&
-        err !== null &&
-        'code' in err &&
-        (err as NodeJS.ErrnoException).code === 'EEXIST'
-      ) {
-        const owner = readLockPid(lockPath);
-        if (owner !== null && owner !== process.pid && pidAlive(owner)) {
-          throw new ConcurrentRunError(projectId);
-        }
-        try {
-          fs.unlinkSync(lockPath);
-        } catch {
-          // raced
-        }
-        try {
-          const fd = fs.openSync(lockPath, 'wx');
-          try {
-            fs.writeFileSync(fd, `${process.pid}\n`);
-          } finally {
-            fs.closeSync(fd);
-          }
-        } catch {
-          throw new ConcurrentRunError(projectId);
-        }
-      } else {
-        throw err;
-      }
-    }
-
-    this.inProcessRuns.add(projectId);
-    let released = false;
-    return () => {
-      if (released) {
-        return;
-      }
-      released = true;
-      this.inProcessRuns.delete(projectId);
-      try {
-        const owner = readLockPid(lockPath);
-        if (owner === null || owner === process.pid) {
-          fs.unlinkSync(lockPath);
-        }
-      } catch {
-        // lock already gone
-      }
-    };
+    return acquireProjectRunLock(projectId, projectDir);
   }
 }
 

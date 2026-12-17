@@ -20,6 +20,7 @@ let ignoreSigint = false;
 let promptText = '';
 let dumpPromptPath = '';
 let writeOutputsFromPrompt = false;
+let startMarker = '';
 
 for (let i = 0; i < args.length; i += 1) {
   const arg = args[i];
@@ -49,7 +50,17 @@ for (let i = 0; i < args.length; i += 1) {
     dumpPromptPath = next();
   } else if (arg === '--write-outputs-from-prompt') {
     writeOutputsFromPrompt = true;
+  } else if (arg === '--start-marker') {
+    startMarker = next();
   }
+}
+
+if (startMarker) {
+  const absMarker = path.isAbsolute(startMarker)
+    ? startMarker
+    : path.join(process.cwd(), startMarker);
+  fs.mkdirSync(path.dirname(absMarker), { recursive: true });
+  fs.appendFileSync(absMarker, `${process.pid}\n`);
 }
 
 if (dumpPromptPath) {
