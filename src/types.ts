@@ -32,6 +32,8 @@ export interface ProjectMetadata {
   stageRecords?: Record<string, StageExecutionRecord>;
 }
 
+export type SnapshotProvenance = 'engine-incremental' | 'engine-stage';
+
 export interface Snapshot {
   id: string;
   parent: string | null;
@@ -40,6 +42,7 @@ export interface Snapshot {
   workflowId: string;
   workflowCommit: string;
   currentStage: string;
+  provenance?: SnapshotProvenance;
   stateFiles: Record<string, CasDigest>;
   assets: Record<string, CasDigest>;
 }

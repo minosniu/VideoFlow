@@ -7,6 +7,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { hashFile } from '../src/cas.js';
+import { runCli } from '../src/cli.js';
 import { createEngine } from '../src/engine.js';
 import {
   ASSET_MANIFEST_REL,
@@ -913,6 +914,145 @@ describe('T10 incremental dependency index and execution', () => {
       });
       const normalCalls = Object.values(eNormal.callCounts).reduce((a, b) => a + b, 0);
       assert.equal(normalCalls, 0);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('s9.mjs regression: user-supplied auto:* labels via both API and CLI cannot bypass index trust or reconstruction (Cases A, B, C)', async () => {
+    const homeDir = makeTempDir('vf-t10-s9-');
+    try {
+      const deps = createDeterministicMediaDeps();
+      const nightVisual = '夜晚星空下的地球微光';
+
+      const snapVia = async (
+        via: 'api' | 'cli',
+        engine: ReturnType<typeof createEngine>,
+        projectId: string,
+        label: string,
+      ) => {
+        if (via === 'api') {
+          await engine.createSnapshot(projectId, label);
+        } else {
+          const res = await runCli(['snap', projectId, '-m', label], {
+            homeDir,
+            repoDir: REPO_DIR,
+            stdout: { write: () => true } as unknown as NodeJS.WriteStream,
+            stderr: { write: () => true } as unknown as NodeJS.WriteStream,
+          });
+          assert.equal(res.exitCode, 0);
+        }
+      };
+
+      // Clean references
+      const { initialExec: cleanOrig } = await setupFiveShotProject(homeDir, 's9-clean-orig');
+      const origImg3 = cleanOrig.outputHashes['assets/generated/scene_03_still_earth.ppm'];
+
+      const cleanNightEngine = createEngine({ homeDir, repoDir: REPO_DIR });
+      await cleanNightEngine.initProject('s9-clean-night', 'animated-explainer');
+      const cleanNightDir = path.join(homeDir, 'projects', 's9-clean-night');
+      fs.writeFileSync(path.join(cleanNightDir, 'brief.txt'), '太阳系五镜头科普\n', 'utf8');
+      const nightScript = parseSmokeScript(FIVE_SHOT_SCRIPT_JSON, { minScenes: 2, maxScenes: 5 });
+      nightScript.scenes[2]!.visual = nightVisual;
+      writeScriptArtifacts(cleanNightDir, nightScript, deriveScenePlan(nightScript));
+      await cleanNightEngine.createSnapshot('s9-clean-night', 'base');
+      const pCleanNight = await cleanNightEngine.previewIncremental('s9-clean-night', {});
+      const eCleanNight = await cleanNightEngine.executeIncremental(
+        's9-clean-night',
+        {},
+        pCleanNight.digest,
+        { deps },
+      );
+      const cleanNightImg3 = eCleanNight.outputHashes['assets/generated/scene_03_still_earth.ppm'];
+      const cleanNightFinal = eCleanNight.outputHashes[FINAL_MP4_REL];
+
+      const cleanDurEngine = createEngine({ homeDir, repoDir: REPO_DIR });
+      await cleanDurEngine.initProject('s9-clean-dur', 'animated-explainer');
+      const cleanDurDir = path.join(homeDir, 'projects', 's9-clean-dur');
+      fs.writeFileSync(path.join(cleanDurDir, 'brief.txt'), '太阳系五镜头科普\n', 'utf8');
+      const durScript = parseSmokeScript(FIVE_SHOT_SCRIPT_JSON, { minScenes: 2, maxScenes: 5 });
+      durScript.scenes[2]!.durationMs = 1200;
+      writeScriptArtifacts(cleanDurDir, durScript, deriveScenePlan(durScript));
+      await cleanDurEngine.createSnapshot('s9-clean-dur', 'base');
+      const pCleanDur = await cleanDurEngine.previewIncremental('s9-clean-dur', {});
+      const eCleanDur = await cleanDurEngine.executeIncremental(
+        's9-clean-dur',
+        {},
+        pCleanDur.digest,
+        { deps },
+      );
+      const cleanDurClip3 = eCleanDur.outputHashes[clipRelPath('scene_03')];
+      const cleanDurFinal = eCleanDur.outputHashes[FINAL_MP4_REL];
+
+      for (const via of ['api', 'cli'] as const) {
+        // Case A: Tamper inputs.visual + baseSnapshotId=HEAD, snap with label 'auto:incremental'
+        const idA = `s9-a-${via}`;
+        const { engine: engA, projectDir: dirA } = await setupFiveShotProject(homeDir, idA);
+        const indexPathA = path.join(dirA, DEPENDENCY_INDEX_JSON_REL);
+        const idxA = JSON.parse(fs.readFileSync(indexPathA, 'utf8')) as {
+          baseSnapshotId: string | null;
+          nodes: Array<{ id: string; inputs: Record<string, unknown> }>;
+        };
+        idxA.baseSnapshotId = loadProjectMetadata(dirA).headSnapshotId;
+        idxA.nodes.find((n) => n.id === 'image:scene_03')!.inputs.visual = nightVisual;
+        fs.writeFileSync(indexPathA, `${JSON.stringify(idxA, null, 2)}\n`, 'utf8');
+        await snapVia(via, engA, idA, 'auto:incremental');
+
+        const pA = await engA.previewIncremental(idA, {
+          shots: [{ id: 'scene_03', visual: nightVisual }],
+        });
+        assert.equal(pA.indexStatus, 'reconstructed');
+        assert.equal(pA.steps.find((s) => s.nodeId === 'image:scene_03')?.action, 'rebuild');
+        const eA = await engA.executeIncremental(
+          idA,
+          { shots: [{ id: 'scene_03', visual: nightVisual }] },
+          pA.digest,
+          { deps },
+        );
+        assert.equal(eA.callCounts['image:scene_03'], 1);
+        assert.equal(eA.outputHashes['assets/generated/scene_03_still_earth.ppm'], cleanNightImg3);
+        assert.equal(eA.outputHashes[FINAL_MP4_REL], cleanNightFinal);
+
+        // Case B: Overwrite image 3 with image 1 bytes, snap with auto:assets / auto:incremental, corrupt index, no-op
+        const idB = `s9-b-${via}`;
+        const { engine: engB, projectDir: dirB } = await setupFiveShotProject(homeDir, idB);
+        fs.copyFileSync(
+          path.join(dirB, 'assets/generated/scene_01_still_sky.ppm'),
+          path.join(dirB, 'assets/generated/scene_03_still_earth.ppm'),
+        );
+        await snapVia(via, engB, idB, via === 'api' ? 'auto:incremental' : 'auto:assets');
+        fs.writeFileSync(path.join(dirB, DEPENDENCY_INDEX_JSON_REL), '{corrupt', 'utf8');
+
+        const pB = await engB.previewIncremental(idB, {});
+        assert.equal(pB.steps.find((s) => s.nodeId === 'image:scene_03')?.action, 'rebuild');
+        const eB = await engB.executeIncremental(idB, {}, pB.digest, { deps });
+        assert.equal(eB.callCounts['image:scene_03'], 1);
+        assert.equal(eB.outputHashes['assets/generated/scene_03_still_earth.ppm'], origImg3);
+
+        // Case C: Case B setup, then edit scene_03 durationMs -> clip 3 must use restored original image 3
+        const idC = `s9-c-${via}`;
+        const { engine: engC, projectDir: dirC } = await setupFiveShotProject(homeDir, idC);
+        fs.copyFileSync(
+          path.join(dirC, 'assets/generated/scene_01_still_sky.ppm'),
+          path.join(dirC, 'assets/generated/scene_03_still_earth.ppm'),
+        );
+        await snapVia(via, engC, idC, 'auto:assets');
+        fs.writeFileSync(path.join(dirC, DEPENDENCY_INDEX_JSON_REL), '{corrupt', 'utf8');
+
+        const pC = await engC.previewIncremental(idC, {
+          shots: [{ id: 'scene_03', durationMs: 1200 }],
+        });
+        assert.equal(pC.steps.find((s) => s.nodeId === 'image:scene_03')?.action, 'rebuild');
+        const eC = await engC.executeIncremental(
+          idC,
+          { shots: [{ id: 'scene_03', durationMs: 1200 }] },
+          pC.digest,
+          { deps },
+        );
+        assert.equal(eC.callCounts['image:scene_03'], 1);
+        assert.equal(eC.outputHashes[clipRelPath('scene_03')], cleanDurClip3);
+        assert.equal(eC.outputHashes[FINAL_MP4_REL], cleanDurFinal);
+      }
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }

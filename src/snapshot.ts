@@ -345,6 +345,7 @@ export function writeSnapshotRecord(
     currentStage: string;
     stateFiles: Record<string, CasDigest>;
     assets: Record<string, CasDigest>;
+    provenance?: Snapshot['provenance'];
     createdAt?: string;
     now?: Date;
   },
@@ -373,6 +374,7 @@ export function writeSnapshotRecord(
     workflowId: input.workflowId,
     workflowCommit: input.workflowCommit,
     currentStage: input.currentStage,
+    ...(input.provenance !== undefined ? { provenance: input.provenance } : {}),
     stateFiles: sortRecord(input.stateFiles),
     assets: sortRecord(input.assets),
   };
@@ -658,7 +660,11 @@ export async function prepareSnapshot(
   cas: CasStore,
   label: string,
   now = new Date(),
-  overrides?: { currentStage?: string; parent?: string | null },
+  overrides?: {
+    currentStage?: string;
+    parent?: string | null;
+    provenance?: Snapshot['provenance'];
+  },
 ): Promise<Snapshot> {
   const meta = loadProjectMetadata(projectDir);
   const maps = await ingestWorkspace(projectDir, cas);
@@ -668,6 +674,7 @@ export async function prepareSnapshot(
     workflowId: meta.workflowId,
     workflowCommit: meta.workflowCommit,
     currentStage: overrides?.currentStage ?? meta.currentStage,
+    ...(overrides?.provenance !== undefined ? { provenance: overrides.provenance } : {}),
     stateFiles: maps.stateFiles,
     assets: maps.assets,
     now,

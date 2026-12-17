@@ -318,13 +318,14 @@ function validateIndexRecordShape(
     return { ok: false, reason: 'index baseSourceDigest mismatch' };
   }
 
-  // Only trust an index published by executeIncremental itself (auto:incremental snapshot),
-  // whose recorded digest matches the on-disk file and whose parent equals baseSnapshotId.
+  // Only trust an index published by executeIncremental itself (engine-incremental provenance,
+  // which public createSnapshot / CLI / GUI / TUI cannot set), whose recorded digest matches
+  // the on-disk file and whose parent equals baseSnapshotId.
   let snapshotMatch = false;
   if (meta.headSnapshotId) {
     try {
       const headSnap = readSnapshot(projectDir, meta.headSnapshotId);
-      const isEngineIncrementalSnap = headSnap.label === 'auto:incremental';
+      const isEngineIncrementalSnap = headSnap.provenance === 'engine-incremental';
       const digestMatchesHead = headSnap.stateFiles[DEPENDENCY_INDEX_JSON_REL] === indexSha256;
       const lineageMatches = headSnap.parent === raw.baseSnapshotId;
       if (isEngineIncrementalSnap && digestMatchesHead && lineageMatches) {
@@ -404,8 +405,19 @@ async function reconstructIndexFromVerifiedHistory(
 ): Promise<Map<string, IncrementalNodeRecord>> {
   const records = new Map<string, IncrementalNodeRecord>();
 
-  // Walk snapshot ancestry from HEAD, trusting ONLY engine-published snapshots (auto:*)
-  // so manual snapshots can never launder tampered edits or outputs.
+  // Walk snapshot ancestry from HEAD, trusting ONLY engine-published snapshots (recorded
+  // provenance 'engine-incremental' | 'engine-stage', which public createSnapshot cannot set).
+  // Legacy v0.2.0 snapshots without provenance are trusted only if independently backed by
+  // a completed T9 stageRecord pointing to that exact snapshotId.
+  const verifiedStageSnapshotIds = new Set<string>();
+  if (meta.stageRecords) {
+    for (const rec of Object.values(meta.stageRecords)) {
+      if (rec.version === 1 && rec.status === 'completed' && typeof rec.snapshotId === 'string') {
+        verifiedStageSnapshotIds.add(rec.snapshotId);
+      }
+    }
+  }
+
   const verifiedDigests = new Map<string, CasDigest>();
 
   if (meta.headSnapshotId) {
@@ -415,7 +427,11 @@ async function reconstructIndexFromVerifiedHistory(
       visited.add(cursor);
       try {
         const snap = readSnapshot(projectDir, cursor);
-        if (snap.label === 'auto:incremental' || snap.label.startsWith('auto:')) {
+        const isEnginePublished =
+          snap.provenance === 'engine-incremental' ||
+          snap.provenance === 'engine-stage' ||
+          (snap.provenance === undefined && verifiedStageSnapshotIds.has(snap.id));
+        if (isEnginePublished) {
           for (const [rel, dig] of Object.entries(snap.stateFiles)) {
             if (!verifiedDigests.has(rel)) verifiedDigests.set(rel, dig);
           }
@@ -1503,6 +1519,7 @@ export async function runIncrementalExecution(params: {
       {
         currentStage: currentStageId,
         parent: plan.meta.headSnapshotId,
+        provenance: 'engine-incremental',
       },
     );
 

@@ -877,6 +877,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
           snap = await prepareWorkspaceSnapshot(dir, this.cas, `auto:${stage.id}`, new Date(), {
             currentStage: stage.id,
             parent: current.headSnapshotId,
+            provenance: 'engine-stage',
           });
           snapshots.push(snap);
         }
