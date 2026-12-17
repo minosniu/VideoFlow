@@ -11,6 +11,11 @@ import {
   resolveThroughExistingAncestor,
 } from './paths.js';
 import { runTui } from './tui/app.js';
+import {
+  DEFAULT_GUI_HOST,
+  DEFAULT_GUI_PORT,
+  startGuiServer,
+} from './gui/server.js';
 import type {
   AssetDiffEntry,
   CasDigest,
@@ -48,6 +53,9 @@ export interface ParsedArgs {
     force: boolean;
     apply: boolean;
     keep: string[];
+    port?: string;
+    host?: string;
+    project?: string;
   };
 }
 
@@ -95,6 +103,7 @@ Usage:
   vf snaps <project-id>
   vf checkout <project-id> <snap-id> [--exact] [--force] [--keep <path>...]
   vf tui <project-id>
+  vf gui [--port 3456] [--host 127.0.0.1] [--project <id>]
   vf gc [--apply]
 
 Home: $VIDEOFLOW_HOME (default ~/.videoflow).
@@ -145,6 +154,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.workflow = takeValue(arg);
     } else if (arg === '--agent') {
       flags.agent = takeValue(arg);
+    } else if (arg === '--port') {
+      flags.port = takeValue(arg);
+    } else if (arg === '--host') {
+      flags.host = takeValue(arg);
+    } else if (arg === '--project') {
+      flags.project = takeValue(arg);
     } else if (arg === '--keep') {
       i += 1;
       let added = 0;
@@ -553,6 +568,35 @@ async function runInteractiveCheckout(
   }
 }
 
+function parseListenPort(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') {
+    return DEFAULT_GUI_PORT;
+  }
+  if (!/^\d+$/.test(raw)) {
+    throw new VideoFlowError(
+      `Invalid --port ${raw}. Use an integer 0-65535.`,
+      4,
+      'VALIDATION',
+    );
+  }
+  const port = Number(raw);
+  if (port > 65535) {
+    throw new VideoFlowError(
+      `Invalid --port ${raw}. Use an integer 0-65535.`,
+      4,
+      'VALIDATION',
+    );
+  }
+  return port;
+}
+
+function parseListenHost(raw: string | undefined): string {
+  if (raw === undefined || raw.trim() === '') {
+    return DEFAULT_GUI_HOST;
+  }
+  return raw.trim();
+}
+
 function requirePositional(
   positional: string[],
   index: number,
@@ -761,6 +805,23 @@ async function dispatch(
         defaultAgent: config.defaultAgent,
       },
     );
+  }
+
+  if (command === 'gui') {
+    const handle = await startGuiServer({
+      engine,
+      host: parseListenHost(parsed.flags.host),
+      port: parseListenPort(parsed.flags.port),
+      selectedProjectId: parsed.flags.project,
+    });
+    const line = `VideoFlow GUI listening at http://${handle.host}:${handle.port}/\n`;
+    io.stdout.write(line);
+    writeOut(line);
+    await new Promise<void>((resolve, reject) => {
+      handle.server.once('error', reject);
+      handle.server.once('close', () => resolve());
+    });
+    return 0;
   }
 
   if (command === 'gc') {
