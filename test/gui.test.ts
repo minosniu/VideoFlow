@@ -917,9 +917,27 @@ describe('T11 storyboard, natural language edits, budget refusals, and rollback'
   let port: number;
   let projId: string;
   let projDir: string;
-  let budgetMode: 'uncapped' | 'allow2' | 'block3' | 'unknown' = 'uncapped';
+  let budgetMode:
+    | 'uncapped'
+    | 'allow2'
+    | 'block3'
+    | 'unknown'
+    | 'asyncAllow2'
+    | 'asyncBlock3'
+    | 'asyncThrow'
+    | 'quoteDrift' = 'uncapped';
 
-  const mockBudgetEvaluator: GuiBudgetEvaluator = ({ preview }) => {
+  const mockBudgetEvaluator: GuiBudgetEvaluator = async ({ preview, phase }) => {
+    if (
+      budgetMode === 'asyncAllow2' ||
+      budgetMode === 'asyncBlock3' ||
+      budgetMode === 'asyncThrow'
+    ) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    if (budgetMode === 'asyncThrow' && phase === 'confirm') {
+      throw new Error('simulated ledger I/O failure');
+    }
     const affected = preview.steps.filter((s) => s.action !== 'reuse');
     const items = affected.map((s) => ({
       nodeId: s.nodeId,
@@ -941,7 +959,20 @@ describe('T11 storyboard, natural language edits, budget refusals, and rollback'
     const limit = 10_000_000;
     const spent = 8_000_000;
     const available = 2_000_000;
-    if (budgetMode === 'allow2') {
+    if (budgetMode === 'quoteDrift') {
+      return {
+        currency: 'CNY',
+        limit,
+        spent,
+        reserved: 0,
+        available,
+        estimate: phase === 'preview' ? 1_000_000 : 2_000_000,
+        allowed: true,
+        code: null,
+        items,
+      };
+    }
+    if (budgetMode === 'allow2' || budgetMode === 'asyncAllow2' || budgetMode === 'asyncThrow') {
       return {
         currency: 'CNY',
         limit,
@@ -954,7 +985,7 @@ describe('T11 storyboard, natural language edits, budget refusals, and rollback'
         items,
       };
     }
-    if (budgetMode === 'block3') {
+    if (budgetMode === 'block3' || budgetMode === 'asyncBlock3') {
       return {
         currency: 'CNY',
         limit,
@@ -1270,5 +1301,112 @@ describe('T11 storyboard, natural language edits, budget refusals, and rollback'
     assert.equal(data.riskSummary.l7Risk, true);
     assert.equal(data.riskSummary.voiceCount, 3);
     assert.equal(data.riskSummary.affectedSteps, 12);
+  });
+
+  it('B1: deduplicates parallel confirms under async budget check and unlocks on refusal or error', async () => {
+    // 1. Parallel confirms under async allow -> single runId, single execution
+    budgetMode = 'asyncAllow2';
+    const prev = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为极光夜景',
+    });
+    assert.equal(prev.status, 200);
+    const previewId = (prev.data as { previewId: string }).previewId;
+
+    const [c1, c2, c3] = await Promise.all([
+      jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, { previewId }),
+      jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, { previewId }),
+      jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, { previewId }),
+    ]);
+    assert.equal(c1.status, 202);
+    assert.equal(c2.status, 202);
+    assert.equal(c3.status, 202);
+    const ids = [c1, c2, c3].map((r) => (r.data as { runId: string }).runId);
+    assert.equal(new Set(ids).size, 1);
+    const dedupFlags = [c1, c2, c3].map((r) => (r.data as { deduplicated: boolean }).deduplicated);
+    assert.equal(dedupFlags.filter((d) => !d).length, 1);
+    assert.equal(dedupFlags.filter((d) => d).length, 2);
+
+    const events = await collectSse(
+      port,
+      `/api/projects/${projId}/runs/${ids[0]!}/events`,
+      (seen) => seen.some((e) => e.event === 'done' || e.event === 'error'),
+    );
+    assert.ok(events.some((e) => e.event === 'done'));
+
+    // 2. Async refusal unlocks project
+    budgetMode = 'asyncBlock3';
+    const prevBlock = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为黄昏',
+    });
+    assert.equal(prevBlock.status, 200);
+    const blockId = (prevBlock.data as { previewId: string }).previewId;
+    const [b1, b2] = await Promise.all([
+      jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, { previewId: blockId }),
+      jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, { previewId: blockId }),
+    ]);
+    assert.equal(b1.status, 409);
+    assert.equal(b2.status, 409);
+    const snapAfterRefusal = await jsonRequest(port, 'POST', `/api/projects/${projId}/snap`, {
+      label: 'after-async-refusal',
+    });
+    assert.equal(snapAfterRefusal.status, 201);
+
+    // 3. Async exception unlocks project
+    budgetMode = 'asyncThrow';
+    const prevThrow = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为晨曦',
+    });
+    assert.equal(prevThrow.status, 200);
+    const throwId = (prevThrow.data as { previewId: string }).previewId;
+    const errRes = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId: throwId,
+    });
+    assert.equal(errRes.status, 500);
+    const snapAfterThrow = await jsonRequest(port, 'POST', `/api/projects/${projId}/snap`, {
+      label: 'after-async-throw',
+    });
+    assert.equal(snapAfterThrow.status, 201);
+  });
+
+  it('M1: distinguishes ordinal "second" and words like "rooms" from duration units', async () => {
+    budgetMode = 'uncapped';
+    const ordRes = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: 'second shot change to night',
+    });
+    assert.equal(ordRes.status, 200);
+    assert.equal((ordRes.data as { diff: { shotId: string; after: string } }).diff.shotId, 'scene_02');
+    assert.equal((ordRes.data as { diff: { shotId: string; after: string } }).diff.after, 'night');
+
+    const roomsRes = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: 'shot 2 change to empty rooms',
+    });
+    assert.equal(roomsRes.status, 200);
+    assert.equal((roomsRes.data as { diff: { after: string } }).diff.after, 'empty rooms');
+
+    const durRes = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: 'shot 2 change duration to 5 seconds',
+    });
+    assert.equal(durRes.status, 400);
+  });
+
+  it('M2: requires re-confirmation with STALE_PLAN when quote drifts between preview and confirm', async () => {
+    budgetMode = 'quoteDrift';
+    const prev = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为雪夜',
+    });
+    assert.equal(prev.status, 200);
+    const previewId = (prev.data as { previewId: string }).previewId;
+
+    const conf = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId,
+    });
+    assert.equal(conf.status, 409);
+    assert.equal((conf.data as { code?: string }).code, 'STALE_PLAN');
+
+    // Project remains unlocked after quote-drift refusal
+    const snap = await jsonRequest(port, 'POST', `/api/projects/${projId}/snap`, {
+      label: 'after-quote-drift',
+    });
+    assert.equal(snap.status, 201);
   });
 });

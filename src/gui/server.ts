@@ -125,8 +125,9 @@ interface EditPreviewRecord {
   budget?: IncrementalBudgetPreview;
   createdAt: number;
   expiresAt: number;
-  state: 'pending' | 'claimed' | 'revoked';
+  state: 'pending' | 'claiming' | 'claimed' | 'revoked';
   runId?: string;
+  claimPromise?: Promise<{ runId: string; deduplicated: boolean }>;
 }
 
 interface StoryboardShotView {
@@ -828,7 +829,7 @@ export class GuiApp {
   private pruneExpiredPreviews(): void {
     const now = Date.now();
     for (const [id, rec] of this.editPreviews.entries()) {
-      if (rec.expiresAt <= now && rec.state !== 'claimed') {
+      if (rec.expiresAt <= now && rec.state !== 'claimed' && rec.state !== 'claiming') {
         this.editPreviews.delete(id);
       }
     }
@@ -1056,6 +1057,33 @@ export class GuiApp {
     };
   }
 
+  private budgetQuoteChanged(
+    prev: IncrementalBudgetPreview | undefined,
+    next: IncrementalBudgetPreview | undefined,
+  ): boolean {
+    if (!prev || !next) {
+      return Boolean(prev) !== Boolean(next);
+    }
+    if (
+      prev.currency !== next.currency ||
+      prev.estimate !== next.estimate ||
+      prev.limit !== next.limit
+    ) {
+      return true;
+    }
+    if (prev.items.length !== next.items.length) {
+      return true;
+    }
+    for (let i = 0; i < prev.items.length; i += 1) {
+      const a = prev.items[i];
+      const b = next.items[i];
+      if (!a || !b || a.nodeId !== b.nodeId || a.estimate !== b.estimate) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private async handleEditConfirm(
     projectId: string,
     previewId: string,
@@ -1079,6 +1107,10 @@ export class GuiApp {
     if (record.state === 'claimed' && record.runId) {
       return { runId: record.runId, deduplicated: true };
     }
+    if (record.state === 'claiming' && record.claimPromise) {
+      const result = await record.claimPromise;
+      return { runId: result.runId, deduplicated: true };
+    }
     if (record.expiresAt <= Date.now()) {
       this.editPreviews.delete(previewId);
       throw new VideoFlowError(
@@ -1095,45 +1127,76 @@ export class GuiApp {
       );
     }
 
-    // Check budget before claiming/executing
-    let budget = record.budget;
-    if (this.evaluateBudget) {
-      budget = await this.evaluateBudget({
-        projectId,
-        edit: record.parsed.edit,
-        preview: {
-          digest: record.digest,
-          baseSnapshotId: record.headSnapshotId,
-          indexStatus: record.indexStatus,
-          steps: record.steps,
-          warnings: record.warnings,
-          ...(record.budget !== undefined ? { budget: record.budget } : {}),
-        },
-        phase: 'confirm',
-      });
-      record.budget = budget;
-    }
-    if (budget && !budget.allowed) {
-      throw createBudgetRefusalError(budget, record.steps);
-    }
-
-    // Atomically claim the preview and start the run
+    // Atomically claim the preview and reserve the project run slot BEFORE any await.
     const runId = `run-${randomUUID()}`;
-    record.state = 'claimed';
-    record.runId = runId;
-    const session: RunSession = {
-      runId,
-      projectId,
-      kind: 'incremental',
-      abort: new AbortController(),
-      chunks: [],
-      clients: new Set(),
-      done: null,
-    };
-    this.runs.set(runId, session);
+    record.state = 'claiming';
     this.runsByProject.set(projectId, runId);
-    void this.executeIncrementalRun(session, record);
-    return { runId, deduplicated: false };
+
+    const claimWork = (async (): Promise<{ runId: string; deduplicated: boolean }> => {
+      try {
+        let budget = record.budget;
+        if (this.evaluateBudget) {
+          const nextBudget = await this.evaluateBudget({
+            projectId,
+            edit: record.parsed.edit,
+            preview: {
+              digest: record.digest,
+              baseSnapshotId: record.headSnapshotId,
+              indexStatus: record.indexStatus,
+              steps: record.steps,
+              warnings: record.warnings,
+              ...(record.budget !== undefined ? { budget: record.budget } : {}),
+            },
+            phase: 'confirm',
+          });
+          if (!nextBudget.allowed) {
+            record.budget = nextBudget;
+            throw createBudgetRefusalError(nextBudget, record.steps);
+          }
+          if (this.budgetQuoteChanged(record.budget, nextBudget)) {
+            record.budget = nextBudget;
+            const err = new VideoFlowError(
+              'Budget quote or paid scope changed since preview. Preview again to confirm.',
+              4,
+              'STALE_PLAN',
+            ) as VideoFlowError & { budget?: IncrementalBudgetPreview };
+            err.budget = nextBudget;
+            throw err;
+          }
+          budget = nextBudget;
+          record.budget = nextBudget;
+        }
+        if (budget && !budget.allowed) {
+          throw createBudgetRefusalError(budget, record.steps);
+        }
+
+        record.state = 'claimed';
+        record.runId = runId;
+        record.claimPromise = undefined;
+        const session: RunSession = {
+          runId,
+          projectId,
+          kind: 'incremental',
+          abort: new AbortController(),
+          chunks: [],
+          clients: new Set(),
+          done: null,
+        };
+        this.runs.set(runId, session);
+        void this.executeIncrementalRun(session, record);
+        return { runId, deduplicated: false };
+      } catch (err) {
+        if (this.runsByProject.get(projectId) === runId) {
+          this.runsByProject.delete(projectId);
+        }
+        record.state = 'pending';
+        record.claimPromise = undefined;
+        throw err;
+      }
+    })();
+
+    record.claimPromise = claimWork;
+    return await claimWork;
   }
 
   private finishRun(

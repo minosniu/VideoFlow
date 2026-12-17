@@ -79,10 +79,10 @@ const MULTI_TARGET_PATTERNS: RegExp[] = [
 ];
 
 const UNSUPPORTED_FIELD_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
-  { pattern: /(?:旁白|台词|解说|配音|语音|字幕|文案|narration|voiceover|voice|audio|caption|subtitle)/i, label: 'narration/voice/captions' },
-  { pattern: /(?:背景音乐|配乐|音乐|bgm|music|soundtrack)/i, label: 'music' },
-  { pattern: /(?:时长|秒数|延长|缩短|duration|seconds?|ms\b)/i, label: 'duration' },
-  { pattern: /(?:删除|移除|新增|添加|插入|调换|交换|重排|排序|顺序|delete|remove|add\s+shot|insert|reorder|swap)/i, label: 'shot structure/order' },
+  { pattern: /(?:旁白|台词|解说|配音|语音|字幕|文案|\b(?:narration|voiceover|voice|audio|caption|subtitle)s?\b)/i, label: 'narration/voice/captions' },
+  { pattern: /(?:背景音乐|配乐|音乐|\b(?:bgm|music|soundtrack)\b)/i, label: 'music' },
+  { pattern: /(?:时长|秒数|延长|缩短|\bduration\b|\bseconds\b|\b\d+\s*(?:seconds?|secs?|ms)\b|\bms\b)/i, label: 'duration' },
+  { pattern: /(?:删除|移除|新增|添加|插入|调换|交换|重排|排序|顺序|\b(?:delete|remove|add\s+shot|insert|reorder|swap)\b)/i, label: 'shot structure/order' },
 ];
 
 interface TargetMatch {
