@@ -226,12 +226,30 @@ export interface IncrementalPlannedStep {
   outputs: string[];
 }
 
+export interface IncrementalBudgetItem {
+  nodeId: string;
+  estimate: number | null;
+}
+
+export interface IncrementalBudgetPreview {
+  currency: string;
+  limit: number | null;
+  spent: number;
+  reserved: number;
+  available: number | null;
+  estimate: number | null;
+  allowed: boolean;
+  code: string | null;
+  items: IncrementalBudgetItem[];
+}
+
 export interface IncrementalPreview {
   digest: CasDigest;
   baseSnapshotId: string | null;
   indexStatus: IncrementalIndexStatus;
   steps: IncrementalPlannedStep[];
   warnings: string[];
+  budget?: IncrementalBudgetPreview;
 }
 
 export interface IncrementalExecutedStep {
