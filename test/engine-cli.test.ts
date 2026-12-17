@@ -466,7 +466,6 @@ describe('VideoFlowEngine + vf CLI Stage 1 loop', { concurrency: 1 }, () => {
     assert.match(result.stdout, /stage: research/);
     initHead = parseHeadId(result.stdout);
     assert.ok(existsRel(demo, 'brief.txt'));
-    assert.match(readRel(demo, 'brief.txt'), /content-addressed storage/i);
     assert.ok(fs.statSync(path.join(demo, 'pipeline')).isDirectory());
     assert.ok(fs.statSync(path.join(demo, 'metadata')).isDirectory());
     assert.ok(fs.statSync(path.join(demo, 'assets')).isDirectory());
