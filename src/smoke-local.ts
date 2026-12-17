@@ -3,6 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  buildSafeFailureDiagnostic,
+  formatSafeFailureSummary,
+  writeLastFailureDiagnostic,
+} from './diagnostics.js';
 import { VideoFlowError } from './errors.js';
 import { redactUserPath } from './local-isolation.js';
 import { runLocalSmoke, type LocalSmokeDeps, type LocalSmokeReport } from './local-smoke.js';
@@ -110,11 +115,17 @@ export async function runSmokeCli(
     }
     return { exitCode: 0, stdout: body, stderr: '' };
   } catch (err) {
-    if (err instanceof VideoFlowError) {
-      return { exitCode: err.exitCode, stdout: '', stderr: `${err.message}\n` };
+    const diagnostic = buildSafeFailureDiagnostic(err);
+    if (fs.existsSync(projectDir)) {
+      try {
+        writeLastFailureDiagnostic(projectDir, diagnostic);
+      } catch {
+        // Best-effort diagnostic write before cleanup.
+      }
     }
-    const message = err instanceof Error ? err.message : String(err);
-    return { exitCode: 1, stdout: '', stderr: `${message}\n` };
+    const summary = formatSafeFailureSummary(diagnostic);
+    const exitCode = err instanceof VideoFlowError ? err.exitCode : 1;
+    return { exitCode, stdout: '', stderr: summary };
   } finally {
     if (!keepWorkDir) {
       fs.rmSync(workDir, { recursive: true, force: true });

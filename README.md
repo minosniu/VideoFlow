@@ -49,6 +49,22 @@ vf gc
 
 安装步骤见下一节。TUI / GUI 行默认注释，需交互终端或浏览器时再打开。
 
+## 一句话生成本地科普视频（全自动免付费）
+
+使用内置的 `animated-explainer-local` 工作流（通过 `vf create "<主题>" --workflow animated-explainer` 自动选中，保留原 `animated-explainer` 的人工门禁语义），在离线环境下完成资料、脚本、分镜、本地插图、中文旁白、中文字幕与 MP4 合成，无需付费 API。
+
+前置条件：
+- Node.js ≥ 22，已克隆仓库并执行 `npm ci && npm run build`
+- 本地已安装 `codex`、`ollama`（已拉取本地权重 `gpt-oss:20b`）、`ffprobe` 与支持 `subtitles` 滤镜的 `ffmpeg`（macOS 建议安装 `ffmpeg-full` 并将 `/opt/homebrew/opt/ffmpeg-full/bin` 置于 `PATH` 最前）
+- macOS 内置 `say -v Tingting` 用于生成中文旁白
+
+```sh
+export PATH="/opt/homebrew/opt/ffmpeg-full/bin:$PATH"
+VIDEOFLOW_HOME=$(mktemp -d) node dist/cli.js create "为什么天空是蓝色的" --workflow animated-explainer
+```
+
+完成后将输出工程 ID、锁定的工作流提交、各阶段产物路径、最终 `renders/final.mp4` 路径以及 `ffprobe` 与全片解码校验结果。若任一阶段失败，错误诊断会脱敏写入 `.vf/diagnostics/last-failure.json` 并以非零退出码返回，同时保留当前阶段为活动状态。
+
 ## 安装与真实环境
 
 需要 Git、**Node.js ≥ 22** 和 npm。不假设全局安装 `vf`。

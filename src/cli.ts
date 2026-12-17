@@ -1,9 +1,17 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { formatSafeFailureSummary } from './diagnostics.js';
 import { createEngine, type VideoFlowEngineImpl } from './engine.js';
 import { DirtyWorkspaceError, VideoFlowError } from './errors.js';
+import {
+  createLocalExplainerExecutor,
+  LocalExplainerFailure,
+  type LocalExplainerDeps,
+  type LocalExplainerResult,
+} from './local-explainer.js';
 import {
   assertHomeOutsideRepo,
   assertPosixRelativePath,
@@ -32,6 +40,8 @@ export interface CliRunOptions {
   stdout?: NodeJS.WritableStream;
   stderr?: NodeJS.WritableStream;
   isTTY?: boolean;
+  pathEnv?: string;
+  explainerDeps?: LocalExplainerDeps;
 }
 
 export interface CliResult {
@@ -96,6 +106,7 @@ Usage:
   vf --help
   vf --version
   vf workflows
+  vf create "<topic>" --workflow animated-explainer [--project <id>]
   vf init <project-id> --workflow <workflow-id>
   vf run <project-id> "<instruction>" [--agent <name>]
   vf next <project-id>
@@ -614,6 +625,21 @@ function formatSnapshotLine(snap: Snapshot, headId: string | null): string {
   return `${snap.id}  ${snap.label}${mark}`;
 }
 
+function generateCreateProjectId(): string {
+  const now = new Date();
+  const stamp = [
+    now.getUTCFullYear(),
+    String(now.getUTCMonth() + 1).padStart(2, '0'),
+    String(now.getUTCDate()).padStart(2, '0'),
+    '-',
+    String(now.getUTCHours()).padStart(2, '0'),
+    String(now.getUTCMinutes()).padStart(2, '0'),
+    String(now.getUTCSeconds()).padStart(2, '0'),
+  ].join('');
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `explainer-${stamp}-${suffix}`;
+}
+
 async function dispatch(
   engine: VideoFlowEngineImpl,
   parsed: ParsedArgs,
@@ -622,6 +648,8 @@ async function dispatch(
     stdout: NodeJS.WritableStream;
     capture: { stdout: string; stderr: string };
     isTTY: boolean;
+    pathEnv: string;
+    explainerDeps?: LocalExplainerDeps;
   },
 ): Promise<number> {
   const writeOut = (text: string): void => {
@@ -645,6 +673,65 @@ async function dispatch(
         `${workflow.id}  ${workflow.name}\n  ${workflow.description}\n  stages: ${workflow.stageIds.join(', ')}\n`,
       );
     }
+    return 0;
+  }
+
+  if (command === 'create') {
+    if (parsed.positional.length !== 1) {
+      throw new VideoFlowError(
+        'Pass exactly one non-blank topic: vf create "<topic>" --workflow animated-explainer',
+        4,
+        'VALIDATION',
+      );
+    }
+    const topic = parsed.positional[0]?.trim() ?? '';
+    if (topic.length === 0) {
+      throw new VideoFlowError(
+        'Topic must be a non-blank string: vf create "<topic>" --workflow animated-explainer',
+        4,
+        'VALIDATION',
+      );
+    }
+    const requestedWorkflow = parsed.flags.workflow;
+    if (requestedWorkflow !== 'animated-explainer') {
+      throw new VideoFlowError(
+        'Pass --workflow animated-explainer for vf create.',
+        4,
+        'VALIDATION',
+      );
+    }
+    const effectiveWorkflowId = 'animated-explainer-local';
+    const projectId = parsed.flags.project ?? generateCreateProjectId();
+    const meta = await engine.initProject(projectId, effectiveWorkflowId, {
+      brief: `${topic}\n`,
+    });
+    writeOut(
+      `Project: ${meta.id}\nworkflow: ${meta.workflowId}\ncommit: ${meta.workflowCommit}\n`,
+    );
+
+    let explainerResult: LocalExplainerResult | undefined;
+    const executor = createLocalExplainerExecutor({
+      pathEnv: io.pathEnv,
+      deps: io.explainerDeps,
+      onResult: (res) => {
+        explainerResult = res;
+      },
+    });
+    const runResult = await engine.runLocalWorkflow(meta.id, executor);
+    if (runResult.stoppedAtHumanGate) {
+      writeOut(
+        `Stage ${runResult.currentStage} outputs are ready. Gate is human. Run vf next ${meta.id} to advance.\n`,
+      );
+      return 0;
+    }
+    if (explainerResult) {
+      writeOut(`final: ${explainerResult.finalVideoRel}\n`);
+      writeOut(
+        `probe: video=${explainerResult.probe.hasVideo} audio=${explainerResult.probe.hasAudio} duration=${explainerResult.probe.durationSeconds}s decode_exit=${explainerResult.decodeExitCode}\n`,
+      );
+      writeOut(`artifacts:\n${explainerResult.artifacts.map((a) => `  - ${a}`).join('\n')}\n`);
+    }
+    writeOut(`Project ${meta.id} completed.\n`);
     return 0;
   }
 
@@ -891,9 +978,18 @@ export async function runCli(
       stdout: stdoutStream,
       capture,
       isTTY,
+      pathEnv: options?.pathEnv ?? process.env.PATH ?? '',
+      explainerDeps: options?.explainerDeps,
     });
     return { exitCode, stdout: capture.stdout, stderr: capture.stderr };
   } catch (err) {
+    if (err instanceof LocalExplainerFailure) {
+      return {
+        exitCode: err.exitCode,
+        stdout: capture.stdout,
+        stderr: `${capture.stderr}${formatSafeFailureSummary(err.diagnostic)}`,
+      };
+    }
     if (err instanceof VideoFlowError) {
       return {
         exitCode: err.exitCode,
