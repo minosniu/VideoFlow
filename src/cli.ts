@@ -10,6 +10,7 @@ import {
   defaultHomeDir,
   resolveThroughExistingAncestor,
 } from './paths.js';
+import { runTui } from './tui/app.js';
 import type {
   AssetDiffEntry,
   CasDigest,
@@ -93,6 +94,7 @@ Usage:
   vf snap <project-id> -m "<label>"
   vf snaps <project-id>
   vf checkout <project-id> <snap-id> [--exact] [--force] [--keep <path>...]
+  vf tui <project-id>
   vf gc [--apply]
 
 Home: $VIDEOFLOW_HOME (default ~/.videoflow).
@@ -741,6 +743,24 @@ async function dispatch(
       writeOut(`Checked out ${result.headSnapshotId}. HEAD points at the target snapshot.\n`);
     }
     return 0;
+  }
+
+  if (command === 'tui') {
+    const projectId = requirePositional(parsed.positional, 0, 'project-id');
+    const config = engine.loadConfig();
+    return runTui(
+      engine,
+      projectId,
+      {
+        stdin: io.stdin,
+        stdout: io.stdout,
+        isTTY: io.isTTY,
+      },
+      {
+        agents: Object.keys(config.agents).sort(),
+        defaultAgent: config.defaultAgent,
+      },
+    );
   }
 
   if (command === 'gc') {
