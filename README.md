@@ -161,8 +161,9 @@ node dist/cli.js gui --project demo
 ## 排错与测试
 
 ```sh
-npm test          # 构建并跑完全部测试
+npm test          # 构建并跑完全部测试（本地夹具，不访问网络、不读密钥）
 npm run typecheck
+npm run smoke:local   # 可选：真实本地 Agent + FFmpeg 冒烟，见下一节
 ```
 
 常见限制：
@@ -172,6 +173,68 @@ npm run typecheck
 - 自定义 `.wf.md` 未提交则 `init` 无法钉住 Git 历史。
 - 真实生成依赖已登录 Agent 与本机工具；输出检查只看路径。
 - 同一工程一次只能跑一个 Agent。
+- `vf run` / `vf create` / 人工门禁 / 恢复语义不变。T7 冒烟是独立入口，不走 `vf run`。
+
+## T7 本地冒烟（真实 Agent，无云、无费用）
+
+`npm test` 只覆盖拒绝路径与夹具，**不会**启动模型。要验证 Codex → 本地 Ollama → 结构化脚本 → FFmpeg 成片，在已构建的仓库根目录执行：
+
+```sh
+npm run smoke:local
+```
+
+发送提示之前必须全部成立，否则直接非零退出、**不会**调用模型：
+
+1. Codex 与 Ollama 两棵进程树在操作系统层拒绝非 loopback 出站。Codex 的 seatbelt 只允许连那个 Ollama API 端口（不含 GUI `11434`、不含本机 HTTP 代理）。Ollama 的 seatbelt 允许 `localhost:*`，以便 runner/`llama-server` 绑定额外 loopback 端口，但仍拒绝非 loopback。
+2. 专用 `ollama serve` 监听 `127.0.0.1:<fresh-port>`，`lsof` 显示该 PID 拥有该地址（不是 `0.0.0.0`，也不是已有守护进程）。
+3. `OLLAMA_MODELS` 指向已有本地目录，`gpt-oss:20b` 的 manifest/blob SHA-256 与 `/api/tags` digest、`/api/show` 本地元数据一致。禁止 pull / login。
+4. 子进程环境是白名单：`OLLAMA_NO_CLOUD=1`、`CODEX_OSS_PORT=<port>`、`CODEX_OSS_BASE_URL=http://127.0.0.1:<port>/v1`、`NO_PROXY=127.0.0.1,localhost,::1`（Codex/reqwest 不会把 `*` 当 bypass，macOS 系统 HTTP 代理会把 loopback 探活打到别处）、全新 `HOME`/`CODEX_HOME`，无密钥、无 `HTTP(S)_PROXY`、无默认云 provider。
+
+任一项无法证明时停止推理。不要改用托管模型或付费重试。
+
+Agent 命令（由 `src/local-smoke.ts` 固定，不读 `config.json`）：
+
+```text
+codex exec --oss --local-provider ollama -m gpt-oss:20b \
+  --ignore-user-config --ephemeral --skip-git-repo-check \
+  -s read-only -o <fresh-file> -- {{prompt}}
+```
+
+### 脚本 JSON（供 T8 复用）
+
+模型只能输出一个对象。镜头顺序与时长由校验后的 JSON 推导，FFmpeg **只**使用仓库生成的本地静图/静音 WAV，忽略模型里的 URL 或命令。
+
+```json
+{
+  "topic": "Why does ice float on water?",
+  "scenes": [
+    {
+      "id": "scene_01",
+      "narration": "non-empty, <= 200 chars",
+      "visual": "non-empty, <= 200 chars",
+      "duration_ms": 800,
+      "asset_id": "still_sky"
+    }
+  ]
+}
+```
+
+- 2–3 个镜头；`id` 匹配 `scene_NN` 且唯一。
+- `duration_ms` 整数，200–5000。
+- `asset_id` 仅 `still_sky` | `still_sun` | `still_earth`。
+- 通过后写入 `metadata/script.json` 与带时间码的 `metadata/scene_plan.json`，再合成 `renders/final.mp4`。
+- 成片必须同时有视频流和音频流、有限正时长（`ffprobe -v error -show_streams -show_format`），且 `ffmpeg -v error -xerror -i renders/final.mp4 -map 0:v:0 -map 0:a:0 -f null -` 退出 0。
+
+### 退出码与修复（T8 诊断）
+
+| 码 | 阶段 | 含义 | 修复 |
+| --- | --- | --- | --- |
+| 20 | preflight | 缺工具、缺编码器、或隔离/本地权重/关云无法证明 | 安装 Codex、Ollama、FFmpeg/ffprobe（libx264+aac）；按上面四项证明后再跑。不要 pull、不要托管回退 |
+| 21 | agent | Codex 非零（含 exit 7）或超时 | 确认专用 loopback 监听、本地 `gpt-oss:20b`、`CODEX_OSS_BASE_URL`/`CODEX_OSS_PORT`、`NO_PROXY` 含 `127.0.0.1,localhost`；不要换默认 provider |
+| 22 | script | 缺输出文件、JSON 损坏、镜头不合法 | 要求模型只写 schema；检查 `-o` 文件 |
+| 23 | media | 合成失败或 ffprobe/decode 不合格 | 用本地夹具重合成；不要把模型 URL 传给 FFmpeg |
+
+成功时 stdout 只有脱敏报告（digest 前缀、PID、地址、流信息、字节数），不含 prompt、原始模型输出或密钥。
 
 ## 交付对照
 
@@ -183,3 +246,4 @@ npm run typecheck
 | ISSUE-91 / [#4](https://github.com/minosniu/VideoFlow/pull/4) | 完整 CLI、空 `brief.txt`、Home `config.json`、按阶段产物检查 |
 | ISSUE-92 / [#5](https://github.com/minosniu/VideoFlow/pull/5) | `vf tui`：斜杠命令、检出清单、Ctrl+C 中止 |
 | ISSUE-93 / [#6](https://github.com/minosniu/VideoFlow/pull/6) | `vf gui`：本机 HTTP + SSE + Range 206、四视图、无登录 |
+| ISSUE-95 | `npm run smoke:local`：隔离预检 + 本地 Codex/Ollama + 脚本 schema + FFmpeg 成片；`npm test` 仍离线 |

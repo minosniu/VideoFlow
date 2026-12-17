@@ -15,6 +15,10 @@ export const EXIT_CODE = {
   UNKNOWN_AGENT: 14,
   MISSING_OUTPUTS: 15,
   CONCURRENT_RUN: 16,
+  SMOKE_PREFLIGHT: 20,
+  SMOKE_AGENT: 21,
+  SMOKE_SCRIPT: 22,
+  SMOKE_MEDIA: 23,
 } as const;
 
 export class VideoFlowError extends Error {
@@ -231,5 +235,32 @@ export class ProjectCompletedError extends VideoFlowError {
       'PROJECT_COMPLETED',
     );
     this.projectId = projectId;
+  }
+}
+
+export class SmokePreflightError extends VideoFlowError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.SMOKE_PREFLIGHT, 'SMOKE_PREFLIGHT', options);
+  }
+}
+
+export class SmokeAgentError extends VideoFlowError {
+  readonly agentExitCode: number | null;
+
+  constructor(message: string, agentExitCode: number | null, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.SMOKE_AGENT, 'SMOKE_AGENT', options);
+    this.agentExitCode = agentExitCode;
+  }
+}
+
+export class SmokeScriptError extends VideoFlowError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.SMOKE_SCRIPT, 'SMOKE_SCRIPT', options);
+  }
+}
+
+export class SmokeMediaError extends VideoFlowError {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.SMOKE_MEDIA, 'SMOKE_MEDIA', options);
   }
 }

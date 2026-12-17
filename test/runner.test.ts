@@ -235,4 +235,38 @@ describe('runAgentCli', () => {
     assert.match(text, /interrupted:SIGTERM/);
     assert.doesNotMatch(text, /TIMED_OUT_NO_SIGTERM/);
   });
+
+  it('passes an explicit child env and does not inherit banned parent keys', async () => {
+    const dump = path.join(projectDir, 'child-env.json');
+    process.env.VF_PARENT_SECRET = 'should-not-leak';
+    try {
+      const result = await runAgentCli({
+        profile: mockProfile(['--dump-env', dump]),
+        projectDir,
+        prompt: 'env',
+        env: {
+          PATH: process.env.PATH ?? '',
+          MARKER: 'allowlisted',
+        },
+      });
+      assert.equal(result.exitCode, 0);
+      const parsed = JSON.parse(fs.readFileSync(dump, 'utf8')) as Record<string, string>;
+      assert.equal(parsed.MARKER, 'allowlisted');
+      assert.equal(parsed.VF_PARENT_SECRET, undefined);
+    } finally {
+      delete process.env.VF_PARENT_SECRET;
+    }
+  });
+
+  it('aborts when timeoutMs elapses', async () => {
+    const result = await runAgentCli({
+      profile: mockProfile(['--linger', '--sleep-ms', '15000']),
+      projectDir,
+      prompt: 'hang',
+      timeoutMs: 250,
+      killTimeoutMs: 200,
+    });
+    assert.equal(result.aborted, true);
+    assert.ok(result.durationMs < 3_000);
+  });
 });
