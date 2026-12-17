@@ -922,6 +922,7 @@ describe('T11 storyboard, natural language edits, budget refusals, and rollback'
     | 'allow2'
     | 'block3'
     | 'unknown'
+    | 'reconcile'
     | 'asyncAllow2'
     | 'asyncBlock3'
     | 'asyncThrow'
@@ -995,6 +996,19 @@ describe('T11 storyboard, natural language edits, budget refusals, and rollback'
         estimate: 3_000_000,
         allowed: false,
         code: 'BUDGET_EXCEEDED',
+        items,
+      };
+    }
+    if (budgetMode === 'reconcile') {
+      return {
+        currency: 'CNY',
+        limit,
+        spent,
+        reserved: 2_000_000,
+        available: 0,
+        estimate: 1_000_000,
+        allowed: false,
+        code: 'RECONCILIATION_REQUIRED',
         items,
       };
     }
@@ -1389,24 +1403,62 @@ describe('T11 storyboard, natural language edits, budget refusals, and rollback'
     assert.equal(durRes.status, 400);
   });
 
-  it('M2: requires re-confirmation with STALE_PLAN when quote drifts between preview and confirm', async () => {
-    budgetMode = 'quoteDrift';
-    const prev = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+  it('B2: revokes previewId after all 4 refusal types even if budget recovers, then fresh preview executes once', async () => {
+    const cases: Array<{
+      mode: 'quoteDrift' | 'block3' | 'unknown' | 'reconcile';
+      expectedCode: string;
+    }> = [
+      { mode: 'quoteDrift', expectedCode: 'STALE_PLAN' },
+      { mode: 'block3', expectedCode: 'BUDGET_EXCEEDED' },
+      { mode: 'unknown', expectedCode: 'PRICE_UNKNOWN' },
+      { mode: 'reconcile', expectedCode: 'RECONCILIATION_REQUIRED' },
+    ];
+
+    const snapsBefore = engine.listSnapshots(projId).length;
+    for (const c of cases) {
+      budgetMode = c.mode;
+      const prev = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+        instruction: '第三镜头改为雪夜',
+      });
+      assert.equal(prev.status, 200);
+      const previewId = (prev.data as { previewId: string }).previewId;
+
+      const firstConf = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+        previewId,
+      });
+      assert.equal(firstConf.status, 409);
+      assert.equal((firstConf.data as { code?: string }).code, c.expectedCode);
+
+      // Even after budget recovers, reusing the old previewId MUST still return 409
+      budgetMode = 'allow2';
+      const reuseConf = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+        previewId,
+      });
+      assert.equal(reuseConf.status, 409);
+      assert.equal((reuseConf.data as { code?: string }).code, 'PREVIEW_REVOKED');
+    }
+
+    // Zero executions occurred across all 4 refusal + reuse pairs
+    assert.equal(engine.listSnapshots(projId).length, snapsBefore);
+
+    // Project lock is released: fresh preview + confirm executes exactly once
+    budgetMode = 'allow2';
+    const freshPrev = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
       instruction: '第三镜头改为雪夜',
     });
-    assert.equal(prev.status, 200);
-    const previewId = (prev.data as { previewId: string }).previewId;
-
-    const conf = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
-      previewId,
+    assert.equal(freshPrev.status, 200);
+    const freshId = (freshPrev.data as { previewId: string }).previewId;
+    const freshConf = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId: freshId,
     });
-    assert.equal(conf.status, 409);
-    assert.equal((conf.data as { code?: string }).code, 'STALE_PLAN');
-
-    // Project remains unlocked after quote-drift refusal
-    const snap = await jsonRequest(port, 'POST', `/api/projects/${projId}/snap`, {
-      label: 'after-quote-drift',
-    });
-    assert.equal(snap.status, 201);
+    assert.equal(freshConf.status, 202);
+    const runId = (freshConf.data as { runId: string }).runId;
+    const events = await collectSse(
+      port,
+      `/api/projects/${projId}/runs/${runId}/events`,
+      (seen) => seen.some((e) => e.event === 'done' || e.event === 'error'),
+    );
+    assert.ok(events.some((e) => e.event === 'done'));
+    assert.equal(engine.listSnapshots(projId).length, snapsBefore + 1);
   });
 });

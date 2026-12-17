@@ -1150,11 +1150,9 @@ export class GuiApp {
             phase: 'confirm',
           });
           if (!nextBudget.allowed) {
-            record.budget = nextBudget;
             throw createBudgetRefusalError(nextBudget, record.steps);
           }
           if (this.budgetQuoteChanged(record.budget, nextBudget)) {
-            record.budget = nextBudget;
             const err = new VideoFlowError(
               'Budget quote or paid scope changed since preview. Preview again to confirm.',
               4,
@@ -1164,7 +1162,6 @@ export class GuiApp {
             throw err;
           }
           budget = nextBudget;
-          record.budget = nextBudget;
         }
         if (budget && !budget.allowed) {
           throw createBudgetRefusalError(budget, record.steps);
@@ -1189,13 +1186,21 @@ export class GuiApp {
         if (this.runsByProject.get(projectId) === runId) {
           this.runsByProject.delete(projectId);
         }
-        record.state = 'pending';
+        const terminalRefusal =
+          err instanceof VideoFlowError &&
+          (err.code === 'STALE_PLAN' ||
+            err.code === 'BUDGET_EXCEEDED' ||
+            err.code === 'PRICE_UNKNOWN' ||
+            err.code === 'RECONCILIATION_REQUIRED');
+        record.state = terminalRefusal ? 'revoked' : 'pending';
         record.claimPromise = undefined;
         throw err;
       }
     })();
 
-    record.claimPromise = claimWork;
+    if (record.state === 'claiming') {
+      record.claimPromise = claimWork;
+    }
     return await claimWork;
   }
 
