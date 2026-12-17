@@ -80,6 +80,10 @@ export function classifyWorkspacePath(relPosix: string): PathClass {
     }
   }
   const first = segments[0];
+  const base = segments[segments.length - 1] ?? '';
+  if (/^\..*\.tmp(\.[^/]+)?$/.test(base)) {
+    return 'ignore';
+  }
   if (first === 'assets' || first === 'renders') {
     return 'assets';
   }
@@ -649,6 +653,27 @@ export async function syncWorkspace(
   }
 }
 
+export async function prepareSnapshot(
+  projectDir: string,
+  cas: CasStore,
+  label: string,
+  now = new Date(),
+  overrides?: { currentStage?: string; parent?: string | null },
+): Promise<Snapshot> {
+  const meta = loadProjectMetadata(projectDir);
+  const maps = await ingestWorkspace(projectDir, cas);
+  return writeSnapshotRecord(projectDir, {
+    parent: overrides?.parent !== undefined ? overrides.parent : meta.headSnapshotId,
+    label,
+    workflowId: meta.workflowId,
+    workflowCommit: meta.workflowCommit,
+    currentStage: overrides?.currentStage ?? meta.currentStage,
+    stateFiles: maps.stateFiles,
+    assets: maps.assets,
+    now,
+  });
+}
+
 export async function createSnapshot(
   projectDir: string,
   cas: CasStore,
@@ -656,17 +681,7 @@ export async function createSnapshot(
   now = new Date(),
 ): Promise<Snapshot> {
   const meta = loadProjectMetadata(projectDir);
-  const maps = await ingestWorkspace(projectDir, cas);
-  const snapshot = writeSnapshotRecord(projectDir, {
-    parent: meta.headSnapshotId,
-    label,
-    workflowId: meta.workflowId,
-    workflowCommit: meta.workflowCommit,
-    currentStage: meta.currentStage,
-    stateFiles: maps.stateFiles,
-    assets: maps.assets,
-    now,
-  });
+  const snapshot = await prepareSnapshot(projectDir, cas, label, now);
   writeProjectMetadata(projectDir, {
     ...meta,
     headSnapshotId: snapshot.id,

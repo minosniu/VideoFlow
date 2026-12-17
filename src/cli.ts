@@ -107,6 +107,7 @@ Usage:
   vf --version
   vf workflows
   vf create "<topic>" --workflow animated-explainer [--project <id>]
+  vf resume <project-id>
   vf init <project-id> --workflow <workflow-id>
   vf run <project-id> "<instruction>" [--agent <name>]
   vf next <project-id>
@@ -732,6 +733,46 @@ async function dispatch(
       writeOut(`artifacts:\n${explainerResult.artifacts.map((a) => `  - ${a}`).join('\n')}\n`);
     }
     writeOut(`Project ${meta.id} completed.\n`);
+    return 0;
+  }
+
+  if (command === 'resume') {
+    const projectId = requirePositional(parsed.positional, 0, 'project-id');
+    let explainerResult: LocalExplainerResult | undefined;
+    const baseExecutor = createLocalExplainerExecutor({
+      pathEnv: io.pathEnv,
+      deps: io.explainerDeps,
+      onResult: (res) => {
+        explainerResult = res;
+      },
+    });
+    const runResult = await engine.runLocalWorkflow(projectId, {
+      ...baseExecutor,
+      assertWorkflow: (meta) => {
+        if (meta.workflowId !== 'animated-explainer-local') {
+          throw new VideoFlowError(
+            `Project "${meta.id}" uses manual workflow "${meta.workflowId}". Use vf run / vf next instead of vf resume.`,
+            4,
+            'VALIDATION',
+          );
+        }
+      },
+    });
+    writeOut(`Project: ${projectId}\n`);
+    if (runResult.stoppedAtHumanGate) {
+      writeOut(
+        `Stage ${runResult.currentStage} outputs are ready. Gate is human. Run vf next ${projectId} to advance.\n`,
+      );
+      return 0;
+    }
+    if (explainerResult) {
+      writeOut(`final: ${explainerResult.finalVideoRel}\n`);
+      writeOut(
+        `probe: video=${explainerResult.probe.hasVideo} audio=${explainerResult.probe.hasAudio} duration=${explainerResult.probe.durationSeconds}s decode_exit=${explainerResult.decodeExitCode}\n`,
+      );
+      writeOut(`artifacts:\n${explainerResult.artifacts.map((a) => `  - ${a}`).join('\n')}\n`);
+    }
+    writeOut(`Project ${projectId} completed.\n`);
     return 0;
   }
 

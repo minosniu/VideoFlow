@@ -1,15 +1,19 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCasStore, type CasStore } from './cas.js';
+import { createCasStore, hashFile, type CasStore } from './cas.js';
 import { loadConfig } from './config.js';
 import {
   ConcurrentRunError,
+  ConfigError,
   InvalidIdError,
+  InvalidPathError,
   MissingOutputsError,
   ProjectCompletedError,
   ProjectExistsError,
   ProjectNotFoundError,
+  SmokePreflightError,
+  SmokeScriptError,
   StaleReclaimGuardError,
   UnknownAgentError,
 } from './errors.js';
@@ -21,6 +25,7 @@ import {
   listSnapshots as listProjectSnapshots,
   loadProjectMetadata,
   planCheckout as planSnapshotCheckout,
+  prepareSnapshot as prepareWorkspaceSnapshot,
   projectMetadataPath,
   readSnapshot,
   writeProjectMetadata,
@@ -48,11 +53,94 @@ import type {
   RunStageOptions,
   RunStageResult,
   Snapshot,
+  StageExecutionRecord,
+  StageOutputRecord,
   VideoFlowConfig,
   WorkflowSpec,
   WorkflowStage,
   WorkflowSummary,
 } from './types.js';
+
+export const MAX_TRANSIENT_RETRIES = 2;
+
+const TRANSIENT_ERRNO_CODES = new Set([
+  'EAGAIN',
+  'EBUSY',
+  'EMFILE',
+  'ENFILE',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'EAI_AGAIN',
+]);
+
+export function isTransientStageError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  let foundTransient = false;
+  while (current !== undefined && current !== null && !seen.has(current)) {
+    seen.add(current);
+    if (
+      current instanceof ConcurrentRunError ||
+      current instanceof StaleReclaimGuardError ||
+      current instanceof ConfigError ||
+      current instanceof SmokePreflightError ||
+      current instanceof SmokeScriptError ||
+      current instanceof UnknownAgentError ||
+      current instanceof MissingOutputsError ||
+      current instanceof InvalidIdError ||
+      current instanceof InvalidPathError ||
+      current instanceof ProjectCompletedError ||
+      current instanceof ProjectNotFoundError ||
+      current instanceof ProjectExistsError
+    ) {
+      return false;
+    }
+    if (typeof current === 'object') {
+      const rec = current as Record<string, unknown>;
+      if (rec.name === 'AbortError' || rec.code === 'ABORT_ERR') {
+        return false;
+      }
+      if (rec.isTransient === true) {
+        foundTransient = true;
+      }
+      if (typeof rec.code === 'string' && TRANSIENT_ERRNO_CODES.has(rec.code)) {
+        foundTransient = true;
+      }
+      current = rec.cause;
+    } else {
+      break;
+    }
+  }
+  return foundTransient;
+}
+
+export interface LocalWorkflowExecutor {
+  runStage: (stageId: string, projectDir: string) => Promise<void>;
+  validateStage?: (stageId: string, projectDir: string) => Promise<void> | void;
+  computeStageInputDigest?: (
+    stageId: string,
+    projectDir: string,
+    context: { workflowId: string; workflowCommit: string; stage: WorkflowStage },
+  ) => Promise<CasDigest>;
+  collectStageOutputs?: (
+    stageId: string,
+    projectDir: string,
+    stage: WorkflowStage,
+  ) => Promise<StageOutputRecord[]>;
+  onBeforePublishMetadata?: (stageId: string, projectDir: string) => Promise<void> | void;
+  assertWorkflow?: (meta: ProjectMetadata) => void;
+}
+
+export interface RunLocalWorkflowResult {
+  currentStage: string;
+  status: ProjectMetadata['status'];
+  completed: boolean;
+  stoppedAtHumanGate: boolean;
+  snapshots: Snapshot[];
+  executedStages: string[];
+  reusedStages: string[];
+}
 
 export interface VideoFlowEngine {
   listWorkflows(): WorkflowSummary[];
@@ -582,58 +670,257 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
 
   async runLocalWorkflow(
     projectId: string,
-    executor: {
-      runStage: (stageId: string, projectDir: string) => Promise<void>;
-      validateStage?: (stageId: string, projectDir: string) => Promise<void> | void;
-    },
-  ): Promise<{
-    currentStage: string;
-    status: ProjectMetadata['status'];
-    completed: boolean;
-    stoppedAtHumanGate: boolean;
-    snapshots: Snapshot[];
-  }> {
+    executor: LocalWorkflowExecutor,
+  ): Promise<RunLocalWorkflowResult> {
     const dir = this.requireProjectDir(projectId);
-    const initial = loadProjectMetadata(dir);
-    if (initial.status === 'completed') {
-      throw new ProjectCompletedError(projectId);
-    }
-
-    const workflow = this.loadProjectWorkflow(initial);
     const release = this.acquireRunLock(projectId, dir);
     const snapshots: Snapshot[] = [];
+    const executedStages: string[] = [];
+    const reusedStages: string[] = [];
     try {
       let current = loadProjectMetadata(dir);
-      while (current.status !== 'completed') {
-        const stage = this.requireStage(workflow, current.currentStage);
-        await executor.runStage(stage.id, dir);
+      executor.assertWorkflow?.(current);
+      const workflow = this.loadProjectWorkflow(current);
+      const stageRecords: Record<string, StageExecutionRecord> = {
+        ...(current.stageRecords ?? {}),
+      };
+      const isLegacyProject = current.stageRecords === undefined;
 
-        const outputs = checkStageOutputs(dir, stage);
-        if (!outputs.satisfied) {
-          throw new MissingOutputsError(
-            stage.id,
-            outputs.checks.filter((check) => check.missing).map((check) => check.pattern),
+      for (let i = 0; i < workflow.stages.length; i += 1) {
+        const stage = workflow.stages[i]!;
+        const inputDigest = await this.computeStageInputDigest(
+          executor,
+          stage,
+          dir,
+          current.workflowId,
+          current.workflowCommit,
+        );
+
+        const existingRecord = stageRecords[stage.id];
+        let reusable = false;
+        if (existingRecord) {
+          reusable = await this.isStageRecordReusable(
+            dir,
+            stage,
+            existingRecord,
+            inputDigest,
+            executor,
+          );
+        } else if (isLegacyProject) {
+          reusable = await this.isLegacyStageReusable(
+            dir,
+            current,
+            workflow,
+            i,
+            stage,
+            executor,
           );
         }
-        if (executor.validateStage) {
-          await executor.validateStage(stage.id, dir);
+
+        if (reusable) {
+          reusedStages.push(stage.id);
+          if (
+            stage.contract.gate === 'human' &&
+            current.status !== 'completed' &&
+            current.currentStage === stage.id
+          ) {
+            return {
+              currentStage: current.currentStage,
+              status: current.status,
+              completed: false,
+              stoppedAtHumanGate: true,
+              snapshots,
+              executedStages,
+              reusedStages,
+            };
+          }
+          continue;
         }
 
+        // First invalid or incomplete stage: reopen here, clearing completedAt.
+        let completedOutputs: StageOutputRecord[] = [];
+        let finalAttempt = 0;
+        const maxAttempts = 1 + MAX_TRANSIENT_RETRIES;
+
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          finalAttempt = attempt;
+          const runningAt = new Date().toISOString();
+          stageRecords[stage.id] = {
+            version: 1,
+            status: 'running',
+            attempt,
+            inputDigest,
+            outputs: [],
+            snapshotId: null,
+            updatedAt: runningAt,
+          };
+          const runningMeta: ProjectMetadata = {
+            id: current.id,
+            workflowId: current.workflowId,
+            workflowCommit: current.workflowCommit,
+            headSnapshotId: current.headSnapshotId,
+            currentStage: stage.id,
+            status: 'active',
+            createdAt: current.createdAt,
+            updatedAt: runningAt,
+            stageRecordsVersion: 1,
+            stageRecords: { ...stageRecords },
+          };
+          writeProjectMetadata(dir, runningMeta);
+          current = runningMeta;
+
+          try {
+            await executor.runStage(stage.id, dir);
+            const outputs = checkStageOutputs(dir, stage);
+            if (!outputs.satisfied) {
+              throw new MissingOutputsError(
+                stage.id,
+                outputs.checks.filter((check) => check.missing).map((check) => check.pattern),
+              );
+            }
+            if (executor.validateStage) {
+              await executor.validateStage(stage.id, dir);
+            }
+            completedOutputs = await this.collectStageOutputs(executor, stage, dir);
+            break;
+          } catch (err) {
+            const canRetry = attempt < maxAttempts && isTransientStageError(err);
+            if (!canRetry) {
+              const failedAt = new Date().toISOString();
+              stageRecords[stage.id] = {
+                version: 1,
+                status: 'failed',
+                attempt,
+                inputDigest,
+                outputs: [],
+                snapshotId: null,
+                updatedAt: failedAt,
+              };
+              const failedMeta: ProjectMetadata = {
+                id: current.id,
+                workflowId: current.workflowId,
+                workflowCommit: current.workflowCommit,
+                headSnapshotId: current.headSnapshotId,
+                currentStage: stage.id,
+                status: 'active',
+                createdAt: current.createdAt,
+                updatedAt: failedAt,
+                stageRecordsVersion: 1,
+                stageRecords: { ...stageRecords },
+              };
+              writeProjectMetadata(dir, failedMeta);
+              throw err;
+            }
+          }
+        }
+
+        executedStages.push(stage.id);
+
         if (stage.contract.gate === 'human') {
+          const gateAt = new Date().toISOString();
+          stageRecords[stage.id] = {
+            version: 1,
+            status: 'completed',
+            attempt: finalAttempt,
+            inputDigest,
+            outputs: completedOutputs,
+            snapshotId: null,
+            updatedAt: gateAt,
+            completedAt: gateAt,
+          };
+          const gateMeta: ProjectMetadata = {
+            id: current.id,
+            workflowId: current.workflowId,
+            workflowCommit: current.workflowCommit,
+            headSnapshotId: current.headSnapshotId,
+            currentStage: stage.id,
+            status: 'active',
+            createdAt: current.createdAt,
+            updatedAt: gateAt,
+            stageRecordsVersion: 1,
+            stageRecords: { ...stageRecords },
+          };
+          if (executor.onBeforePublishMetadata) {
+            await executor.onBeforePublishMetadata(stage.id, dir);
+          }
+          writeProjectMetadata(dir, gateMeta);
+          current = gateMeta;
           return {
             currentStage: current.currentStage,
             status: current.status,
             completed: false,
             stoppedAtHumanGate: true,
             snapshots,
+            executedStages,
+            reusedStages,
           };
         }
 
+        let snap: Snapshot | null = null;
         if (stage.contract.snapshot) {
-          const snap = await createWorkspaceSnapshot(dir, this.cas, `auto:${stage.id}`);
+          snap = await prepareWorkspaceSnapshot(dir, this.cas, `auto:${stage.id}`, new Date(), {
+            currentStage: stage.id,
+            parent: current.headSnapshotId,
+          });
           snapshots.push(snap);
         }
-        current = this.writeAdvancedMetadata(dir, workflow);
+
+        const publishedAt = snap?.createdAt ?? new Date().toISOString();
+        stageRecords[stage.id] = {
+          version: 1,
+          status: 'completed',
+          attempt: finalAttempt,
+          inputDigest,
+          outputs: completedOutputs,
+          snapshotId: snap ? snap.id : null,
+          updatedAt: publishedAt,
+          completedAt: publishedAt,
+        };
+
+        const isLast = i >= workflow.stages.length - 1;
+        const nextStageId = isLast ? stage.id : workflow.stages[i + 1]!.id;
+        const nextMeta: ProjectMetadata = {
+          id: current.id,
+          workflowId: current.workflowId,
+          workflowCommit: current.workflowCommit,
+          headSnapshotId: snap ? snap.id : current.headSnapshotId,
+          currentStage: nextStageId,
+          status: isLast ? 'completed' : 'active',
+          createdAt: current.createdAt,
+          updatedAt: publishedAt,
+          ...(isLast ? { completedAt: publishedAt } : {}),
+          stageRecordsVersion: 1,
+          stageRecords: { ...stageRecords },
+        };
+        if (executor.onBeforePublishMetadata) {
+          await executor.onBeforePublishMetadata(stage.id, dir);
+        }
+        writeProjectMetadata(dir, nextMeta);
+        current = nextMeta;
+      }
+
+      if (current.status !== 'completed' && workflow.stages.length > 0) {
+        const lastStage = workflow.stages[workflow.stages.length - 1]!;
+        const finishedAt = new Date().toISOString();
+        const completedMeta: ProjectMetadata = {
+          id: current.id,
+          workflowId: current.workflowId,
+          workflowCommit: current.workflowCommit,
+          headSnapshotId: current.headSnapshotId,
+          currentStage: lastStage.id,
+          status: 'completed',
+          createdAt: current.createdAt,
+          updatedAt: finishedAt,
+          completedAt: finishedAt,
+          ...(current.stageRecordsVersion !== undefined
+            ? { stageRecordsVersion: current.stageRecordsVersion }
+            : {}),
+          ...(current.stageRecords !== undefined
+            ? { stageRecords: { ...stageRecords } }
+            : {}),
+        };
+        writeProjectMetadata(dir, completedMeta);
+        current = completedMeta;
       }
 
       return {
@@ -642,6 +929,8 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         completed: current.status === 'completed',
         stoppedAtHumanGate: false,
         snapshots,
+        executedStages,
+        reusedStages,
       };
     } finally {
       release();
@@ -650,36 +939,44 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
 
   async advanceStage(projectId: string): Promise<AdvanceStageResult> {
     const dir = this.requireProjectDir(projectId);
-    const metadata = loadProjectMetadata(dir);
-    if (metadata.status === 'completed') {
-      throw new ProjectCompletedError(projectId);
-    }
+    const release = this.acquireRunLock(projectId, dir);
+    try {
+      const metadata = loadProjectMetadata(dir);
+      if (metadata.status === 'completed') {
+        throw new ProjectCompletedError(projectId);
+      }
 
-    const workflow = this.loadProjectWorkflow(metadata);
-    const stage = this.requireStage(workflow, metadata.currentStage);
-    const outputs = checkStageOutputs(dir, stage);
-    if (!outputs.satisfied) {
-      throw new MissingOutputsError(
-        stage.id,
-        outputs.checks.filter((check) => check.missing).map((check) => check.pattern),
-      );
-    }
+      const workflow = this.loadProjectWorkflow(metadata);
+      const stage = this.requireStage(workflow, metadata.currentStage);
+      const outputs = checkStageOutputs(dir, stage);
+      if (!outputs.satisfied) {
+        throw new MissingOutputsError(
+          stage.id,
+          outputs.checks.filter((check) => check.missing).map((check) => check.pattern),
+        );
+      }
 
-    let snapshot: Snapshot | null = null;
-    if (stage.contract.snapshot) {
-      snapshot = await createWorkspaceSnapshot(dir, this.cas, `gate:${stage.id}`);
-    }
+      let snapshot: Snapshot | null = null;
+      if (stage.contract.snapshot) {
+        snapshot = await prepareWorkspaceSnapshot(dir, this.cas, `gate:${stage.id}`, new Date(), {
+          currentStage: stage.id,
+          parent: metadata.headSnapshotId,
+        });
+      }
 
-    const previousStage = stage.id;
-    const current = this.writeAdvancedMetadata(dir, workflow);
-    return {
-      outputs,
-      snapshot,
-      previousStage,
-      currentStage: current.currentStage,
-      status: current.status,
-      completed: current.status === 'completed',
-    };
+      const previousStage = stage.id;
+      const current = this.writeAdvancedMetadata(dir, workflow, snapshot);
+      return {
+        outputs,
+        snapshot,
+        previousStage,
+        currentStage: current.currentStage,
+        status: current.status,
+        completed: current.status === 'completed',
+      };
+    } finally {
+      release();
+    }
   }
 
   runGc(opts: { dryRun: boolean }): GcResult {
@@ -726,25 +1023,208 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     return profile;
   }
 
+  private async computeStageInputDigest(
+    executor: LocalWorkflowExecutor,
+    stage: WorkflowStage,
+    projectDir: string,
+    workflowId: string,
+    workflowCommit: string,
+  ): Promise<CasDigest> {
+    if (executor.computeStageInputDigest) {
+      return executor.computeStageInputDigest(stage.id, projectDir, {
+        workflowId,
+        workflowCommit,
+        stage,
+      });
+    }
+    const payload = JSON.stringify({
+      version: 1,
+      workflowId,
+      workflowCommit,
+      stageId: stage.id,
+      contract: stage.contract,
+    });
+    const hex = createHash('sha256').update(payload).digest('hex');
+    return `sha256:${hex}`;
+  }
+
+  private async collectStageOutputs(
+    executor: LocalWorkflowExecutor,
+    stage: WorkflowStage,
+    projectDir: string,
+  ): Promise<StageOutputRecord[]> {
+    if (executor.collectStageOutputs) {
+      return executor.collectStageOutputs(stage.id, projectDir, stage);
+    }
+    const check = checkStageOutputs(projectDir, stage);
+    const relSet = new Set<string>();
+    for (const entry of check.checks) {
+      for (const matched of entry.matched) {
+        relSet.add(matched.replace(/\\/g, '/'));
+      }
+    }
+    const sorted = [...relSet].sort();
+    const out: StageOutputRecord[] = [];
+    for (const rel of sorted) {
+      const abs = path.join(projectDir, rel);
+      const stat = fs.lstatSync(abs);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new InvalidPathError(`Stage "${stage.id}" output "${rel}" is not a regular file.`);
+      }
+      out.push({ path: rel, sha256: await hashFile(abs) });
+    }
+    return out;
+  }
+
+  private async isStageRecordReusable(
+    projectDir: string,
+    stage: WorkflowStage,
+    record: StageExecutionRecord,
+    inputDigest: CasDigest,
+    executor: LocalWorkflowExecutor,
+  ): Promise<boolean> {
+    if (record.version !== 1 || record.status !== 'completed') {
+      return false;
+    }
+    if (record.inputDigest !== inputDigest || record.outputs.length === 0) {
+      return false;
+    }
+    const check = checkStageOutputs(projectDir, stage);
+    if (!check.satisfied) {
+      return false;
+    }
+    let currentOutputs: StageOutputRecord[];
+    try {
+      currentOutputs = await this.collectStageOutputs(executor, stage, projectDir);
+    } catch {
+      return false;
+    }
+    if (currentOutputs.length !== record.outputs.length) {
+      return false;
+    }
+    for (let i = 0; i < record.outputs.length; i += 1) {
+      const expected = record.outputs[i];
+      const actual = currentOutputs[i];
+      if (!expected || !actual || expected.path !== actual.path || expected.sha256 !== actual.sha256) {
+        return false;
+      }
+    }
+    if (executor.validateStage) {
+      try {
+        await executor.validateStage(stage.id, projectDir);
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private async isLegacyStageReusable(
+    projectDir: string,
+    meta: ProjectMetadata,
+    workflow: WorkflowSpec,
+    stageIndex: number,
+    stage: WorkflowStage,
+    executor: LocalWorkflowExecutor,
+  ): Promise<boolean> {
+    const currentIndex = workflow.stages.findIndex((s) => s.id === meta.currentStage);
+    const alreadyPassed =
+      meta.status === 'completed' || (currentIndex >= 0 && stageIndex < currentIndex);
+    if (!alreadyPassed || !meta.headSnapshotId) {
+      return false;
+    }
+    const check = checkStageOutputs(projectDir, stage);
+    if (!check.satisfied) {
+      return false;
+    }
+
+    // Walk snapshot chain from HEAD to find the pinned auto snapshot backing this stage.
+    const chain: Snapshot[] = [];
+    let cursor: string | null = meta.headSnapshotId;
+    const visited = new Set<string>();
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      try {
+        const snap = readSnapshot(projectDir, cursor);
+        chain.push(snap);
+        cursor = snap.parent;
+      } catch {
+        return false;
+      }
+    }
+
+    let backingSnap: Snapshot | undefined;
+    if (stage.contract.snapshot) {
+      backingSnap = chain.find((s) => s.label === `auto:${stage.id}`);
+    } else {
+      // For non-snapshot stages (like research), verify against the earliest auto snapshot after it.
+      for (let j = stageIndex + 1; j < workflow.stages.length; j += 1) {
+        const nextStage = workflow.stages[j]!;
+        const candidate = chain.find((s) => s.label === `auto:${nextStage.id}`);
+        if (candidate) {
+          backingSnap = candidate;
+          break;
+        }
+      }
+    }
+    if (!backingSnap) {
+      return false;
+    }
+
+    let currentOutputs: StageOutputRecord[];
+    try {
+      currentOutputs = await this.collectStageOutputs(executor, stage, projectDir);
+    } catch {
+      return false;
+    }
+    if (currentOutputs.length === 0) {
+      return false;
+    }
+    for (const output of currentOutputs) {
+      const snapDigest =
+        backingSnap.assets[output.path] ?? backingSnap.stateFiles[output.path];
+      if (!snapDigest || snapDigest !== output.sha256) {
+        return false;
+      }
+    }
+    if (executor.validateStage) {
+      try {
+        await executor.validateStage(stage.id, projectDir);
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private writeAdvancedMetadata(
     projectDir: string,
     workflow: WorkflowSpec,
+    snapshot?: Snapshot | null,
   ): ProjectMetadata {
     const meta = loadProjectMetadata(projectDir);
     const index = workflow.stages.findIndex((stage) => stage.id === meta.currentStage);
-    const now = new Date().toISOString();
+    const now = snapshot?.createdAt ?? new Date().toISOString();
+    const headSnapshotId = snapshot ? snapshot.id : meta.headSnapshotId;
     const lastIndex = workflow.stages.length - 1;
+    const recordFields = {
+      ...(meta.stageRecordsVersion !== undefined
+        ? { stageRecordsVersion: meta.stageRecordsVersion }
+        : {}),
+      ...(meta.stageRecords !== undefined ? { stageRecords: meta.stageRecords } : {}),
+    };
     if (index < 0 || index >= lastIndex) {
       const completed: ProjectMetadata = {
         id: meta.id,
         workflowId: meta.workflowId,
         workflowCommit: meta.workflowCommit,
-        headSnapshotId: meta.headSnapshotId,
+        headSnapshotId,
         currentStage: meta.currentStage,
         status: 'completed',
         createdAt: meta.createdAt,
         updatedAt: now,
         completedAt: now,
+        ...recordFields,
       };
       writeProjectMetadata(projectDir, completed);
       return completed;
@@ -757,11 +1237,12 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
       id: meta.id,
       workflowId: meta.workflowId,
       workflowCommit: meta.workflowCommit,
-      headSnapshotId: meta.headSnapshotId,
+      headSnapshotId,
       currentStage: next.id,
       status: 'active',
       createdAt: meta.createdAt,
       updatedAt: now,
+      ...recordFields,
     };
     writeProjectMetadata(projectDir, advanced);
     return advanced;

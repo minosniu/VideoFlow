@@ -27,6 +27,7 @@ export interface CommandResult {
   status: number | null;
   stdout: string;
   stderr: string;
+  error?: Error;
 }
 
 export type RunCommand = (bin: string, args: string[]) => CommandResult;
@@ -41,6 +42,7 @@ export function defaultRunCommand(bin: string, args: string[]): CommandResult {
     status: result.status,
     stdout: result.stdout ?? '',
     stderr: result.stderr ?? '',
+    ...(result.error ? { error: result.error } : {}),
   };
 }
 
