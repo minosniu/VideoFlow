@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   applyExactAlign,
   applyPickerKey,
@@ -21,6 +21,7 @@ import {
   type CliResult,
 } from '../src/cli.js';
 import {
+  canonicalReclaimGuardPath,
   canonicalRunLockPath,
   createEngine,
   parseLockPayload,
@@ -53,6 +54,7 @@ function findRepoDir(startDir: string): string {
 const REPO_DIR = findRepoDir(TEST_DIR);
 const MOCK_AGENT = path.join(REPO_DIR, 'test', 'fixtures', 'mock-agent.mjs');
 const RUN_ONCE = path.join(REPO_DIR, 'test', 'fixtures', 'run-once.mjs');
+const PAUSE_UNLINK = path.join(REPO_DIR, 'test', 'fixtures', 'pause-unlink.mjs');
 const DIST_CLI = path.join(REPO_DIR, 'dist', 'cli.js');
 
 function ensureGitOnPath(): void {
@@ -166,9 +168,15 @@ function makeFakeTtyStdin(): NodeJS.ReadStream {
   return tty as unknown as NodeJS.ReadStream;
 }
 
-function spawnRunOnce(args: string[]): ChildProcess {
-  return spawn(process.execPath, [RUN_ONCE, ...args], {
-    env: { ...process.env },
+function spawnRunOnce(
+  args: string[],
+  options: { importModule?: string; env?: NodeJS.ProcessEnv } = {},
+): ChildProcess {
+  const nodeArgs = options.importModule
+    ? ['--import', pathToFileURL(options.importModule).href]
+    : [];
+  return spawn(process.execPath, [...nodeArgs, RUN_ONCE, ...args], {
+    env: { ...process.env, ...options.env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -915,6 +923,96 @@ describe('per-project run lock', { concurrency: 1 }, () => {
       ? fs.readFileSync(marker, 'utf8').trim().split('\n').filter(Boolean)
       : [];
     assert.equal(started.length, 1, `expected one agent start, got ${started.join(',')}`);
+  });
+
+  it('does not steal a live reclaim guard even when the guard file is old', async () => {
+    writeMockConfig(homeDir);
+    const lockPath = writeStaleLock(demo, deadPid());
+    const guardPath = canonicalReclaimGuardPath(lockPath);
+    fs.writeFileSync(
+      guardPath,
+      `${JSON.stringify({ pid: 1, token: 'live-guard' })}\n`,
+    );
+    const aged = new Date(Date.now() - 60_000);
+    fs.utimesSync(guardPath, aged, aged);
+    const result = await vf(homeDir, ['run', 'lockdemo', 'guard held']);
+    assert.equal(result.exitCode, EXIT_CODE.CONCURRENT_RUN, result.stderr);
+    assert.equal(fs.existsSync(guardPath), true);
+    const guard = JSON.parse(fs.readFileSync(guardPath, 'utf8')) as {
+      token: string;
+    };
+    assert.equal(guard.token, 'live-guard');
+    fs.rmSync(guardPath, { force: true });
+    fs.rmSync(lockPath, { force: true });
+  });
+
+  async function runPausedReclaim(kind: 'stale-pid' | 'empty'): Promise<void> {
+    const marker = path.join(demo, '.vf', 'agent-starts.log');
+    fs.rmSync(marker, { force: true });
+    writeMockConfig(homeDir, { sleepMs: 400, startMarker: '.vf/agent-starts.log' });
+    const lockPath = canonicalRunLockPath(demo);
+    if (kind === 'stale-pid') {
+      writeStaleLock(demo, deadPid());
+    } else {
+      fs.writeFileSync(lockPath, '');
+      const aged = new Date(Date.now() - STALE_PENDING_MS - 5_000);
+      fs.utimesSync(lockPath, aged, aged);
+    }
+    const ready = path.join(homeDir, `pause-ready-${kind}`);
+    const resume = path.join(homeDir, `pause-resume-${kind}`);
+    fs.rmSync(ready, { force: true });
+    fs.rmSync(resume, { force: true });
+    const args = [
+      '--home',
+      homeDir,
+      '--repo',
+      REPO_DIR,
+      '--project',
+      'lockdemo',
+      '--instruction',
+      `paused-${kind}`,
+    ];
+    const paused = spawnRunOnce(args, {
+      importModule: PAUSE_UNLINK,
+      env: {
+        VIDEOFLOW_TEST_PAUSE_READY: ready,
+        VIDEOFLOW_TEST_PAUSE_RESUME: resume,
+        VIDEOFLOW_TEST_PAUSE_TIMEOUT_MS: '15000',
+      },
+    });
+    await waitUntil(() => fs.existsSync(ready), 5_000, `${kind}: A never paused before unlink`);
+    const pausedLog = fs.readFileSync(ready, 'utf8');
+    assert.match(pausedLog, /paused pid=/);
+    const rival = spawnRunOnce(args);
+    const rivalResult = await waitChild(rival);
+    assert.equal(
+      rivalResult.status,
+      EXIT_CODE.CONCURRENT_RUN,
+      `${kind} rival: ${rivalResult.stderr}`,
+    );
+    fs.writeFileSync(resume, 'go\n');
+    const pausedResult = await waitChild(paused);
+    assert.equal(
+      pausedResult.status,
+      0,
+      `${kind} paused: ${pausedResult.stderr}\n${fs.readFileSync(ready, 'utf8')}`,
+    );
+    const started = fs.existsSync(marker)
+      ? fs.readFileSync(marker, 'utf8').trim().split('\n').filter(Boolean)
+      : [];
+    assert.equal(
+      started.length,
+      1,
+      `${kind}: expected one agent start, got ${started.join(',')}`,
+    );
+  }
+
+  it('pause-before-unlink: only one Agent reclaiming a dead-PID lock', async () => {
+    await runPausedReclaim('stale-pid');
+  });
+
+  it('pause-before-unlink: only one Agent reclaiming an old empty lock', async () => {
+    await runPausedReclaim('empty');
   });
 });
 

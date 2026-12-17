@@ -177,6 +177,10 @@ export function canonicalRunLockPath(projectDir: string): string {
   return path.join(canonicalVf, 'run.lock');
 }
 
+export function canonicalReclaimGuardPath(lockPath: string): string {
+  return `${lockPath}.reclaim`;
+}
+
 function tryCreateRunLock(lockPath: string, payload: string): boolean {
   try {
     const fd = fs.openSync(lockPath, 'wx');
@@ -197,7 +201,7 @@ function tryCreateRunLock(lockPath: string, payload: string): boolean {
 
 function isReclaimableLock(lockPath: string): boolean {
   try {
-    const stat = fs.statSync(lockPath);
+    const stat = fs.lstatSync(lockPath);
     const parsed = readLockPayload(lockPath);
     if (!parsed) {
       return Date.now() - stat.mtimeMs >= STALE_PENDING_MS;
@@ -214,26 +218,32 @@ function isReclaimableLock(lockPath: string): boolean {
   }
 }
 
+function sameIdentity(
+  left: RunLockPayload | null,
+  right: RunLockPayload | null,
+): boolean {
+  if (left === null || right === null) {
+    return left === null && right === null;
+  }
+  return left.pid === right.pid && left.token === right.token;
+}
+
 function unlinkIfReclaimable(lockPath: string): void {
   try {
+    const st = fs.lstatSync(lockPath);
     const snapshot = readLockPayload(lockPath);
     if (snapshot && pidAlive(snapshot.pid) && snapshot.pid !== process.pid) {
       return;
     }
-    if (!snapshot) {
-      const stat = fs.statSync(lockPath);
-      if (Date.now() - stat.mtimeMs < STALE_PENDING_MS) {
-        return;
-      }
+    if (!snapshot && Date.now() - st.mtimeMs < STALE_PENDING_MS) {
+      return;
+    }
+    const st2 = fs.lstatSync(lockPath);
+    if (st2.ino !== st.ino || st2.dev !== st.dev) {
+      return;
     }
     const again = readLockPayload(lockPath);
-    const same =
-      snapshot === null
-        ? again === null
-        : again !== null &&
-          again.pid === snapshot.pid &&
-          again.token === snapshot.token;
-    if (!same) {
+    if (!sameIdentity(snapshot, again)) {
       return;
     }
     if (again && pidAlive(again.pid) && again.pid !== process.pid) {
@@ -256,6 +266,50 @@ function unlinkIfTokenMatches(lockPath: string, token: string): void {
   }
 }
 
+function liveGuardOwner(guardPath: string): boolean {
+  const parsed = readLockPayload(guardPath);
+  if (!parsed) {
+    return true;
+  }
+  if (parsed.pid === process.pid) {
+    return false;
+  }
+  return pidAlive(parsed.pid);
+}
+
+function acquireReclaimGuard(lockPath: string): string | null {
+  const guardPath = canonicalReclaimGuardPath(lockPath);
+  const token = randomUUID();
+  const payload = `${JSON.stringify({ pid: process.pid, token })}\n`;
+  if (tryCreateRunLock(guardPath, payload)) {
+    return token;
+  }
+  if (liveGuardOwner(guardPath)) {
+    return null;
+  }
+  const deadName = `${guardPath}.dead.${token}`;
+  try {
+    fs.renameSync(guardPath, deadName);
+  } catch (err) {
+    if (!isErrnoCode(err, 'ENOENT')) {
+      throw err;
+    }
+  }
+  try {
+    fs.unlinkSync(deadName);
+  } catch {
+    // Best-effort cleanup of the renamed dead guard.
+  }
+  if (tryCreateRunLock(guardPath, payload)) {
+    return token;
+  }
+  return null;
+}
+
+function releaseReclaimGuard(lockPath: string, token: string): void {
+  unlinkIfTokenMatches(canonicalReclaimGuardPath(lockPath), token);
+}
+
 function acquireProjectRunLock(projectId: string, projectDir: string): () => void {
   const lockPath = canonicalRunLockPath(projectDir);
   if (inProcessLocks.has(lockPath)) {
@@ -271,9 +325,20 @@ function acquireProjectRunLock(projectId: string, projectDir: string): () => voi
       if (!isReclaimableLock(lockPath)) {
         throw new ConcurrentRunError(projectId);
       }
-      unlinkIfReclaimable(lockPath);
-      if (!tryCreateRunLock(lockPath, payload)) {
+      const guardToken = acquireReclaimGuard(lockPath);
+      if (guardToken === null) {
         throw new ConcurrentRunError(projectId);
+      }
+      try {
+        if (!isReclaimableLock(lockPath)) {
+          throw new ConcurrentRunError(projectId);
+        }
+        unlinkIfReclaimable(lockPath);
+        if (!tryCreateRunLock(lockPath, payload)) {
+          throw new ConcurrentRunError(projectId);
+        }
+      } finally {
+        releaseReclaimGuard(lockPath, guardToken);
       }
     }
   } catch (err) {
