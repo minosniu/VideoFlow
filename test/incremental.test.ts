@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,6 +11,7 @@ import { createEngine } from '../src/engine.js';
 import {
   ASSET_MANIFEST_REL,
   clipRelPath,
+  createLocalExplainerExecutor,
   SUBTITLES_SRT_REL,
   type LocalExplainerDeps,
 } from '../src/local-explainer.js';
@@ -531,6 +533,294 @@ describe('T10 incremental dependency index and execution', () => {
       const pAfter = await engine.previewIncremental('demo-checkout', {});
       assert.equal(pAfter.indexStatus, 'valid');
       assert.ok(pAfter.steps.every((s) => s.action === 'reuse'));
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Blocker 1 regression: reconstructing index after visual edit or music add does not reuse wrong outputs on revert/removal', async () => {
+    const homeDir = makeTempDir('vf-t10-b1-');
+    try {
+      const { engine, projectDir, deps, initialExec } = await setupFiveShotProject(
+        homeDir,
+        'demo-b1',
+      );
+      const origImg3Hash = initialExec.outputHashes['assets/generated/scene_03_still_earth.ppm'];
+      const origFinalHash = initialExec.outputHashes[FINAL_MP4_REL];
+
+      // 1a. Edit scene_03 visual to 夜景, corrupt index, then revert to original visual
+      const pNight = await engine.previewIncremental('demo-b1', {
+        shots: [{ id: 'scene_03', visual: '夜景' }],
+      });
+      await engine.executeIncremental(
+        'demo-b1',
+        { shots: [{ id: 'scene_03', visual: '夜景' }] },
+        pNight.digest,
+        { deps },
+      );
+
+      fs.writeFileSync(path.join(projectDir, DEPENDENCY_INDEX_JSON_REL), '{corrupt', 'utf8');
+
+      const pRevert = await engine.previewIncremental('demo-b1', {
+        shots: [{ id: 'scene_03', visual: '白昼地球大气层' }],
+      });
+      assert.equal(pRevert.indexStatus, 'reconstructed');
+      const eRevert = await engine.executeIncremental(
+        'demo-b1',
+        { shots: [{ id: 'scene_03', visual: '白昼地球大气层' }] },
+        pRevert.digest,
+        { deps },
+      );
+      assert.equal(eRevert.callCounts['image:scene_03'], 1);
+      assert.equal(
+        eRevert.outputHashes['assets/generated/scene_03_still_earth.ppm'],
+        origImg3Hash,
+      );
+      assert.equal(eRevert.outputHashes[FINAL_MP4_REL], origFinalHash);
+
+      // 1b. Add BGM, corrupt index, then remove BGM (music: null)
+      const bgmRel = 'assets/audio/bgm_b1.wav';
+      writeDeterministicWav(path.join(projectDir, bgmRel), 'bgm-b1-seed', 1000);
+      const pBgm = await engine.previewIncremental('demo-b1', {
+        music: { path: bgmRel, volume: 0.25 },
+      });
+      await engine.executeIncremental(
+        'demo-b1',
+        { music: { path: bgmRel, volume: 0.25 } },
+        pBgm.digest,
+        { deps },
+      );
+
+      fs.writeFileSync(path.join(projectDir, DEPENDENCY_INDEX_JSON_REL), '{corrupt', 'utf8');
+
+      const pRemove = await engine.previewIncremental('demo-b1', { music: null });
+      assert.equal(pRemove.indexStatus, 'reconstructed');
+      const eRemove = await engine.executeIncremental(
+        'demo-b1',
+        { music: null },
+        pRemove.digest,
+        { deps },
+      );
+      assert.equal(eRemove.callCounts['compose'], 1);
+      assert.equal(eRemove.outputHashes[FINAL_MP4_REL], origFinalHash);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Blocker 2 regression: hand-edited dependency_index.json is never trusted even when baseSnapshotId matches HEAD', async () => {
+    const homeDir = makeTempDir('vf-t10-b2-');
+    try {
+      const { engine, projectDir } = await setupFiveShotProject(homeDir, 'demo-b2');
+      const headId = loadProjectMetadata(projectDir).headSnapshotId;
+      const indexPath = path.join(projectDir, DEPENDENCY_INDEX_JSON_REL);
+      const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8')) as {
+        baseSnapshotId: string | null;
+        nodes: Array<{ id: string; inputs: Record<string, unknown> }>;
+      };
+      idx.baseSnapshotId = headId;
+      const img3Node = idx.nodes.find((n) => n.id === 'image:scene_03')!;
+      img3Node.inputs.visual = 'TAMPERED NIGHT';
+      fs.writeFileSync(indexPath, `${JSON.stringify(idx, null, 2)}\n`, 'utf8');
+
+      const preview = await engine.previewIncremental('demo-b2', {
+        shots: [{ id: 'scene_03', visual: 'TAMPERED NIGHT' }],
+      });
+      assert.notEqual(preview.indexStatus, 'valid');
+      assert.ok(preview.warnings.length > 0);
+      const img3Step = preview.steps.find((s) => s.nodeId === 'image:scene_03')!;
+      assert.equal(img3Step.action, 'rebuild');
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Blocker 3 regression: real child-process hard exit leaves journal that createSnapshot/applyCheckout recover cleanly without undoing checkout', async () => {
+    const homeDir = makeTempDir('vf-t10-b3-');
+    try {
+      const { engine, projectDir, deps, initialExec } = await setupFiveShotProject(
+        homeDir,
+        'demo-b3',
+      );
+      const baseSnapId = initialExec.snapshot!.id;
+      const baseImg3Hash = await hashFile(
+        path.join(projectDir, 'assets/generated/scene_03_still_earth.ppm'),
+      );
+
+      // Spawn a real child process that hard-exits (process.exit(1)) mid-workspace-replace
+      const edit = { shots: [{ id: 'scene_03', visual: '子进程硬退出测试' }] };
+      const preview = await engine.previewIncremental('demo-b3', edit);
+
+      const childScript = `
+        import { createEngine } from '${path.join(REPO_DIR, 'dist/engine.js').replaceAll('\\', '/')}';
+        import fs from 'node:fs';
+        import path from 'node:path';
+        const engine = createEngine({ homeDir: ${JSON.stringify(homeDir)}, repoDir: ${JSON.stringify(REPO_DIR)} });
+        await engine.executeIncremental('demo-b3', ${JSON.stringify(edit)}, ${JSON.stringify(preview.digest)}, {
+          deps: {
+            which: (cmd) => '/fake/bin/' + cmd,
+            encoders: () => 'V..... libx264\\nA..... aac\\n',
+            filters: () => '... subtitles V->V\\n',
+            runCommand: (bin, args) => {
+              if (bin.includes('ffprobe')) {
+                return { status: 0, stdout: JSON.stringify({ streams: [{ codec_type: 'video', codec_name: 'h264' }, { codec_type: 'audio', codec_name: 'aac' }], format: { duration: '3.000' } }), stderr: '' };
+              }
+              if (args.includes('-f') && args.includes('null')) return { status: 0, stdout: '', stderr: '' };
+              const out = args[args.length - 1];
+              fs.mkdirSync(path.dirname(out), { recursive: true });
+              fs.writeFileSync(out, 'CHILD_FAKE_MP4');
+              return { status: 0, stdout: '', stderr: '' };
+            },
+          },
+          hooks: {
+            onAfterPartialWorkspaceReplace: () => {
+              process.exit(1);
+            },
+          },
+        });
+      `;
+
+      let childFailed = false;
+      try {
+        execFileSync(process.execPath, ['--input-type=module', '-e', childScript], {
+          stdio: 'pipe',
+        });
+      } catch {
+        childFailed = true;
+      }
+      assert.equal(childFailed, true);
+
+      // Journal must exist after hard exit; createSnapshot must recover it before snapshotting
+      const snapAfterCrash = await engine.createSnapshot('demo-b3', 'after-crash-check');
+      assert.equal(
+        await hashFile(path.join(projectDir, 'assets/generated/scene_03_still_earth.ppm')),
+        baseImg3Hash,
+      );
+      assert.equal(
+        snapAfterCrash.assets['assets/generated/scene_03_still_earth.ppm'],
+        baseImg3Hash,
+      );
+
+      // Checkout base snapshot and run executeIncremental -> HEAD must NOT jump back
+      const plan = await engine.planCheckout('demo-b3', baseSnapId);
+      await engine.applyCheckout('demo-b3', baseSnapId, plan.target.assets);
+      const pNoop = await engine.previewIncremental('demo-b3', {});
+      await engine.executeIncremental('demo-b3', {}, pNoop.digest, { deps });
+      assert.equal(loadProjectMetadata(projectDir).headSnapshotId, baseSnapId);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Blocker 4 & 5 regression: incremental edit on real T9 animated-explainer-local matches T9 full build, and manual createSnapshot + no-op does not regenerate TTS', async () => {
+    const homeDir = makeTempDir('vf-t10-b45-');
+    try {
+      const deps = createDeterministicMediaDeps();
+      const threeShotJson = (scene3Visual: string) =>
+        JSON.stringify({
+          topic: '天空为什么是蓝色的',
+          scenes: [
+            {
+              id: 'scene_01',
+              narration: '第一镜头：抬头仰望蔚蓝的天空。',
+              visual: '清晨蓝天',
+              duration_ms: 800,
+              asset_id: 'still_sky',
+            },
+            {
+              id: 'scene_02',
+              narration: '第二镜头：阳光穿过大气层发生散射。',
+              visual: '金色太阳',
+              duration_ms: 800,
+              asset_id: 'still_sun',
+            },
+            {
+              id: 'scene_03',
+              narration: '第三镜头：短波蓝光更容易被散射。',
+              visual: scene3Visual,
+              duration_ms: 800,
+              asset_id: 'still_earth',
+            },
+          ],
+        });
+
+      const runRealT9 = async (projectId: string, scene3Visual: string) => {
+        const engine = createEngine({ homeDir, repoDir: REPO_DIR });
+        await engine.initProject(projectId, 'animated-explainer-local', {
+          brief: '天空为什么是蓝色的',
+        });
+        const executor = createLocalExplainerExecutor({
+          pathEnv: process.env.PATH ?? '',
+          deps: {
+            ...deps,
+            proveIsolation: async () => ({
+              networkIsolation: {
+                confirmed: true,
+                detail: 'offline test fixture',
+              },
+              localWeights: {
+                confirmed: true,
+                detail: 'offline test fixture',
+                model: 'qwen2.5:7b',
+                manifestPath: '/fake/manifest',
+                totalBytes: 1024,
+              },
+              listenerOwnership: {
+                confirmed: true,
+                detail: 'offline test fixture',
+                address: '127.0.0.1:11434',
+                pid: 1,
+                command: 'ollama',
+              },
+              cloudDisabled: {
+                confirmed: true,
+                detail: 'offline test fixture',
+              },
+            }),
+            runAgent: async ({ profile }) => {
+              const outIdx = profile.args.indexOf('-o');
+              const outFile = profile.args[outIdx + 1]!;
+              fs.writeFileSync(outFile, threeShotJson(scene3Visual), 'utf8');
+              return { exitCode: 0, aborted: false, durationMs: 1 };
+            },
+          },
+        });
+        await engine.runLocalWorkflow(projectId, executor);
+        return { engine, projectDir: path.join(homeDir, 'projects', projectId) };
+      };
+
+      // Build T9 project with original visual, then edit scene_03 incrementally
+      const { engine, projectDir } = await runRealT9('t9-inc', '白昼地球');
+      const pEdit = await engine.previewIncremental('t9-inc', {
+        shots: [{ id: 'scene_03', visual: '夜晚地球' }],
+      });
+      const eEdit = await engine.executeIncremental(
+        't9-inc',
+        { shots: [{ id: 'scene_03', visual: '夜晚地球' }] },
+        pEdit.digest,
+        { deps },
+      );
+
+      // Build clean T9 full build with the edited visual
+      const { projectDir: cleanDir } = await runRealT9('t9-clean', '夜晚地球');
+
+      // Blocker 4: incremental output must match real T9 full build byte-for-byte
+      assert.equal(
+        eEdit.outputHashes['assets/generated/scene_03_still_earth.ppm'],
+        await hashFile(path.join(cleanDir, 'assets/generated/scene_03_still_earth.ppm')),
+      );
+      assert.equal(
+        eEdit.outputHashes[FINAL_MP4_REL],
+        await hashFile(path.join(cleanDir, FINAL_MP4_REL)),
+      );
+
+      // Blocker 5: manual createSnapshot followed by no-op must reuse everything (0 TTS calls)
+      await engine.createSnapshot('t9-inc', 'manual-snap');
+      const pNoop = await engine.previewIncremental('t9-inc', {});
+      const eNoop = await engine.executeIncremental('t9-inc', {}, pNoop.digest, { deps });
+      const totalCalls = Object.values(eNoop.callCounts).reduce((a, b) => a + b, 0);
+      assert.equal(totalCalls, 0);
+      assert.ok(fs.existsSync(path.join(projectDir, FINAL_MP4_REL)));
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }

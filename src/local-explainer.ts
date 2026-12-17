@@ -942,15 +942,19 @@ export function createLocalExplainerExecutor(options: {
             for (const scene of planRaw.scenes) {
               const imageRel = `assets/generated/${scene.id}_${scene.asset_id}.ppm`;
               const audioRel = `assets/audio/${scene.id}.wav`;
-              writeIllustrationPpm(path.join(projectDir, imageRel), scene.asset_id);
-              synth({
+              generateShotImage({
+                outPath: path.join(projectDir, imageRel),
+                assetId: scene.asset_id,
+                visual: scene.visual,
+              });
+              const wavInfo = generateShotVoice({
                 text: scene.narration,
                 outWavPath: path.join(projectDir, audioRel),
                 ffmpeg: tools.ffmpeg,
                 runCommand,
                 workDir,
+                synthesizeSpeech: synth,
               });
-              const wavInfo = inspectWavFile(path.join(projectDir, audioRel));
               const durationMs = Math.max(scene.duration_ms, wavInfo.durationMs + 300);
               const startMs = cursorMs;
               const endMs = startMs + durationMs;

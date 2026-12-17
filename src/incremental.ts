@@ -150,6 +150,23 @@ export function recoverIncrementalJournal(projectDir: string): boolean {
   const stageDirAbs = path.join(projectDir, journal.stageDirRel);
   const backupRoot = path.join(stageDirAbs, 'backup');
 
+  // Guard against undoing later user actions (e.g. checkout moved HEAD after crash)
+  let currentHead: string | null | undefined;
+  try {
+    currentHead = loadProjectMetadata(projectDir).headSnapshotId;
+  } catch {
+    currentHead = undefined;
+  }
+  if (
+    currentHead !== undefined &&
+    journal.previousMetadata &&
+    currentHead !== journal.previousMetadata.headSnapshotId
+  ) {
+    fs.rmSync(journalAbs, { force: true });
+    fs.rmSync(stageDirAbs, { recursive: true, force: true });
+    return false;
+  }
+
   for (const rel of journal.createdPaths ?? []) {
     const targetAbs = path.join(projectDir, rel);
     fs.rmSync(targetAbs, { force: true });
@@ -301,14 +318,16 @@ function validateIndexRecordShape(
     return { ok: false, reason: 'index baseSourceDigest mismatch' };
   }
 
-  let snapshotMatch = raw.baseSnapshotId === meta.headSnapshotId;
-  if (!snapshotMatch && meta.headSnapshotId) {
+  // Blocker 2 fix: always verify the on-disk index digest against the HEAD snapshot.
+  // A hand-edited index (even with baseSnapshotId === HEAD) must never be trusted.
+  let snapshotMatch = false;
+  if (meta.headSnapshotId) {
     try {
       const headSnap = readSnapshot(projectDir, meta.headSnapshotId);
-      if (
-        headSnap.parent === raw.baseSnapshotId &&
-        headSnap.stateFiles[DEPENDENCY_INDEX_JSON_REL] === indexSha256
-      ) {
+      const digestMatchesHead = headSnap.stateFiles[DEPENDENCY_INDEX_JSON_REL] === indexSha256;
+      const lineageMatches =
+        raw.baseSnapshotId === meta.headSnapshotId || headSnap.parent === raw.baseSnapshotId;
+      if (digestMatchesHead && lineageMatches) {
         snapshotMatch = true;
       }
     } catch {
@@ -316,7 +335,7 @@ function validateIndexRecordShape(
     }
   }
   if (!snapshotMatch) {
-    return { ok: false, reason: 'index baseSnapshotId does not match HEAD' };
+    return { ok: false, reason: 'index does not match HEAD snapshot digest or lineage' };
   }
 
   if (!Array.isArray(raw.nodes) || raw.nodes.length === 0) {
@@ -385,20 +404,10 @@ async function reconstructIndexFromVerifiedHistory(
 ): Promise<Map<string, IncrementalNodeRecord>> {
   const records = new Map<string, IncrementalNodeRecord>();
 
-  // Verify script/plan/manifest against T9 stageRecords or snapshot ancestry
+  // Blocker 5 fix: prefer HEAD snapshot (most recent committed state) over older stageRecords.
   const verifiedDigests = new Map<string, CasDigest>();
 
-  if (meta.stageRecords) {
-    for (const rec of Object.values(meta.stageRecords)) {
-      if (rec.version === 1 && rec.status === 'completed') {
-        for (const out of rec.outputs) {
-          verifiedDigests.set(out.path, out.sha256);
-        }
-      }
-    }
-  }
-
-  if (verifiedDigests.size === 0 && meta.headSnapshotId) {
+  if (meta.headSnapshotId) {
     let cursor: string | null = meta.headSnapshotId;
     const visited = new Set<string>();
     while (cursor && !visited.has(cursor)) {
@@ -414,6 +423,16 @@ async function reconstructIndexFromVerifiedHistory(
         cursor = snap.parent;
       } catch {
         break;
+      }
+    }
+  }
+
+  if (verifiedDigests.size === 0 && meta.stageRecords) {
+    for (const rec of Object.values(meta.stageRecords)) {
+      if (rec.version === 1 && rec.status === 'completed') {
+        for (const out of rec.outputs) {
+          verifiedDigests.set(out.path, out.sha256);
+        }
       }
     }
   }
@@ -442,11 +461,52 @@ async function reconstructIndexFromVerifiedHistory(
     return records;
   }
 
+  // Blocker 1 fix: if incremental_edits.json exists, verify it against HEAD and reconstruct
+  // using the verified pre-edit effective script and music (never unedited baseScript / music: null).
+  let reconstructedScript = baseScript;
+  let reconstructedEdits: PersistedIncrementalEdits | null = null;
+  const editsAbs = path.join(projectDir, INCREMENTAL_EDITS_JSON_REL);
+  if (fs.existsSync(editsAbs)) {
+    const editsOk = await verifyFile(INCREMENTAL_EDITS_JSON_REL);
+    if (!editsOk) {
+      return records;
+    }
+    try {
+      const loaded = loadPriorEditsReadOnly(projectDir);
+      if (loaded) {
+        const applied = applyIncrementalEditsToScript(baseScript, {}, loaded);
+        reconstructedScript = applied.script;
+        reconstructedEdits = applied.persisted;
+      }
+    } catch {
+      return records;
+    }
+  }
+
+  const visualParams = {
+    width: EXPLAINER_WIDTH,
+    height: EXPLAINER_HEIGHT,
+    ...(reconstructedEdits?.visualSettings ?? {}),
+  };
+  const speechParams = {
+    voice: 'Tingting',
+    sampleRate: 44100,
+    channels: 1,
+    ...(reconstructedEdits?.speechSettings ?? {}),
+  };
+  const clipParams = {
+    width: EXPLAINER_WIDTH,
+    height: EXPLAINER_HEIGHT,
+    videoCodec: 'libx264',
+    audioCodec: 'aac',
+    ...(reconstructedEdits?.encoderSettings ?? {}),
+  };
+
   const imageDigests = new Map<string, CasDigest>();
   const voiceDigests = new Map<string, CasDigest>();
   const clipDigests = new Map<string, CasDigest>();
 
-  for (const scene of baseScript.scenes) {
+  for (const scene of reconstructedScript.scenes) {
     const imgRel = `assets/generated/${scene.id}_${scene.assetId}.ppm`;
     const imgDig = await verifyFile(imgRel);
     if (imgDig && checkPpmContent(projectDir, imgRel)) {
@@ -460,7 +520,7 @@ async function reconstructIndexFromVerifiedHistory(
         dependencies: [],
         dependencyHashes: {},
         inputs: { assetId: scene.assetId, visual: scene.visual },
-        parameters: { width: EXPLAINER_WIDTH, height: EXPLAINER_HEIGHT },
+        parameters: visualParams,
         outputs: [{ path: imgRel, sha256: imgDig }],
       });
     }
@@ -478,7 +538,7 @@ async function reconstructIndexFromVerifiedHistory(
         dependencies: [],
         dependencyHashes: {},
         inputs: { narration: scene.narration },
-        parameters: { voice: 'Tingting', sampleRate: 44100, channels: 1 },
+        parameters: speechParams,
         outputs: [{ path: wavRel, sha256: wavDig }],
       });
     }
@@ -504,22 +564,17 @@ async function reconstructIndexFromVerifiedHistory(
           [`voice:${scene.id}`]: wavDig,
         },
         inputs: { durationMs: scene.durationMs },
-        parameters: {
-          width: EXPLAINER_WIDTH,
-          height: EXPLAINER_HEIGHT,
-          videoCodec: 'libx264',
-          audioCodec: 'aac',
-        },
+        parameters: clipParams,
         outputs: [{ path: clipRel, sha256: clipDig }],
       });
     }
   }
 
-  const allVoicesVerified = baseScript.scenes.every((s) => voiceDigests.has(s.id));
+  const allVoicesVerified = reconstructedScript.scenes.every((s) => voiceDigests.has(s.id));
   const srtDig = await verifyFile(SUBTITLES_SRT_REL);
   if (allVoicesVerified && srtDig && checkSrtContent(projectDir, SUBTITLES_SRT_REL)) {
     const depHashes: Record<string, CasDigest> = {};
-    for (const s of baseScript.scenes) {
+    for (const s of reconstructedScript.scenes) {
       depHashes[`voice:${s.id}`] = voiceDigests.get(s.id)!;
     }
     records.set('captions', {
@@ -527,10 +582,10 @@ async function reconstructIndexFromVerifiedHistory(
       step: 'captions',
       status: 'completed',
       generatorVersion: INCREMENTAL_GENERATOR_VERSION,
-      dependencies: baseScript.scenes.map((s) => `voice:${s.id}`),
+      dependencies: reconstructedScript.scenes.map((s) => `voice:${s.id}`),
       dependencyHashes: depHashes,
       inputs: {
-        orderedShots: baseScript.scenes.map((s) => ({
+        orderedShots: reconstructedScript.scenes.map((s) => ({
           id: s.id,
           narration: s.narration,
           durationMs: s.durationMs,
@@ -541,10 +596,10 @@ async function reconstructIndexFromVerifiedHistory(
     });
   }
 
-  const allImagesVerified = baseScript.scenes.every((s) => imageDigests.has(s.id));
+  const allImagesVerified = reconstructedScript.scenes.every((s) => imageDigests.has(s.id));
   if (allImagesVerified && allVoicesVerified && srtDig && manifestOk) {
     const depHashes: Record<string, CasDigest> = { captions: srtDig };
-    for (const s of baseScript.scenes) {
+    for (const s of reconstructedScript.scenes) {
       depHashes[`image:${s.id}`] = imageDigests.get(s.id)!;
       depHashes[`voice:${s.id}`] = voiceDigests.get(s.id)!;
     }
@@ -554,29 +609,49 @@ async function reconstructIndexFromVerifiedHistory(
       status: 'completed',
       generatorVersion: INCREMENTAL_GENERATOR_VERSION,
       dependencies: [
-        ...baseScript.scenes.map((s) => `image:${s.id}`),
-        ...baseScript.scenes.map((s) => `voice:${s.id}`),
+        ...reconstructedScript.scenes.map((s) => `image:${s.id}`),
+        ...reconstructedScript.scenes.map((s) => `voice:${s.id}`),
         'captions',
       ],
       dependencyHashes: depHashes,
       inputs: {
-        topic: baseScript.topic,
-        orderedShotIds: baseScript.scenes.map((s) => s.id),
-        shots: baseScript.scenes,
+        topic: reconstructedScript.topic,
+        orderedShotIds: reconstructedScript.scenes.map((s) => s.id),
+        shots: reconstructedScript.scenes,
       },
       parameters: { version: 1 },
       outputs: [{ path: ASSET_MANIFEST_REL, sha256: manifestOk }],
     });
   }
 
-  const allClipsVerified = baseScript.scenes.every((s) => clipDigests.has(s.id));
+  const allClipsVerified = reconstructedScript.scenes.every((s) => clipDigests.has(s.id));
   const finalDig = await verifyFile(FINAL_MP4_REL);
-  if (allClipsVerified && srtDig && manifestOk && finalDig && checkNonEmptyMediaContent(projectDir, FINAL_MP4_REL)) {
+  let musicInput: { path: string; sha256: CasDigest } | null = null;
+  let musicVolume: number | null = null;
+  let musicVerified = true;
+  if (reconstructedEdits?.music) {
+    const musicDig = await verifyFile(reconstructedEdits.music.path);
+    if (!musicDig) {
+      musicVerified = false;
+    } else {
+      musicInput = { path: reconstructedEdits.music.path, sha256: musicDig };
+      musicVolume = reconstructedEdits.music.volume ?? DEFAULT_MUSIC_VOLUME;
+    }
+  }
+
+  if (
+    musicVerified &&
+    allClipsVerified &&
+    srtDig &&
+    manifestOk &&
+    finalDig &&
+    checkNonEmptyMediaContent(projectDir, FINAL_MP4_REL)
+  ) {
     const depHashes: Record<string, CasDigest> = {
       captions: srtDig,
       manifest: manifestOk,
     };
-    for (const s of baseScript.scenes) {
+    for (const s of reconstructedScript.scenes) {
       depHashes[`clip:${s.id}`] = clipDigests.get(s.id)!;
     }
     records.set('compose', {
@@ -585,18 +660,19 @@ async function reconstructIndexFromVerifiedHistory(
       status: 'completed',
       generatorVersion: INCREMENTAL_GENERATOR_VERSION,
       dependencies: [
-        ...baseScript.scenes.map((s) => `clip:${s.id}`),
+        ...reconstructedScript.scenes.map((s) => `clip:${s.id}`),
         'captions',
         'manifest',
       ],
       dependencyHashes: depHashes,
       inputs: {
-        orderedShotIds: baseScript.scenes.map((s) => s.id),
-        music: null,
+        orderedShotIds: reconstructedScript.scenes.map((s) => s.id),
+        music: musicInput,
       },
       parameters: {
-        musicVolume: null,
+        musicVolume,
         subtitleStyle: 'Hiragino Sans GB',
+        ...(reconstructedEdits?.encoderSettings ?? {}),
       },
       outputs: [{ path: FINAL_MP4_REL, sha256: finalDig }],
     });
@@ -1437,12 +1513,6 @@ export async function runIncrementalExecution(params: {
       createdAt: plan.meta.createdAt,
       updatedAt: snap.createdAt,
       completedAt: snap.createdAt,
-      ...(plan.meta.stageRecordsVersion !== undefined
-        ? { stageRecordsVersion: plan.meta.stageRecordsVersion }
-        : {}),
-      ...(plan.meta.stageRecords !== undefined
-        ? { stageRecords: { ...plan.meta.stageRecords } }
-        : {}),
     };
 
     if (options?.hooks?.onBeforePublishMetadata) {

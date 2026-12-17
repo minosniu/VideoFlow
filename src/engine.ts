@@ -43,6 +43,7 @@ import {
 } from './workflow.js';
 import {
   planIncrementalBuild,
+  recoverIncrementalJournal,
   runIncrementalExecution,
   type IncrementalOptions,
 } from './incremental.js';
@@ -592,6 +593,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     if (trimmed.length === 0) {
       throw new InvalidIdError('Snapshot label must be a non-empty string.');
     }
+    recoverIncrementalJournal(dir);
     return createWorkspaceSnapshot(dir, this.cas, trimmed);
   }
 
@@ -613,13 +615,9 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     targetAssets: Record<string, CasDigest>,
     opts?: { force?: boolean; label?: string },
   ): Promise<CheckoutResult> {
-    return applySnapshotCheckout(
-      this.requireProjectDir(projectId),
-      this.cas,
-      targetSnapId,
-      targetAssets,
-      opts,
-    );
+    const dir = this.requireProjectDir(projectId);
+    recoverIncrementalJournal(dir);
+    return applySnapshotCheckout(dir, this.cas, targetSnapId, targetAssets, opts);
   }
 
   async runStage(
