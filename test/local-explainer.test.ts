@@ -14,7 +14,11 @@ import {
   SUBTITLES_SRT_REL,
   type LocalExplainerDeps,
 } from '../src/local-explainer.js';
-import type { IsolationEvidence } from '../src/local-isolation.js';
+import {
+  writeOllamaSeatbeltProfile,
+  writeSeatbeltProfile,
+  type IsolationEvidence,
+} from '../src/local-isolation.js';
 import { FINAL_MP4_REL, writeSilentWav } from '../src/local-media.js';
 import { listWorkflows } from '../src/workflow.js';
 
@@ -372,6 +376,26 @@ describe('T8 animated-explainer-local workflow and vf create', () => {
       },
     );
     assert.ok(!fs.existsSync(path.join(projectDir, FINAL_MP4_REL)));
+  });
+
+  it('adds iokit-open and iokit-get-properties only to the Ollama seatbelt profile', () => {
+    const dir = makeTempDir('vf-sb-');
+    const ollamaSb = path.join(dir, 'seatbelt-ollama.sb');
+    const codexSb = path.join(dir, 'seatbelt-codex.sb');
+
+    writeOllamaSeatbeltProfile(ollamaSb, [11434]);
+    writeSeatbeltProfile(codexSb, 11435);
+
+    const ollamaText = fs.readFileSync(ollamaSb, 'utf8');
+    const codexText = fs.readFileSync(codexSb, 'utf8');
+
+    assert.match(ollamaText, /^\(allow iokit-open\)$/m);
+    assert.match(ollamaText, /^\(allow iokit-get-properties\)$/m);
+    assert.match(ollamaText, /\(deny network\*\)/);
+
+    assert.doesNotMatch(codexText, /iokit-open/);
+    assert.doesNotMatch(codexText, /iokit-get-properties/);
+    assert.match(codexText, /\(deny network\*\)/);
   });
 
   it('rejects failed decode and leaves renders/final.mp4 absent', async () => {

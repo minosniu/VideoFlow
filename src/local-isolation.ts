@@ -339,7 +339,9 @@ export function writeOllamaSeatbeltProfile(
     uniqueDenied.length > 0
       ? `(deny network-outbound\n${uniqueDenied.map((port) => `  (remote tcp "localhost:${port}")`).join('\n')})\n`
       : '';
-  const profile = `${SEATBELT_COMMON}(allow network-outbound (remote tcp "localhost:*"))
+  const profile = `${SEATBELT_COMMON}(allow iokit-open)
+(allow iokit-get-properties)
+(allow network-outbound (remote tcp "localhost:*"))
 ${denyBlock}(allow network-inbound (local tcp "localhost:*"))
 `;
   fs.writeFileSync(filePath, profile);
