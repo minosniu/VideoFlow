@@ -144,7 +144,7 @@ node dist/cli.js tui demo
 
 非 TTY 会直接报错。输入普通文字并回车即运行当前阶段。斜杠命令：`/help`、`/agent <name>`、`/next`、`/snap <label>`、`/snaps`、`/checkout <snap-id>`、`/quit`。
 
-`/checkout` 打开与 CLI 相同的素材清单。Ctrl+C：运行中则中止 Agent，空闲则退出。PgUp / PgDn 滚动日志。
+`/checkout` 打开与 CLI 相同的素材清单；TUI 中仅 Esc 取消（`q` 无效，清单里 Ctrl+C 会退出 TUI）。Ctrl+C：运行中则中止 Agent，空闲则退出。PgUp / PgDn 滚动日志。
 
 ## 网页界面
 
@@ -168,7 +168,7 @@ npm run typecheck
 常见限制：
 
 - CLI `run` 缓冲日志；缺产物时仍可能退出 0。流式输出与取消用 TUI / GUI。
-- 工作区 dirty 时检出失败。先 `vf snap`；`--force` 会带走未快照的改动。
+- 工作区 dirty 时检出失败。先 `vf snap`；`--force` 会丢弃未快照的改动（`--keep` 列出的素材除外）。
 - 自定义 `.wf.md` 未提交则 `init` 无法钉住 Git 历史。
 - 真实生成依赖已登录 Agent 与本机工具；输出检查只看路径。
 - 同一工程一次只能跑一个 Agent。
