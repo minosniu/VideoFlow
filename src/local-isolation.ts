@@ -256,10 +256,91 @@ export function writeSeatbeltProfile(filePath: string, allowPort: number): void 
   fs.writeFileSync(filePath, profile);
 }
 
-/** Ollama: any localhost port so the runner/llama-server can bind; still no non-loopback. */
-export function writeOllamaSeatbeltProfile(filePath: string): void {
-  const profile = `${SEATBELT_COMMON}(allow network-outbound (remote ip "localhost:*"))
-(allow network-inbound (local ip "localhost:*"))
+export const GUI_OLLAMA_PORT = 11434;
+
+export function parseSystemProxyPorts(scutilOutput: string): number[] {
+  const ports = new Set<number>();
+  const keys = ['HTTPPort', 'HTTPSPort', 'SOCKSPort'];
+  for (const key of keys) {
+    const match = new RegExp(`\\b${key}\\s*:\\s*(\\d+)\\b`).exec(scutilOutput);
+    if (!match) {
+      continue;
+    }
+    const port = Number(match[1]);
+    if (Number.isInteger(port) && port > 0 && port <= 65535) {
+      ports.add(port);
+    }
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+export function readSystemProxyPorts(): number[] {
+  const result = spawnSync('/usr/sbin/scutil', ['--proxy'], {
+    encoding: 'utf8',
+    timeout: 5_000,
+  });
+  if (result.status !== 0) {
+    return [];
+  }
+  return parseSystemProxyPorts(result.stdout ?? '');
+}
+
+export function digestsMatch(manifestDigest: string, apiTagDigest: string): boolean {
+  const expected = manifestDigest.replace(/^sha256:/i, '').trim().toLowerCase();
+  const actual = apiTagDigest.replace(/^sha256:/i, '').trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(expected) && /^[0-9a-f]{64}$/.test(actual) && expected === actual;
+}
+
+export function hasCloudDisabledLog(ollamaStderr: string): boolean {
+  return (
+    ollamaStderr.includes('Ollama cloud disabled: true') ||
+    ollamaStderr.includes('OLLAMA_NO_CLOUD:true')
+  );
+}
+
+export interface ToolVersions {
+  codex: string;
+  ollama: string;
+  ffmpeg: string;
+  ffprobe: string;
+}
+
+function readFirstVersionLine(bin: string, args: string[]): string {
+  const result = spawnSync(bin, args, {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  if (result.status !== 0) {
+    return 'unknown';
+  }
+  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
+  const firstLine = combined.split(/\r?\n/).find((line) => line.trim().length > 0);
+  return firstLine ? firstLine.trim() : 'unknown';
+}
+
+export function readToolVersions(tools: ToolPaths): ToolVersions {
+  return {
+    codex: readFirstVersionLine(tools.codex, ['--version']),
+    ollama: readFirstVersionLine(tools.ollama, ['--version']),
+    ffmpeg: readFirstVersionLine(tools.ffmpeg, ['-version']),
+    ffprobe: readFirstVersionLine(tools.ffprobe, ['-version']),
+  };
+}
+
+/** Ollama: localhost for runner/llama-server, explicitly denying GUI daemon & system proxy ports. */
+export function writeOllamaSeatbeltProfile(
+  filePath: string,
+  deniedLoopbackPorts: number[] = [GUI_OLLAMA_PORT],
+): void {
+  const uniqueDenied = [...new Set(deniedLoopbackPorts)]
+    .filter((port) => Number.isInteger(port) && port > 0 && port <= 65535)
+    .sort((a, b) => b - a);
+  const denyBlock =
+    uniqueDenied.length > 0
+      ? `(deny network-outbound\n${uniqueDenied.map((port) => `  (remote tcp "localhost:${port}")`).join('\n')})\n`
+      : '';
+  const profile = `${SEATBELT_COMMON}(allow network-outbound (remote tcp "localhost:*"))
+${denyBlock}(allow network-inbound (local tcp "localhost:*"))
 `;
   fs.writeFileSync(filePath, profile);
 }
@@ -466,7 +547,11 @@ export async function probeSeatbeltNetwork(
   sandboxExec: string,
   profilePath: string,
   port: number,
-): Promise<{ loopback: string; remote: string }> {
+  deniedLoopbackPorts: number[] = [],
+): Promise<{ loopback: string; remote: string; deniedLoopback: Record<number, string> }> {
+  const deniedList = [...new Set(deniedLoopbackPorts)].filter(
+    (p) => Number.isInteger(p) && p > 0 && p <= 65535 && p !== port,
+  );
   const script = [
     'const net=require("net");',
     'function probe(host,p){return new Promise(res=>{',
@@ -476,7 +561,10 @@ export async function probeSeatbeltNetwork(
     '});}',
     `(async()=>{const loopback=await probe("127.0.0.1",${port});`,
     'const remote=await probe("1.1.1.1",443);',
-    'process.stdout.write(JSON.stringify({loopback,remote}));})();',
+    `const deniedPorts=${JSON.stringify(deniedList)};`,
+    'const deniedLoopback={};',
+    'for(const p of deniedPorts){deniedLoopback[p]=await probe("127.0.0.1",p);}',
+    'process.stdout.write(JSON.stringify({loopback,remote,deniedLoopback}));})();',
   ].join('');
   const result = spawnSync(
     sandboxExec,
@@ -488,7 +576,11 @@ export async function probeSeatbeltNetwork(
       `Stage preflight: seatbelt network probe failed: ${(result.stderr ?? result.stdout ?? '').trim()}`,
     );
   }
-  const parsed = JSON.parse(result.stdout.trim()) as { loopback: string; remote: string };
+  const parsed = JSON.parse(result.stdout.trim()) as {
+    loopback: string;
+    remote: string;
+    deniedLoopback: Record<number, string>;
+  };
   return parsed;
 }
 
@@ -530,10 +622,13 @@ export async function startDedicatedServing(options: {
   }
   const digest = sha256File(manifest);
   const port = await pickLoopbackPort();
+  const deniedLoopbackPorts = [...new Set([GUI_OLLAMA_PORT, ...readSystemProxyPorts()])].filter(
+    (p) => p !== port,
+  );
   const seatbeltPath = path.join(options.workDir, 'seatbelt-codex.sb');
   const ollamaSeatbeltPath = path.join(options.workDir, 'seatbelt-ollama.sb');
   writeSeatbeltProfile(seatbeltPath, port);
-  writeOllamaSeatbeltProfile(ollamaSeatbeltPath);
+  writeOllamaSeatbeltProfile(ollamaSeatbeltPath, deniedLoopbackPorts);
 
   for (const profilePath of [seatbeltPath, ollamaSeatbeltPath]) {
     const preload = spawnSync(sandbox, ['-f', profilePath, '/bin/echo', 'sandbox-ok'], {
@@ -573,8 +668,13 @@ export async function startDedicatedServing(options: {
   const stop = (): void => {
     stopChild(child);
   };
+  let ollamaStderr = '';
   child.stderr?.setEncoding('utf8');
-  child.stderr?.resume();
+  child.stderr?.on('data', (chunk: string) => {
+    if (ollamaStderr.length < 16_384) {
+      ollamaStderr += chunk;
+    }
+  });
   child.stdout?.setEncoding('utf8');
   child.stdout?.resume();
 
@@ -631,9 +731,9 @@ export async function startDedicatedServing(options: {
         `Stage preflight: /api/tags does not list local ${LOCAL_MODEL}; refusing to pull.`,
       );
     }
-    if (!digest.startsWith(match.digest.replace(/^sha256:/, '').slice(0, 12))) {
+    if (!digestsMatch(digest, match.digest)) {
       throw new SmokePreflightError(
-        'Stage preflight: /api/tags digest does not match the on-disk gpt-oss:20b manifest.',
+        'Stage preflight: /api/tags digest is empty or does not match the full on-disk gpt-oss:20b manifest digest.',
       );
     }
 
@@ -658,8 +758,19 @@ export async function startDedicatedServing(options: {
       );
     }
 
-    const codexNet = await probeSeatbeltNetwork(sandbox, seatbeltPath, port);
-    const ollamaNet = await probeSeatbeltNetwork(sandbox, ollamaSeatbeltPath, port);
+    if (!hasCloudDisabledLog(ollamaStderr)) {
+      throw new SmokePreflightError(
+        'Stage preflight: dedicated Ollama startup logs did not confirm cloud disabled (OLLAMA_NO_CLOUD=1).',
+      );
+    }
+
+    const codexNet = await probeSeatbeltNetwork(sandbox, seatbeltPath, port, deniedLoopbackPorts);
+    const ollamaNet = await probeSeatbeltNetwork(
+      sandbox,
+      ollamaSeatbeltPath,
+      port,
+      deniedLoopbackPorts,
+    );
     if (codexNet.loopback !== 'connected') {
       throw new SmokePreflightError(
         `Stage preflight: Codex seatbelt blocked loopback to the dedicated port (${codexNet.loopback}).`,
@@ -675,11 +786,28 @@ export async function startDedicatedServing(options: {
         `Stage preflight: Ollama seatbelt blocked loopback (${ollamaNet.loopback}).`,
       );
     }
+    for (const deniedPort of deniedLoopbackPorts) {
+      const codexDenied = codexNet.deniedLoopback[deniedPort];
+      const ollamaDenied = ollamaNet.deniedLoopback[deniedPort];
+      if (codexDenied !== 'EPERM') {
+        throw new SmokePreflightError(
+          `Stage preflight: Codex seatbelt did not block loopback port ${deniedPort} (${codexDenied ?? 'missing'}).`,
+        );
+      }
+      if (ollamaDenied !== 'EPERM') {
+        throw new SmokePreflightError(
+          `Stage preflight: Ollama seatbelt did not block loopback port ${deniedPort} (${ollamaDenied ?? 'missing'}).`,
+        );
+      }
+    }
 
+    const deniedSummary = deniedLoopbackPorts
+      .map((p) => `${p}=${ollamaNet.deniedLoopback[p]}`)
+      .join(', ');
     const evidence: IsolationEvidence = {
       networkIsolation: {
         confirmed: true,
-        detail: `Codex seatbelt allows only localhost:${port} (remote=${codexNet.remote}); Ollama seatbelt allows localhost:* for the runner (remote=${ollamaNet.remote}); both deny non-loopback`,
+        detail: `Codex seatbelt allows only localhost:${port} (remote=${codexNet.remote}); Ollama seatbelt denies non-loopback (remote=${ollamaNet.remote}) and denies loopback ports [${deniedSummary}]`,
       },
       listenerOwnership: {
         confirmed: true,
@@ -691,11 +819,11 @@ export async function startDedicatedServing(options: {
         confirmed: true,
         model: LOCAL_MODEL,
         digest,
-        detail: `/api/tags digest ${match.digest.slice(0, 12)}… matches on-disk manifest; /api/show remote_host/remote_model empty`,
+        detail: `/api/tags full SHA-256 digest matches on-disk manifest; /api/show remote_host/remote_model empty`,
       },
       cloudDisabled: {
         confirmed: true,
-        detail: 'dedicated child env OLLAMA_NO_CLOUD=1, no credentials/proxies, not the GUI daemon (OLLAMA_NO_CLOUD=0)',
+        detail: 'dedicated Ollama startup log confirmed "Ollama cloud disabled: true" (OLLAMA_NO_CLOUD=1), no credentials/proxies',
       },
     };
 

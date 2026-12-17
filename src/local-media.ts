@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { SmokeMediaError, SmokePreflightError } from './errors.js';
+import { SmokeMediaError } from './errors.js';
 import type { AllowedAssetId, ScenePlan } from './local-script.js';
 
 export const FINAL_MP4_REL = 'renders/final.mp4';
@@ -106,7 +106,7 @@ function assertInside(root: string, candidate: string): string {
   const candidateReal = fs.realpathSync(candidate);
   const rel = path.relative(rootReal, candidateReal);
   if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new SmokePreflightError(
+    throw new SmokeMediaError(
       `Stage media: fixture path escaped fixture dir: ${path.basename(candidate)}`,
     );
   }

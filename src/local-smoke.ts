@@ -9,6 +9,7 @@ import {
   defaultOllamaModelsDir,
   parseListenPort,
   readEncoderList,
+  readToolVersions,
   realUserHome,
   resolveTools,
   sanitizeAgentDiagnostic,
@@ -18,6 +19,7 @@ import {
   type IsolationEvidence,
   type IsolationProbeFns,
   type ToolPaths,
+  type ToolVersions,
 } from './local-isolation.js';
 import {
   assertPlayableProbe,
@@ -29,6 +31,11 @@ import {
 } from './local-media.js';
 import {
   ALLOWED_ASSET_IDS,
+  MAX_SCENE_COUNT,
+  MAX_SCENE_DURATION_MS,
+  MAX_TEXT_CHARS,
+  MIN_SCENE_COUNT,
+  MIN_SCENE_DURATION_MS,
   deriveScenePlan,
   loadAgentOutputFile,
   parseSmokeScript,
@@ -46,12 +53,14 @@ export type AgentRunner = (options: RunAgentCliOptions) => Promise<RunAgentCliRe
 export interface LocalSmokeDeps {
   which?: IsolationProbeFns['which'];
   encoders?: IsolationProbeFns['encoders'];
+  toolVersions?: (tools: ToolPaths) => ToolVersions;
   proveIsolation?: () => IsolationEvidence | Promise<IsolationEvidence>;
   runAgent?: AgentRunner;
   runCommand?: RunCommand;
 }
 
 export interface LocalSmokeReport {
+  toolVersions: ToolVersions;
   isolation: IsolationEvidence;
   agentExitCode: number | null;
   aborted: boolean;
@@ -67,8 +76,10 @@ export interface LocalSmokeReport {
     durationSeconds: number;
     videoCodec?: string;
     audioCodec?: string;
+    raw?: unknown;
   };
   decodeOk: boolean;
+  decodeExitCode: number;
 }
 
 export function buildLocalCodexProfile(codexBin: string, outputFile: string): AgentProfile {
@@ -94,6 +105,8 @@ export function buildLocalCodexProfile(codexBin: string, outputFile: string): Ag
   };
 }
 
+export const PROMPT_TEXT_TARGET_CHARS = 160;
+
 export function buildSmokePrompt(topic = SMOKE_TOPIC): string {
   return [
     'Return a single JSON object. No markdown, no tool calls, no URLs, no shell commands.',
@@ -112,21 +125,40 @@ export function buildSmokePrompt(topic = SMOKE_TOPIC): string {
     '  ]',
     '}',
     'Rules:',
-    '- Exactly 2 or 3 scenes.',
-    '- Each id unique and shaped scene_01, scene_02, scene_03.',
-    `- duration_ms between 200 and 5000.`,
+    `- Exactly ${MIN_SCENE_COUNT} or ${MAX_SCENE_COUNT} scenes.`,
+    '- Each id unique and shaped scene_01, scene_02, scene_03 (matching ^scene_[0-9]{2}$).',
+    `- duration_ms integer between ${MIN_SCENE_DURATION_MS} and ${MAX_SCENE_DURATION_MS}.`,
+    `- Keep topic, narration, and visual each <= ${PROMPT_TEXT_TARGET_CHARS} characters (strict hard limit ${MAX_TEXT_CHARS} characters).`,
     `- asset_id must be one of ${ALLOWED_ASSET_IDS.join(', ')}.`,
     '- Do not invent file paths or http(s) URLs. Local compose maps asset_id onto fixtures.',
   ].join('\n');
 }
 
-function sanitizeProbe(probe: ProbeSummary): LocalSmokeReport['probe'] {
+function sanitizeProbeRaw(raw: unknown, outputRel: string): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const record = raw as Record<string, unknown>;
+  const streams = Array.isArray(record.streams) ? record.streams : undefined;
+  let format: unknown = record.format;
+  if (typeof format === 'object' && format !== null && !Array.isArray(format)) {
+    const fmtCopy = { ...(format as Record<string, unknown>) };
+    if (typeof fmtCopy.filename === 'string') {
+      fmtCopy.filename = outputRel;
+    }
+    format = fmtCopy;
+  }
+  return { streams, format };
+}
+
+function sanitizeProbe(probe: ProbeSummary, outputRel: string): LocalSmokeReport['probe'] {
   return {
     hasVideo: probe.hasVideo,
     hasAudio: probe.hasAudio,
     durationSeconds: probe.durationSeconds,
     videoCodec: probe.videoCodec,
     audioCodec: probe.audioCodec,
+    raw: sanitizeProbeRaw(probe.raw, outputRel),
   };
 }
 
@@ -143,6 +175,9 @@ export async function runLocalSmoke(options: {
   void options.homeDir;
   const pathEnv = options.pathEnv;
   const tools: ToolPaths = resolveTools(pathEnv, options.deps?.which);
+  const toolVersions = options.deps?.toolVersions
+    ? options.deps.toolVersions(tools)
+    : readToolVersions(tools);
   const encoderListing = options.deps?.encoders
     ? options.deps.encoders(tools.ffmpeg)
     : readEncoderList(tools.ffmpeg);
@@ -248,6 +283,7 @@ export async function runLocalSmoke(options: {
   decodeMediaFile(tools.ffmpeg, mp4, options.deps?.runCommand);
 
   return {
+    toolVersions,
     isolation,
     agentExitCode: agent.exitCode,
     aborted: agent.aborted,
@@ -257,8 +293,9 @@ export async function runLocalSmoke(options: {
     assetIds: script.scenes.map((scene) => scene.assetId),
     totalDurationMs: plan.totalDurationMs,
     output,
-    probe: sanitizeProbe(probe),
+    probe: sanitizeProbe(probe, output),
     decodeOk: true,
+    decodeExitCode: 0,
   };
   } finally {
     serving?.stop();

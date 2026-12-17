@@ -14,10 +14,36 @@ export interface SmokeCliResult {
   stderr: string;
 }
 
-function sanitizeReport(report: LocalSmokeReport, home = os.homedir()): Record<string, unknown> {
+function parseReportArg(argv: string[]): string | undefined {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--report' && i + 1 < argv.length) {
+      return argv[i + 1];
+    }
+    if (arg?.startsWith('--report=')) {
+      return arg.slice('--report='.length);
+    }
+  }
+  return undefined;
+}
+
+function sanitizeReport(
+  report: LocalSmokeReport,
+  reportPath: string,
+  home = os.homedir(),
+): Record<string, unknown> {
   return {
+    toolVersions: {
+      codex: redactUserPath(report.toolVersions.codex, home),
+      ollama: redactUserPath(report.toolVersions.ollama, home),
+      ffmpeg: redactUserPath(report.toolVersions.ffmpeg, home),
+      ffprobe: redactUserPath(report.toolVersions.ffprobe, home),
+    },
     isolation: {
-      networkIsolation: report.isolation.networkIsolation,
+      networkIsolation: {
+        confirmed: report.isolation.networkIsolation.confirmed,
+        detail: redactUserPath(report.isolation.networkIsolation.detail, home),
+      },
       listenerOwnership: {
         confirmed: report.isolation.listenerOwnership.confirmed,
         pid: report.isolation.listenerOwnership.pid,
@@ -27,12 +53,13 @@ function sanitizeReport(report: LocalSmokeReport, home = os.homedir()): Record<s
       localWeights: {
         confirmed: report.isolation.localWeights.confirmed,
         model: report.isolation.localWeights.model,
-        digestPrefix: report.isolation.localWeights.digest
-          ? `${report.isolation.localWeights.digest.slice(0, 12)}…`
-          : undefined,
+        digest: report.isolation.localWeights.digest,
         detail: redactUserPath(report.isolation.localWeights.detail, home),
       },
-      cloudDisabled: report.isolation.cloudDisabled,
+      cloudDisabled: {
+        confirmed: report.isolation.cloudDisabled.confirmed,
+        detail: redactUserPath(report.isolation.cloudDisabled.detail, home),
+      },
     },
     agentExitCode: report.agentExitCode,
     aborted: report.aborted,
@@ -44,6 +71,8 @@ function sanitizeReport(report: LocalSmokeReport, home = os.homedir()): Record<s
     output: report.output,
     probe: report.probe,
     decodeOk: report.decodeOk,
+    decodeExitCode: report.decodeExitCode,
+    reportPath: redactUserPath(reportPath, home),
   };
 }
 
@@ -52,11 +81,15 @@ export async function runSmokeCli(
   env: NodeJS.ProcessEnv = process.env,
   deps?: LocalSmokeDeps,
 ): Promise<SmokeCliResult> {
-  void argv;
+  const requestedReport = parseReportArg(argv);
   const stamp = `${Date.now()}-${process.pid}`;
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `vf-smoke-${stamp}-`));
   const projectDir = path.join(workDir, 'project');
   const fixtureDir = path.join(workDir, 'fixtures');
+  const reportPath = requestedReport
+    ? path.resolve(requestedReport)
+    : path.join(workDir, 'smoke-report.json');
+  let keepWorkDir = false;
   try {
     const report = await runLocalSmoke({
       projectDir,
@@ -66,7 +99,15 @@ export async function runSmokeCli(
       homeDir: env.HOME ?? os.homedir(),
       deps,
     });
-    const body = `${JSON.stringify(sanitizeReport(report), null, 2)}\n`;
+    const body = `${JSON.stringify(sanitizeReport(report, reportPath, env.HOME ?? os.homedir()), null, 2)}\n`;
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    fs.writeFileSync(reportPath, body, 'utf8');
+    if (!requestedReport) {
+      keepWorkDir = true;
+      for (const rawName of ['agent-output.json', 'codex-home', 'ollama-home', 'home', 'tmp']) {
+        fs.rmSync(path.join(workDir, rawName), { recursive: true, force: true });
+      }
+    }
     return { exitCode: 0, stdout: body, stderr: '' };
   } catch (err) {
     if (err instanceof VideoFlowError) {
@@ -74,6 +115,10 @@ export async function runSmokeCli(
     }
     const message = err instanceof Error ? err.message : String(err);
     return { exitCode: 1, stdout: '', stderr: `${message}\n` };
+  } finally {
+    if (!keepWorkDir) {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
   }
 }
 
