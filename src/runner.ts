@@ -28,6 +28,8 @@ export interface RunAgentCliOptions {
   signal?: AbortSignal;
   onChunk?: (chunk: AgentChunk) => void;
   killTimeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
 }
 
 export interface RunAgentCliResult {
@@ -142,12 +144,45 @@ function substitutePrompt(args: readonly string[], prompt: string): string[] {
   return args.map((arg) => arg.split('{{prompt}}').join(prompt));
 }
 
+function combineAbortSignals(
+  user: AbortSignal | undefined,
+  timeoutMs: number | undefined,
+): { signal?: AbortSignal; cleanup: () => void } {
+  const signals: AbortSignal[] = [];
+  if (user) {
+    signals.push(user);
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs !== undefined) {
+    const controller = new AbortController();
+    timer = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+    signals.push(controller.signal);
+  }
+  const cleanup = (): void => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  };
+  if (signals.length === 0) {
+    return { cleanup };
+  }
+  if (signals.length === 1) {
+    return { signal: signals[0], cleanup };
+  }
+  return { signal: AbortSignal.any(signals), cleanup };
+}
+
 export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliResult> {
   const started = Date.now();
   const killTimeoutMs = options.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS;
   const args = substitutePrompt(options.profile.args, options.prompt);
+  const combined = combineAbortSignals(options.signal, options.timeoutMs);
+  const signal = combined.signal;
 
-  if (options.signal?.aborted) {
+  if (signal?.aborted) {
+    combined.cleanup();
     return Promise.resolve({
       exitCode: null,
       aborted: true,
@@ -167,8 +202,10 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
+        ...(options.env !== undefined ? { env: options.env } : {}),
       });
     } catch (cause) {
+      combined.cleanup();
       reject(
         new AgentCliError(
           `Failed to spawn agent CLI "${options.profile.cmd}".`,
@@ -183,10 +220,11 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
         return;
       }
       settled = true;
+      combined.cleanup();
       if (killTimer !== undefined) {
         clearTimeout(killTimer);
       }
-      options.signal?.removeEventListener('abort', onAbort);
+      signal?.removeEventListener('abort', onAbort);
       if (err) {
         reject(
           err instanceof AgentCliError
@@ -251,9 +289,9 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
       finish(code);
     });
 
-    if (options.signal) {
-      options.signal.addEventListener('abort', onAbort, { once: true });
-      if (options.signal.aborted) {
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) {
         onAbort();
       }
     }

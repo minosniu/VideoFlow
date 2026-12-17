@@ -12,7 +12,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"import fs from 'node:fs'; fs.cpSync('src/gui/public','dist/gui/public',{recursive:true})\"",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "npm run build && tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'"
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'",
+    "smoke:local": "npm run build && node dist/smoke-local.js"
   },
   "files": [
     "dist",

@@ -19,6 +19,7 @@ let chunkDelayMs = 25;
 let ignoreSigint = false;
 let promptText = '';
 let dumpPromptPath = '';
+let dumpEnvPath = '';
 let writeOutputsFromPrompt = false;
 let startMarker = '';
 
@@ -48,6 +49,8 @@ for (let i = 0; i < args.length; i += 1) {
     promptText = next();
   } else if (arg === '--dump-prompt') {
     dumpPromptPath = next();
+  } else if (arg === '--dump-env') {
+    dumpEnvPath = next();
   } else if (arg === '--write-outputs-from-prompt') {
     writeOutputsFromPrompt = true;
   } else if (arg === '--start-marker') {
@@ -69,6 +72,14 @@ if (dumpPromptPath) {
     : path.join(process.cwd(), dumpPromptPath);
   fs.mkdirSync(path.dirname(absDump), { recursive: true });
   fs.writeFileSync(absDump, promptText);
+}
+
+if (dumpEnvPath) {
+  const absDump = path.isAbsolute(dumpEnvPath)
+    ? dumpEnvPath
+    : path.join(process.cwd(), dumpEnvPath);
+  fs.mkdirSync(path.dirname(absDump), { recursive: true });
+  fs.writeFileSync(absDump, JSON.stringify(process.env));
 }
 
 function placeholderForPattern(pattern) {
