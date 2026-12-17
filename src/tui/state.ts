@@ -54,6 +54,7 @@ export interface TuiState {
   header: TuiHeader;
   logs: string[];
   logScroll: number;
+  logColumn: number;
   input: string;
   statusLine: string;
   mode: TuiMode;
@@ -132,6 +133,7 @@ export function createTuiState(options: {
     header: options.header,
     logs: options.logs ? [...options.logs] : [''],
     logScroll: 0,
+    logColumn: 0,
     input: '',
     statusLine: '',
     mode: 'normal',
@@ -220,23 +222,69 @@ export const HELP_TEXT = [
   'PgUp/PgDn scroll logs. Ctrl+C aborts a run or exits when idle.',
 ].join('\n');
 
+function isLogPrintable(ch: string): boolean {
+  if (ch === '\t') {
+    return true;
+  }
+  const code = ch.codePointAt(0);
+  if (code === undefined) {
+    return false;
+  }
+  return code >= 0x20 && code !== 0x7f;
+}
+
+function applyLogChars(line: string, column: number, text: string): {
+  line: string;
+  column: number;
+} {
+  let out = line;
+  let col = column;
+  for (const ch of text) {
+    if (ch === '\r') {
+      col = 0;
+      continue;
+    }
+    if (!isLogPrintable(ch)) {
+      continue;
+    }
+    if (col < out.length) {
+      out = `${out.slice(0, col)}${ch}${out.slice(col + ch.length)}`;
+    } else {
+      if (col > out.length) {
+        out = `${out}${' '.repeat(col - out.length)}`;
+      }
+      out += ch;
+    }
+    col += ch.length;
+  }
+  return { line: out, column: col };
+}
+
 export function appendLog(
   state: TuiState,
   text: string,
   maxLines = MAX_LOG_LINES,
 ): TuiState {
   const logs = state.logs.length > 0 ? [...state.logs] : [''];
-  const parts = text.split('\n');
-  const first = parts[0] ?? '';
-  logs[logs.length - 1] = `${logs[logs.length - 1] ?? ''}${first}`;
-  for (let i = 1; i < parts.length; i += 1) {
-    logs.push(parts[i] ?? '');
+  let current = logs.pop() ?? '';
+  let column = Math.min(Math.max(0, state.logColumn), current.length);
+  for (const ch of text) {
+    if (ch === '\n') {
+      logs.push(current);
+      current = '';
+      column = 0;
+      continue;
+    }
+    const next = applyLogChars(current, column, ch);
+    current = next.line;
+    column = next.column;
   }
+  logs.push(current);
   const dropped = Math.max(0, logs.length - maxLines);
   if (dropped > 0) {
     logs.splice(0, dropped);
   }
-  return clampLogScroll({ ...state, logs }, 1);
+  return clampLogScroll({ ...state, logs, logColumn: column }, 1);
 }
 
 export function pushNotice(state: TuiState, text: string): TuiState {

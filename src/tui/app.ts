@@ -60,8 +60,10 @@ export class TuiSession {
   readonly engine: VideoFlowEngine;
   readonly projectId: string;
   onChange?: () => void;
+  onQuit?: () => void;
   private abort: AbortController | null = null;
   private logRows = 10;
+  private inflight: Promise<void> | null = null;
 
   constructor(
     engine: VideoFlowEngine,
@@ -103,6 +105,23 @@ export class TuiSession {
 
   private emit(): void {
     this.onChange?.();
+    if (this.state.quitRequested) {
+      this.onQuit?.();
+    }
+  }
+
+  private startTask(task: () => Promise<void>): void {
+    const work = task()
+      .catch((err: unknown) => {
+        this.setState(pushNotice(this.state, formatTuiError(err)));
+      })
+      .finally(() => {
+        if (this.inflight === work) {
+          this.inflight = null;
+        }
+        this.emit();
+      });
+    this.inflight = work;
   }
 
   async refresh(): Promise<void> {
@@ -124,9 +143,15 @@ export class TuiSession {
         this.setState(pushNotice(this.state, 'Sending SIGINT to Agent CLI…'));
         this.emit();
         return 'continue';
-      case 'submit':
+      case 'submit': {
+        const parsed = parseSlashCommand(reduced.action.text);
+        if (parsed.kind === 'instruction') {
+          this.startTask(() => this.runInstruction(parsed.text));
+          return 'continue';
+        }
         await this.submit(reduced.action.text);
         return this.state.quitRequested ? 'quit' : 'continue';
+      }
       case 'checkout-cancel':
         this.setState(closeCheckout(this.state, 'Checkout cancelled.'));
         return 'continue';
@@ -459,6 +484,9 @@ export async function runTui(
         settled = true;
         cleanup();
         resolve(code);
+      };
+      session.onQuit = (): void => {
+        finish(0);
       };
 
       const fail = (err: unknown): void => {

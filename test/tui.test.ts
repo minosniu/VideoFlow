@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runCli } from '../src/cli.js';
 import { UnknownAgentError } from '../src/errors.js';
 import type { VideoFlowEngine } from '../src/engine.js';
-import { TuiSession } from '../src/tui/app.js';
-import { renderFrame } from '../src/tui/renderer.js';
+import { runTui, TuiSession } from '../src/tui/app.js';
+import { overlayRowWindow, renderFrame } from '../src/tui/renderer.js';
 import {
   HELP_TEXT,
   MAX_LOG_LINES,
@@ -144,6 +145,42 @@ function stripAnsi(text: string): string {
 
 function logsText(state: TuiState): string {
   return state.logs.join('\n');
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function waitUntil(
+  predicate: () => boolean,
+  ms: number,
+  message: string,
+): Promise<void> {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > ms) {
+      throw new Error(message);
+    }
+    await delay(10);
+  }
+}
+
+function makeFakeTtyStdin(): NodeJS.ReadStream {
+  const stream = new PassThrough();
+  const tty = stream as PassThrough & {
+    isTTY: boolean;
+    isRaw: boolean;
+    setRawMode: (mode: boolean) => NodeJS.ReadStream;
+  };
+  tty.isTTY = true;
+  tty.isRaw = false;
+  tty.setRawMode = function setRawMode(mode: boolean) {
+    this.isRaw = mode;
+    return this as unknown as NodeJS.ReadStream;
+  };
+  return tty as unknown as NodeJS.ReadStream;
 }
 
 const idleRun: RunStageResult = {
@@ -309,6 +346,19 @@ describe('tui slash commands and state machine', () => {
     );
     assert.equal(clamped.logScroll, 0);
     assert.ok(MAX_LOG_LINES >= 5);
+  });
+
+  it('collapses carriage returns in agent progress output', () => {
+    let state = blankState({ logs: [''] });
+    state = appendLog(state, '10%\r100%\r\n');
+    assert.equal(state.logs[0], '100%');
+    assert.equal(state.logs[1], '');
+
+    state = blankState({ logs: [''] });
+    state = appendLog(state, '10%\r');
+    state = appendLog(state, '100%\n');
+    assert.equal(state.logs[0], '100%');
+    assert.ok(!logsText(state).includes('10%100%'));
   });
 
   it('maps PgUp/PgDn and Ctrl+C in the key reducer', () => {
@@ -555,6 +605,41 @@ describe('tui renderer', () => {
     const narrow = stripAnsi(renderFrame(state, 12, 5));
     assert.ok(narrow.length > 0);
   });
+
+  it('keeps the checkout cursor and Mode line in view when rows overflow', () => {
+    const diffs: AssetDiffEntry[] = Array.from({ length: 20 }, (_, i) => ({
+      path: `assets/f${i}.wav`,
+      status: 'modified',
+      currentDigest: digest('b'),
+      targetDigest: digest('c'),
+    }));
+    let state = openCheckout(
+      blankState(),
+      {
+        dirty: false,
+        target: sampleSnapshot('snap-v1', {}),
+        diffs,
+      },
+      'snap-v1',
+    );
+    const overlay = state.checkout;
+    assert.ok(overlay);
+    state = {
+      ...state,
+      checkout: {
+        ...overlay,
+        picker: { ...overlay.picker, cursor: 15 },
+      },
+    };
+    const window = overlayRowWindow(20, 15, 4);
+    assert.ok(window.start <= 15 && 15 < window.end);
+
+    const frame = stripAnsi(renderFrame(state, 60, 12));
+    assert.match(frame, /Checkout snap-v1/);
+    assert.match(frame, /f15/);
+    assert.match(frame, /Mode: exact align/);
+    assert.doesNotMatch(frame, /f0\.wav/);
+  });
 });
 
 describe('vf tui CLI', () => {
@@ -588,5 +673,70 @@ describe('vf tui CLI', () => {
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('runTui key queue', () => {
+  it('aborts a running stage on Ctrl+C without quitting', async () => {
+    let seenSignal: AbortSignal | undefined;
+    let runStarted = false;
+    let runFinished = false;
+    const { engine } = createMockEngine({
+      runStage: async (_id, _instruction, opts) => {
+        seenSignal = opts?.signal;
+        runStarted = true;
+        await new Promise<void>((resolve) => {
+          const signal = opts?.signal;
+          if (!signal || signal.aborted) {
+            resolve();
+            return;
+          }
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        runFinished = true;
+        return {
+          ...idleRun,
+          aborted: true,
+          exitCode: null,
+        };
+      },
+    });
+
+    const stdin = makeFakeTtyStdin();
+    const stdout = new PassThrough();
+    stdout.resume();
+
+    const finished = runTui(
+      engine,
+      'demo',
+      {
+        stdin,
+        stdout,
+        isTTY: true,
+        columns: 80,
+        rows: 24,
+      },
+      { agents: ['claude'], defaultAgent: 'claude' },
+    );
+    let settled = false;
+    void finished.then(() => {
+      settled = true;
+    });
+
+    await delay(30);
+    stdin.write('hello world\r');
+    await waitUntil(() => runStarted, 1000, 'runStage did not start');
+    assert.equal(seenSignal?.aborted, false);
+
+    stdin.write('\u0003');
+    await waitUntil(() => seenSignal?.aborted === true, 1000, 'AbortSignal did not fire');
+    await waitUntil(() => runFinished, 1000, 'runStage did not finish after abort');
+    await delay(30);
+    assert.equal(settled, false);
+
+    stdin.write('\u0003');
+    const code = await finished;
+    assert.equal(code, 0);
+    assert.equal(settled, true);
   });
 });

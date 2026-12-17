@@ -65,12 +65,13 @@ export function fitLine(text: string, cols: number): string {
   if (width === 0) {
     return '';
   }
-  const plain = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
-  if (visibleWidth(text) <= width && !text.includes('\n')) {
-    const pad = width - visibleWidth(text);
-    return pad > 0 ? `${text}${' '.repeat(pad)}` : text;
+  const stripped = text.replace(/\r/g, '').replace(/\n/g, ' ');
+  const plain = stripped.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
+  if (visibleWidth(stripped) <= width) {
+    const pad = width - visibleWidth(stripped);
+    return pad > 0 ? `${stripped}${' '.repeat(pad)}` : stripped;
   }
-  return truncatePlain(plain.replace(/\n/g, ' '), width).padEnd(width, ' ');
+  return truncatePlain(plain, width).padEnd(width, ' ');
 }
 
 function stageToken(stage: TuiHeader['stages'][number]): string {
@@ -100,35 +101,78 @@ function rowChoice(row: CheckoutOverlay['picker']['rows'][number]): string {
   return 'keep';
 }
 
+export function overlayRowWindow(
+  rowCount: number,
+  cursor: number,
+  visible: number,
+): { start: number; end: number } {
+  if (visible <= 0 || rowCount <= 0) {
+    return { start: 0, end: 0 };
+  }
+  if (rowCount <= visible) {
+    return { start: 0, end: rowCount };
+  }
+  const clampedCursor = Math.min(Math.max(0, cursor), rowCount - 1);
+  let start = clampedCursor - Math.floor((visible - 1) / 2);
+  start = Math.min(Math.max(0, start), rowCount - visible);
+  return { start, end: start + visible };
+}
+
+function formatCheckoutRow(
+  overlay: CheckoutOverlay,
+  index: number,
+): string {
+  const row = overlay.picker.rows[index];
+  if (!row) {
+    return '';
+  }
+  const marker = index === overlay.picker.cursor ? '>' : ' ';
+  return `${marker} [${row.status}] ${row.path} (${rowChoice(row)})`;
+}
+
 export function renderCheckoutOverlay(
   overlay: CheckoutOverlay,
   cols: number,
   rows: number,
 ): string[] {
-  const lines: string[] = [];
-  const dirtyNote = overlay.dirty ? '  DIRTY WORKSPACE' : '';
-  lines.push(`Checkout ${overlay.targetSnapId}${dirtyNote}`);
-  lines.push('Up/Down move. Space toggle keep/version. a exact align. Enter confirm. Esc cancel.');
-  if (overlay.picker.rows.length === 0) {
-    lines.push('(no asset differences)');
-  }
-  for (let i = 0; i < overlay.picker.rows.length; i += 1) {
-    const row = overlay.picker.rows[i];
-    if (!row) {
-      continue;
-    }
-    const marker = i === overlay.picker.cursor ? '>' : ' ';
-    lines.push(
-      `${marker} [${row.status}] ${row.path} (${rowChoice(row)})`,
-    );
-  }
-  lines.push(overlay.picker.exactAlign ? 'Mode: exact align' : 'Mode: partial keep');
   const height = Math.max(1, rows);
-  const fitted = lines.slice(0, height).map((line) => fitLine(line, cols));
-  while (fitted.length < height) {
-    fitted.push(fitLine('', cols));
+  const dirtyNote = overlay.dirty ? '  DIRTY WORKSPACE' : '';
+  const title = `Checkout ${overlay.targetSnapId}${dirtyNote}`;
+  const help =
+    'Up/Down move. Space toggle keep/version. a exact align. Enter confirm. Esc cancel.';
+  const mode = overlay.picker.exactAlign ? 'Mode: exact align' : 'Mode: partial keep';
+
+  if (height === 1) {
+    return [fitLine(title, cols)];
   }
-  return fitted;
+  if (height === 2) {
+    return [fitLine(title, cols), fitLine(mode, cols)];
+  }
+
+  const lines: string[] = [fitLine(title, cols), fitLine(help, cols)];
+  const rowSpace = height - 3;
+  if (overlay.picker.rows.length === 0) {
+    if (rowSpace > 0) {
+      lines.push(fitLine('(no asset differences)', cols));
+      while (lines.length < height - 1) {
+        lines.push(fitLine('', cols));
+      }
+    }
+  } else {
+    const window = overlayRowWindow(
+      overlay.picker.rows.length,
+      overlay.picker.cursor,
+      Math.max(0, rowSpace),
+    );
+    for (let i = window.start; i < window.end; i += 1) {
+      lines.push(fitLine(formatCheckoutRow(overlay, i), cols));
+    }
+    while (lines.length < height - 1) {
+      lines.push(fitLine('', cols));
+    }
+  }
+  lines.push(fitLine(mode, cols));
+  return lines.slice(0, height);
 }
 
 function renderFooterLines(state: TuiState, cols: number, footerRows: number): string[] {
