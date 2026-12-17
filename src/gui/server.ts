@@ -240,15 +240,42 @@ function buildErrorPayload(err: unknown): StructuredErrorPayload {
   return payload;
 }
 
+function selectBudgetRefusalNode(
+  code: string,
+  budget: IncrementalBudgetPreview,
+  steps: IncrementalPlannedStep[],
+): { nodeId: string; step?: IncrementalPlannedStep } | undefined {
+  if (code !== 'BUDGET_EXCEEDED' && code !== 'PRICE_UNKNOWN') {
+    return undefined;
+  }
+  const stepsByNode = new Map(steps.map((s) => [s.nodeId, s]));
+  const matching = budget.items.filter((item) => {
+    const step = stepsByNode.get(item.nodeId);
+    if (step && step.action === 'reuse') {
+      return false;
+    }
+    if (code === 'PRICE_UNKNOWN') {
+      return item.estimate === null;
+    }
+    return typeof item.estimate === 'number' && item.estimate > 0;
+  });
+  if (matching.length !== 1) {
+    return undefined;
+  }
+  const unique = matching[0]!;
+  return {
+    nodeId: unique.nodeId,
+    step: stepsByNode.get(unique.nodeId),
+  };
+}
+
 function createBudgetRefusalError(
   budget: IncrementalBudgetPreview,
   steps: IncrementalPlannedStep[],
 ): VideoFlowError {
   const code = budget.code ?? (budget.estimate === null ? 'PRICE_UNKNOWN' : 'BUDGET_EXCEEDED');
-  const firstBillable = budget.items[0];
-  const matchedStep = firstBillable
-    ? steps.find((s) => s.nodeId === firstBillable.nodeId)
-    : undefined;
+  const attributed = selectBudgetRefusalNode(code, budget, steps);
+  const matchedStep = attributed?.step;
   const message =
     code === 'PRICE_UNKNOWN'
       ? 'Estimate unavailable under an active budget. Paid work is blocked.'
@@ -268,8 +295,8 @@ function createBudgetRefusalError(
     if (matchedStep.shotId !== undefined) {
       err.shotId = matchedStep.shotId;
     }
-  } else if (firstBillable) {
-    err.nodeId = firstBillable.nodeId;
+  } else if (attributed) {
+    err.nodeId = attributed.nodeId;
   }
   return err;
 }

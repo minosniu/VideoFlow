@@ -2,6 +2,17 @@
 
 All notable changes to VideoFlow are documented in this file.
 
+## [0.3.0] - 2026-12-17
+
+### Added
+- **Shot-Level Incremental Editing & Dependency Index (T10)**: Added `previewIncremental` and `executeIncremental` backed by `.vf/dependency-index.json` and CAS hashes. Editing a single shot rebuilds only affected steps and preserves hashes of untouched images and narration audio.
+- **0.2.0 Project Compatibility**: Opening a v0.2.0 project with trusted history allows missing shot clips to be built without revoicing existing narration WAVs. Untrusted history after a checkout may require rebuilding all voices to keep audio and timeline consistent.
+- **Storyboard GUI & Natural-Language Shot Editing (T11)**: Added storyboard view in `vf gui`, natural-language shot visual edit preview (showing affected scope and budget estimate), confirmation with stale-plan/budget guards, and exact MP4 rollback via snapshots.
+- **Budget Cap & Cost Ledger (T12)**: Added per-project budget policy, append-only cost ledger preserved across checkouts, pre-execution `BUDGET_EXCEEDED` / `PRICE_UNKNOWN` / `RECONCILIATION_REQUIRED` refusals with zero paid calls, cross-process reservation, crash recovery, and `vf budget` / `vf costs` commands.
+
+### Fixed
+- **Budget Refusal Attribution**: Updated `createBudgetRefusalError` in `src/gui/server.ts` to attribute `nodeId` / `shotId` only to a unique affected node matching the refusal reason (positive estimate for `BUDGET_EXCEEDED`, `null` estimate for `PRICE_UNKNOWN`), omitting ambiguous or ledger-wide attribution.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
