@@ -41,6 +41,12 @@ import {
   loadWorkflowAtCommit,
   resolveWorkflowCommit,
 } from './workflow.js';
+import {
+  planIncrementalBuild,
+  recoverIncrementalJournal,
+  runIncrementalExecution,
+  type IncrementalOptions,
+} from './incremental.js';
 import type {
   AdvanceStageResult,
   AgentProfile,
@@ -48,6 +54,9 @@ import type {
   CheckoutPlan,
   CheckoutResult,
   GcResult,
+  IncrementalEditRequest,
+  IncrementalExecuteResult,
+  IncrementalPreview,
   ProjectMetadata,
   ProjectStateView,
   RunStageOptions,
@@ -166,6 +175,16 @@ export interface VideoFlowEngine {
     opts?: RunStageOptions,
   ): Promise<RunStageResult>;
   advanceStage(projectId: string): Promise<AdvanceStageResult>;
+  previewIncremental(
+    projectId: string,
+    edit: IncrementalEditRequest,
+  ): Promise<IncrementalPreview>;
+  executeIncremental(
+    projectId: string,
+    edit: IncrementalEditRequest,
+    digest: CasDigest,
+    options?: IncrementalOptions,
+  ): Promise<IncrementalExecuteResult>;
   runGc(opts: { dryRun: boolean }): GcResult;
 }
 
@@ -574,6 +593,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     if (trimmed.length === 0) {
       throw new InvalidIdError('Snapshot label must be a non-empty string.');
     }
+    recoverIncrementalJournal(dir);
     return createWorkspaceSnapshot(dir, this.cas, trimmed);
   }
 
@@ -595,13 +615,9 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     targetAssets: Record<string, CasDigest>,
     opts?: { force?: boolean; label?: string },
   ): Promise<CheckoutResult> {
-    return applySnapshotCheckout(
-      this.requireProjectDir(projectId),
-      this.cas,
-      targetSnapId,
-      targetAssets,
-      opts,
-    );
+    const dir = this.requireProjectDir(projectId);
+    recoverIncrementalJournal(dir);
+    return applySnapshotCheckout(dir, this.cas, targetSnapId, targetAssets, opts);
   }
 
   async runStage(
@@ -861,6 +877,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
           snap = await prepareWorkspaceSnapshot(dir, this.cas, `auto:${stage.id}`, new Date(), {
             currentStage: stage.id,
             parent: current.headSnapshotId,
+            provenance: 'engine-stage',
           });
           snapshots.push(snap);
         }
@@ -974,6 +991,41 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         status: current.status,
         completed: current.status === 'completed',
       };
+    } finally {
+      release();
+    }
+  }
+
+  async previewIncremental(
+    projectId: string,
+    edit: IncrementalEditRequest,
+  ): Promise<IncrementalPreview> {
+    const dir = this.requireProjectDir(projectId);
+    const plan = await planIncrementalBuild(dir, edit);
+    return plan.preview;
+  }
+
+  async executeIncremental(
+    projectId: string,
+    edit: IncrementalEditRequest,
+    digest: CasDigest,
+    options?: IncrementalOptions,
+  ): Promise<IncrementalExecuteResult> {
+    const dir = this.requireProjectDir(projectId);
+    const release = this.acquireRunLock(projectId, dir);
+    try {
+      const meta = loadProjectMetadata(dir);
+      const workflow = this.loadProjectWorkflow(meta);
+      return await runIncrementalExecution({
+        projectDir: dir,
+        cas: this.cas,
+        workflow,
+        edit,
+        expectedDigest: digest,
+        maxTransientRetries: MAX_TRANSIENT_RETRIES,
+        isTransientError: isTransientStageError,
+        ...(options !== undefined ? { options } : {}),
+      });
     } finally {
       release();
     }
