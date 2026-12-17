@@ -1007,7 +1007,7 @@ export class GuiApp {
 
     const preview = await this.engine.previewIncremental(projectId, parsed.edit);
     let budget = preview.budget;
-    if (!budget && this.evaluateBudget) {
+    if (this.evaluateBudget) {
       budget = await this.evaluateBudget({
         projectId,
         edit: parsed.edit,
@@ -1145,7 +1145,17 @@ export class GuiApp {
               indexStatus: record.indexStatus,
               steps: record.steps,
               warnings: record.warnings,
-              ...(record.budget !== undefined ? { budget: record.budget } : {}),
+              budget: record.budget ?? {
+                currency: 'CNY',
+                limit: null,
+                spent: 0,
+                reserved: 0,
+                available: null,
+                estimate: 0,
+                allowed: true,
+                code: null,
+                items: [],
+              },
             },
             phase: 'confirm',
           });

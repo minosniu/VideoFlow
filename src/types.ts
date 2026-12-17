@@ -231,7 +231,7 @@ export interface IncrementalBudgetItem {
   estimate: number | null;
 }
 
-export interface IncrementalBudgetPreview {
+export interface IncrementalBudgetSummary {
   currency: string;
   limit: number | null;
   spent: number;
@@ -243,13 +243,15 @@ export interface IncrementalBudgetPreview {
   items: IncrementalBudgetItem[];
 }
 
+export type IncrementalBudgetPreview = IncrementalBudgetSummary;
+
 export interface IncrementalPreview {
   digest: CasDigest;
   baseSnapshotId: string | null;
   indexStatus: IncrementalIndexStatus;
   steps: IncrementalPlannedStep[];
   warnings: string[];
-  budget?: IncrementalBudgetPreview;
+  budget: IncrementalBudgetSummary;
 }
 
 export interface IncrementalExecutedStep {

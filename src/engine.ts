@@ -1,17 +1,43 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  createDefaultCostProviderAdapter,
+  createReservationAttempt,
+  evaluateBudgetSummary,
+  getProjectCostSummary,
+  loadBudgetPolicy,
+  loadCostLedger,
+  markAttemptDispatching,
+  markAttemptReconciliationRequired,
+  normalizeCurrency,
+  reconcileAttemptRecord,
+  recoverLedgerAttempts,
+  releaseAttempt,
+  saveBudgetPolicy,
+  saveCostLedger,
+  settleAttempt,
+  throwBudgetBlockedError,
+  type BudgetPolicy,
+  type CostAttemptRecord,
+  type CostProviderAdapter,
+  type ProjectCostSummary,
+  type ReconcileAttemptInput,
+} from './budget.js';
 import { createCasStore, hashFile, type CasStore } from './cas.js';
 import { loadConfig } from './config.js';
 import {
+  BudgetGuardError,
   ConcurrentRunError,
   ConfigError,
   InvalidIdError,
   InvalidPathError,
+  LedgerCorruptError,
   MissingOutputsError,
   ProjectCompletedError,
   ProjectExistsError,
   ProjectNotFoundError,
+  ReconciliationRequiredError,
   SmokePreflightError,
   SmokeScriptError,
   StaleReclaimGuardError,
@@ -90,6 +116,8 @@ export function isTransientStageError(err: unknown): boolean {
   while (current !== undefined && current !== null && !seen.has(current)) {
     seen.add(current);
     if (
+      current instanceof BudgetGuardError ||
+      current instanceof LedgerCorruptError ||
       current instanceof ConcurrentRunError ||
       current instanceof StaleReclaimGuardError ||
       current instanceof ConfigError ||
@@ -178,6 +206,7 @@ export interface VideoFlowEngine {
   previewIncremental(
     projectId: string,
     edit: IncrementalEditRequest,
+    options?: { costAdapter?: CostProviderAdapter },
   ): Promise<IncrementalPreview>;
   executeIncremental(
     projectId: string,
@@ -185,6 +214,16 @@ export interface VideoFlowEngine {
     digest: CasDigest,
     options?: IncrementalOptions,
   ): Promise<IncrementalExecuteResult>;
+  getBudgetPolicy(projectId: string): BudgetPolicy;
+  setBudgetPolicy(
+    projectId: string,
+    opts: { limit: number | null; currency?: string },
+  ): BudgetPolicy;
+  getProjectCosts(projectId: string): ProjectCostSummary;
+  reconcileCostAttempt(
+    projectId: string,
+    input: ReconcileAttemptInput,
+  ): CostAttemptRecord;
   runGc(opts: { dryRun: boolean }): GcResult;
 }
 
@@ -192,6 +231,7 @@ export interface VideoFlowEngineOptions {
   homeDir: string;
   repoDir: string;
   cas?: CasStore;
+  costAdapter?: CostProviderAdapter;
 }
 
 const PROJECT_LAYOUT = [
@@ -457,12 +497,16 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
   readonly homeDir: string;
   readonly repoDir: string;
   readonly cas: CasStore;
+  readonly costAdapter?: CostProviderAdapter;
 
   constructor(options: VideoFlowEngineOptions) {
     assertHomeOutsideRepo(options.homeDir, options.repoDir);
     this.homeDir = path.resolve(options.homeDir);
     this.repoDir = path.resolve(options.repoDir);
     this.cas = options.cas ?? createCasStore(this.homeDir);
+    if (options.costAdapter !== undefined) {
+      this.costAdapter = options.costAdapter;
+    }
   }
 
   loadConfig(): VideoFlowConfig {
@@ -643,13 +687,61 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
 
     const release = this.acquireRunLock(projectId, dir);
     try {
-      const agentResult = await runAgentCli({
-        profile,
-        projectDir: dir,
-        prompt,
-        signal: opts.signal,
-        onChunk: opts.onChunk,
+      const policy = loadBudgetPolicy(dir);
+      const adapter = this.costAdapter ?? createDefaultCostProviderAdapter(policy.currency);
+      await recoverLedgerAttempts(dir, adapter);
+      const ledger = loadCostLedger(dir);
+      const inputHash: CasDigest = `sha256:${createHash('sha256')
+        .update(JSON.stringify({ stageId: stage.id, agentCmd: profile.cmd, promptLength: prompt.length }))
+        .digest('hex')}`;
+      const quote = adapter.quote({
+        projectId,
+        operation: `agent:${stage.id}`,
+        stage: stage.id,
+        inputHash,
+        metadata: { agentCmd: profile.cmd },
       });
+      const budgetSummary = evaluateBudgetSummary({
+        policy,
+        ledger,
+        items: [{ nodeId: `agent:${stage.id}`, quote }],
+      });
+      if (!budgetSummary.allowed) {
+        throwBudgetBlockedError(budgetSummary, { step: stage.id });
+      }
+      const attempt = createReservationAttempt({
+        projectId,
+        operation: `agent:${stage.id}`,
+        stage: stage.id,
+        inputHash,
+        quote,
+      });
+      ledger.attempts.push(attempt);
+      saveCostLedger(dir, ledger);
+      markAttemptDispatching(dir, ledger, attempt.attemptId);
+
+      let agentResult: Awaited<ReturnType<typeof runAgentCli>>;
+      try {
+        agentResult = await runAgentCli({
+          profile,
+          projectDir: dir,
+          prompt,
+          signal: opts.signal,
+          onChunk: opts.onChunk,
+        });
+      } catch (err) {
+        markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_error');
+        throw err;
+      }
+
+      if (agentResult.aborted) {
+        markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_aborted');
+      } else {
+        settleAttempt(dir, ledger, attempt.attemptId, {
+          actualAmount: quote.estimate,
+          pricingStatus: quote.estimate === null ? 'unknown' : 'estimated',
+        });
+      }
 
       const outputs = checkStageOutputs(dir, stage);
       let snapshot: Snapshot | null = null;
@@ -757,6 +849,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         let completedOutputs: StageOutputRecord[] = [];
         let finalAttempt = 0;
         const maxAttempts = 1 + MAX_TRANSIENT_RETRIES;
+        let reusableStageAttemptId: string | undefined;
 
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
           finalAttempt = attempt;
@@ -785,8 +878,53 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
           writeProjectMetadata(dir, runningMeta);
           current = runningMeta;
 
+          const policy = loadBudgetPolicy(dir);
+          const adapter = this.costAdapter ?? createDefaultCostProviderAdapter(policy.currency);
+          if (attempt === 1) {
+            await recoverLedgerAttempts(dir, adapter);
+          }
+          const ledger = loadCostLedger(dir);
+          const stageQuote = adapter.quote({
+            projectId,
+            operation: `stage:${stage.id}`,
+            stage: stage.id,
+            inputHash: inputDigest,
+          });
+          const isBillableStage = stageQuote.estimate === null || stageQuote.estimate > 0;
+          let stageAttemptId: string | undefined;
+
+          if (isBillableStage) {
+            if (reusableStageAttemptId !== undefined) {
+              stageAttemptId = reusableStageAttemptId;
+              reusableStageAttemptId = undefined;
+            } else {
+              const stageBudget = evaluateBudgetSummary({
+                policy,
+                ledger,
+                items: [{ nodeId: `stage:${stage.id}`, quote: stageQuote }],
+              });
+              if (!stageBudget.allowed) {
+                throwBudgetBlockedError(stageBudget, { step: stage.id });
+              }
+              const stageAttempt = createReservationAttempt({
+                projectId,
+                operation: `stage:${stage.id}`,
+                stage: stage.id,
+                inputHash: inputDigest,
+                quote: stageQuote,
+              });
+              ledger.attempts.push(stageAttempt);
+              saveCostLedger(dir, ledger);
+              stageAttemptId = stageAttempt.attemptId;
+              markAttemptDispatching(dir, ledger, stageAttemptId);
+            }
+          }
+
           try {
             await executor.runStage(stage.id, dir);
+            if (stageAttemptId !== undefined) {
+              settleAttempt(dir, ledger, stageAttemptId);
+            }
             const outputs = checkStageOutputs(dir, stage);
             if (!outputs.satisfied) {
               throw new MissingOutputsError(
@@ -800,6 +938,41 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
             completedOutputs = await this.collectStageOutputs(executor, stage, dir);
             break;
           } catch (err) {
+            if (stageAttemptId !== undefined) {
+              const currentAttempt = ledger.attempts.find((a) => a.attemptId === stageAttemptId);
+              if (currentAttempt && currentAttempt.status === 'dispatching') {
+                const errRec =
+                  typeof err === 'object' && err !== null
+                    ? (err as Record<string, unknown>)
+                    : undefined;
+                const errCode = typeof errRec?.code === 'string' ? errRec.code : undefined;
+                if (errRec?.providerCharged === false) {
+                  releaseAttempt(dir, ledger, stageAttemptId, errCode ?? 'unsent');
+                } else if (errRec?.providerCharged === true) {
+                  settleAttempt(dir, ledger, stageAttemptId);
+                } else if (stageQuote.deduplicatable === true && attempt < maxAttempts && isTransientStageError(err)) {
+                  reusableStageAttemptId = stageAttemptId;
+                } else {
+                  markAttemptReconciliationRequired(
+                    dir,
+                    ledger,
+                    stageAttemptId,
+                    errCode ?? 'ambiguous_dispatch',
+                  );
+                  const blockedSummary = evaluateBudgetSummary({
+                    policy,
+                    ledger,
+                    items: [{ nodeId: `stage:${stage.id}`, quote: stageQuote }],
+                    blockingReconciliation: true,
+                  });
+                  throw new ReconciliationRequiredError(
+                    `Stage "${stage.id}" failed after dispatch; hold retained pending reconciliation (attempt ${stageAttemptId}).`,
+                    { budget: blockedSummary, step: stage.id, attemptId: stageAttemptId },
+                    { cause: err },
+                  );
+                }
+              }
+            }
             const canRetry = attempt < maxAttempts && isTransientStageError(err);
             if (!canRetry) {
               const failedAt = new Date().toISOString();
@@ -999,9 +1172,15 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
   async previewIncremental(
     projectId: string,
     edit: IncrementalEditRequest,
+    options?: { costAdapter?: CostProviderAdapter },
   ): Promise<IncrementalPreview> {
     const dir = this.requireProjectDir(projectId);
-    const plan = await planIncrementalBuild(dir, edit);
+    const costAdapter = options?.costAdapter ?? this.costAdapter;
+    const plan = await planIncrementalBuild(
+      dir,
+      edit,
+      costAdapter !== undefined ? { costAdapter } : undefined,
+    );
     return plan.preview;
   }
 
@@ -1016,6 +1195,14 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     try {
       const meta = loadProjectMetadata(dir);
       const workflow = this.loadProjectWorkflow(meta);
+      const costAdapter = options?.costAdapter ?? this.costAdapter;
+      const mergedOptions: IncrementalOptions | undefined =
+        options !== undefined || costAdapter !== undefined
+          ? {
+              ...options,
+              ...(costAdapter !== undefined ? { costAdapter } : {}),
+            }
+          : undefined;
       return await runIncrementalExecution({
         projectDir: dir,
         cas: this.cas,
@@ -1024,8 +1211,52 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         expectedDigest: digest,
         maxTransientRetries: MAX_TRANSIENT_RETRIES,
         isTransientError: isTransientStageError,
-        ...(options !== undefined ? { options } : {}),
+        ...(mergedOptions !== undefined ? { options: mergedOptions } : {}),
       });
+    } finally {
+      release();
+    }
+  }
+
+  getBudgetPolicy(projectId: string): BudgetPolicy {
+    const dir = this.requireProjectDir(projectId);
+    return loadBudgetPolicy(dir);
+  }
+
+  setBudgetPolicy(
+    projectId: string,
+    opts: { limit: number | null; currency?: string },
+  ): BudgetPolicy {
+    const dir = this.requireProjectDir(projectId);
+    const release = this.acquireRunLock(projectId, dir);
+    try {
+      const existing = loadBudgetPolicy(dir);
+      const currency =
+        opts.currency !== undefined ? normalizeCurrency(opts.currency) : existing.currency;
+      return saveBudgetPolicy(dir, {
+        version: 1,
+        currency,
+        limit: opts.limit,
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      release();
+    }
+  }
+
+  getProjectCosts(projectId: string): ProjectCostSummary {
+    const dir = this.requireProjectDir(projectId);
+    return getProjectCostSummary(dir);
+  }
+
+  reconcileCostAttempt(
+    projectId: string,
+    input: ReconcileAttemptInput,
+  ): CostAttemptRecord {
+    const dir = this.requireProjectDir(projectId);
+    const release = this.acquireRunLock(projectId, dir);
+    try {
+      return reconcileAttemptRecord(dir, input);
     } finally {
       release();
     }

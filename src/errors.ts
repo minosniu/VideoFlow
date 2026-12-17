@@ -15,10 +15,15 @@ export const EXIT_CODE = {
   UNKNOWN_AGENT: 14,
   MISSING_OUTPUTS: 15,
   CONCURRENT_RUN: 16,
+  STALE_PLAN: 17,
+  BUDGET_EXCEEDED: 18,
+  PRICE_UNKNOWN: 19,
   SMOKE_PREFLIGHT: 20,
   SMOKE_AGENT: 21,
   SMOKE_SCRIPT: 22,
   SMOKE_MEDIA: 23,
+  RECONCILIATION_REQUIRED: 24,
+  LEDGER_CORRUPT: 25,
 } as const;
 
 export class VideoFlowError extends Error {
@@ -262,5 +267,92 @@ export class SmokeScriptError extends VideoFlowError {
 export class SmokeMediaError extends VideoFlowError {
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, EXIT_CODE.SMOKE_MEDIA, 'SMOKE_MEDIA', options);
+  }
+}
+
+export interface BudgetErrorDetails {
+  budget: import('./types.js').IncrementalBudgetSummary;
+  nodeId?: string;
+  step?: string;
+  shotId?: string;
+  attemptId?: string;
+}
+
+export class BudgetGuardError extends VideoFlowError {
+  readonly budget: import('./types.js').IncrementalBudgetSummary;
+  readonly nodeId?: string;
+  readonly step?: string;
+  readonly shotId?: string;
+  readonly attemptId?: string;
+
+  constructor(
+    message: string,
+    exitCode: number,
+    code: string,
+    details: BudgetErrorDetails,
+    options?: { cause?: unknown },
+  ) {
+    super(message, exitCode, code, options);
+    this.budget = details.budget;
+    if (details.nodeId !== undefined) this.nodeId = details.nodeId;
+    if (details.step !== undefined) this.step = details.step;
+    if (details.shotId !== undefined) this.shotId = details.shotId;
+    if (details.attemptId !== undefined) this.attemptId = details.attemptId;
+  }
+
+  toPayload(): {
+    code: string;
+    message: string;
+    budget: import('./types.js').IncrementalBudgetSummary;
+    nodeId?: string;
+    step?: string;
+    shotId?: string;
+  } {
+    return {
+      code: this.code,
+      message: this.message,
+      budget: this.budget,
+      ...(this.nodeId !== undefined ? { nodeId: this.nodeId } : {}),
+      ...(this.step !== undefined ? { step: this.step } : {}),
+      ...(this.shotId !== undefined ? { shotId: this.shotId } : {}),
+    };
+  }
+}
+
+export class StalePlanError extends BudgetGuardError {
+  constructor(message: string, details: BudgetErrorDetails, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.STALE_PLAN, 'STALE_PLAN', details, options);
+  }
+}
+
+export class BudgetExceededError extends BudgetGuardError {
+  constructor(message: string, details: BudgetErrorDetails, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.BUDGET_EXCEEDED, 'BUDGET_EXCEEDED', details, options);
+  }
+}
+
+export class PriceUnknownError extends BudgetGuardError {
+  constructor(message: string, details: BudgetErrorDetails, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.PRICE_UNKNOWN, 'PRICE_UNKNOWN', details, options);
+  }
+}
+
+export class ReconciliationRequiredError extends BudgetGuardError {
+  constructor(message: string, details: BudgetErrorDetails, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.RECONCILIATION_REQUIRED, 'RECONCILIATION_REQUIRED', details, options);
+  }
+}
+
+export class LedgerCorruptError extends VideoFlowError {
+  readonly source: string;
+
+  constructor(source: string, message?: string, options?: { cause?: unknown }) {
+    super(
+      message ?? `Cost ledger or budget policy is unreadable or invalid: ${source}.`,
+      EXIT_CODE.LEDGER_CORRUPT,
+      'LEDGER_CORRUPT',
+      options,
+    );
+    this.source = source;
   }
 }
