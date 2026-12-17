@@ -422,12 +422,25 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     };
   }
 
-  async initProject(projectId: string, workflowId: string): Promise<ProjectMetadata> {
+  async initProject(
+    projectId: string,
+    workflowId: string,
+    opts?: { brief?: string },
+  ): Promise<ProjectMetadata> {
     assertProjectId(projectId);
     assertWorkflowId(workflowId);
     const dir = this.projectDir(projectId);
-    if (fs.existsSync(projectMetadataPath(dir))) {
-      throw new ProjectExistsError(projectId);
+    const projectsRoot = path.dirname(dir);
+    fs.mkdirSync(projectsRoot, { recursive: true });
+    try {
+      const existing = fs.lstatSync(dir);
+      if (existing) {
+        throw new ProjectExistsError(projectId);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw err;
+      }
     }
 
     const workflowCommit = resolveWorkflowCommit(this.repoDir, workflowId);
@@ -437,14 +450,19 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
       throw new InvalidIdError(`Workflow "${workflowId}" has no stages.`);
     }
 
-    fs.mkdirSync(dir, { recursive: true });
+    try {
+      fs.mkdirSync(dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') {
+        throw new ProjectExistsError(projectId);
+      }
+      throw err;
+    }
     for (const rel of PROJECT_LAYOUT) {
       fs.mkdirSync(path.join(dir, rel), { recursive: true });
     }
     const briefPath = path.join(dir, 'brief.txt');
-    if (!fs.existsSync(briefPath)) {
-      fs.writeFileSync(briefPath, '');
-    }
+    fs.writeFileSync(briefPath, opts?.brief ?? '', 'utf8');
 
     const now = new Date().toISOString();
     writeProjectMetadata(dir, {
@@ -556,6 +574,74 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         snapshot,
         currentStage: current.currentStage,
         status: current.status,
+      };
+    } finally {
+      release();
+    }
+  }
+
+  async runLocalWorkflow(
+    projectId: string,
+    executor: {
+      runStage: (stageId: string, projectDir: string) => Promise<void>;
+      validateStage?: (stageId: string, projectDir: string) => Promise<void> | void;
+    },
+  ): Promise<{
+    currentStage: string;
+    status: ProjectMetadata['status'];
+    completed: boolean;
+    stoppedAtHumanGate: boolean;
+    snapshots: Snapshot[];
+  }> {
+    const dir = this.requireProjectDir(projectId);
+    const initial = loadProjectMetadata(dir);
+    if (initial.status === 'completed') {
+      throw new ProjectCompletedError(projectId);
+    }
+
+    const workflow = this.loadProjectWorkflow(initial);
+    const release = this.acquireRunLock(projectId, dir);
+    const snapshots: Snapshot[] = [];
+    try {
+      let current = loadProjectMetadata(dir);
+      while (current.status !== 'completed') {
+        const stage = this.requireStage(workflow, current.currentStage);
+        await executor.runStage(stage.id, dir);
+
+        const outputs = checkStageOutputs(dir, stage);
+        if (!outputs.satisfied) {
+          throw new MissingOutputsError(
+            stage.id,
+            outputs.checks.filter((check) => check.missing).map((check) => check.pattern),
+          );
+        }
+        if (executor.validateStage) {
+          await executor.validateStage(stage.id, dir);
+        }
+
+        if (stage.contract.gate === 'human') {
+          return {
+            currentStage: current.currentStage,
+            status: current.status,
+            completed: false,
+            stoppedAtHumanGate: true,
+            snapshots,
+          };
+        }
+
+        if (stage.contract.snapshot) {
+          const snap = await createWorkspaceSnapshot(dir, this.cas, `auto:${stage.id}`);
+          snapshots.push(snap);
+        }
+        current = this.writeAdvancedMetadata(dir, workflow);
+      }
+
+      return {
+        currentStage: current.currentStage,
+        status: current.status,
+        completed: current.status === 'completed',
+        stoppedAtHumanGate: false,
+        snapshots,
       };
     } finally {
       release();

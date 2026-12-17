@@ -134,7 +134,17 @@ function requireAssetId(value: unknown, sceneId: string): AllowedAssetId {
   return value as AllowedAssetId;
 }
 
-export function parseSmokeScript(raw: string): SmokeScript {
+export interface ParseSmokeScriptOptions {
+  minScenes?: number;
+  maxScenes?: number;
+}
+
+export function parseSmokeScript(
+  raw: string,
+  options: ParseSmokeScriptOptions = {},
+): SmokeScript {
+  const minScenes = options.minScenes ?? MIN_SCENE_COUNT;
+  const maxScenes = options.maxScenes ?? MAX_SCENE_COUNT;
   const parsed = extractJsonObject(raw);
   if (!isRecord(parsed)) {
     throw new SmokeScriptError(
@@ -150,15 +160,15 @@ export function parseSmokeScript(raw: string): SmokeScript {
     throw new SmokeScriptError(
       [
         'Stage script: "scenes" must be an array.',
-        'Fix: include 2–3 scenes with unique ids and allowlisted asset_id values.',
+        `Fix: include ${minScenes}–${maxScenes} scenes with unique ids and allowlisted asset_id values.`,
       ].join('\n'),
     );
   }
-  if (scenesRaw.length < MIN_SCENE_COUNT || scenesRaw.length > MAX_SCENE_COUNT) {
+  if (scenesRaw.length < minScenes || scenesRaw.length > maxScenes) {
     throw new SmokeScriptError(
       [
-        `Stage script: expected ${MIN_SCENE_COUNT}–${MAX_SCENE_COUNT} scenes, got ${scenesRaw.length}.`,
-        'Fix: regenerate with two or three shots for the synthetic topic.',
+        `Stage script: expected ${minScenes}–${maxScenes} scenes, got ${scenesRaw.length}.`,
+        `Fix: regenerate with ${minScenes === maxScenes ? minScenes : `${minScenes}–${maxScenes}`} distinct shots for the topic.`,
       ].join('\n'),
     );
   }
