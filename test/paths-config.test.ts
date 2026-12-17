@@ -378,8 +378,8 @@ describe('loadConfig', () => {
 });
 
 describe('CLI home/repo guard', () => {
-  it('prints help when home is outside the repo', () => {
-    const result = runCli(['--help'], {
+  it('prints help when home is outside the repo', async () => {
+    const result = await runCli(['--help'], {
       homeDir: path.join(os.tmpdir(), 'vf-cli-outside-home'),
       repoDir: REPO_DIR,
     });
@@ -387,8 +387,8 @@ describe('CLI home/repo guard', () => {
     assert.match(result.stdout, /VideoFlow CLI/);
   });
 
-  it('prints the version', () => {
-    const result = runCli(['--version'], {
+  it('prints the version', async () => {
+    const result = await runCli(['--version'], {
       homeDir: path.join(os.tmpdir(), 'vf-cli-outside-home'),
       repoDir: REPO_DIR,
     });
@@ -396,8 +396,8 @@ describe('CLI home/repo guard', () => {
     assert.match(result.stdout, /^0\.1\.0\n$/);
   });
 
-  it('refuses to start when VIDEOFLOW_HOME is inside the repo', () => {
-    const result = runCli(['--help'], {
+  it('refuses to start when VIDEOFLOW_HOME is inside the repo', async () => {
+    const result = await runCli(['--help'], {
       homeDir: path.join(REPO_DIR, 'tmp-home'),
       repoDir: REPO_DIR,
     });

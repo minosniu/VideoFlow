@@ -93,3 +93,45 @@ export interface VideoFlowConfig {
   defaultAgent: string;
   agents: Record<string, AgentProfile>;
 }
+
+export interface WorkflowSummary {
+  id: string;
+  name: string;
+  description: string;
+  stageIds: string[];
+}
+
+export interface ProjectStateView {
+  metadata: ProjectMetadata;
+  workflow: WorkflowSpec;
+  currentStage: WorkflowStage;
+  head: Snapshot | null;
+  outputs: StageOutputCheckResult;
+  dirty: boolean;
+}
+
+export interface RunStageOptions {
+  agent?: string;
+  signal?: AbortSignal;
+  onChunk?: (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void;
+}
+
+export interface RunStageResult {
+  exitCode: number | null;
+  aborted: boolean;
+  durationMs: number;
+  outputs: StageOutputCheckResult;
+  autoAdvanced: boolean;
+  snapshot: Snapshot | null;
+  currentStage: string;
+  status: ProjectMetadata['status'];
+}
+
+export interface AdvanceStageResult {
+  outputs: StageOutputCheckResult;
+  snapshot: Snapshot | null;
+  previousStage: string;
+  currentStage: string;
+  status: ProjectMetadata['status'];
+  completed: boolean;
+}
