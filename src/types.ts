@@ -243,6 +243,8 @@ export interface IncrementalBudgetSummary {
   items: IncrementalBudgetItem[];
 }
 
+export type IncrementalBudgetPreview = IncrementalBudgetSummary;
+
 export interface IncrementalPreview {
   digest: CasDigest;
   baseSnapshotId: string | null;

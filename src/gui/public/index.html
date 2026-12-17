@@ -27,6 +27,62 @@
     <p id="status-banner" class="banner" hidden></p>
 
     <main class="layout">
+      <section id="view-storyboard" class="panel panel-wide" aria-labelledby="storyboard-title">
+        <header class="panel-head">
+          <h2 id="storyboard-title">Storyboard &amp; Shot Edit</h2>
+          <span id="storyboard-meta" class="muted"></span>
+        </header>
+
+        <div class="storyboard-player-wrap">
+          <video id="storyboard-player" class="storyboard-player" controls preload="metadata"></video>
+          <div id="storyboard-player-status" class="muted"></div>
+        </div>
+
+        <div id="storyboard-shots" class="shot-grid" aria-label="Storyboard shots"></div>
+
+        <div class="edit-box">
+          <div class="row edit-target-row">
+            <span id="edit-selected-label" class="muted">No shot selected (specify shot in instruction, e.g. 第三镜头改为夜景)</span>
+            <button type="button" id="edit-clear-selection" class="ghost" hidden>Clear selection</button>
+          </div>
+          <form id="edit-form" class="row">
+            <input
+              id="edit-instruction"
+              type="text"
+              placeholder="Natural language shot edit, e.g. 第三镜头改为夜景"
+              autocomplete="off"
+            />
+            <button type="submit" id="edit-preview-btn">Preview edit</button>
+            <button type="button" id="edit-cancel-btn" disabled>Cancel</button>
+            <button type="button" id="edit-confirm-btn" class="primary" disabled>Confirm edit</button>
+          </form>
+
+          <div id="edit-refusal-box" class="refusal-box" hidden role="alert">
+            <strong id="edit-refusal-title"></strong>
+            <p id="edit-refusal-message"></p>
+            <div id="edit-refusal-details" class="muted"></div>
+            <div class="row">
+              <button type="button" id="edit-review-budget-btn">Review budget → Preview again</button>
+            </div>
+          </div>
+
+          <div id="edit-preview-panel" class="edit-preview-panel" hidden>
+            <div id="edit-diff-summary" class="edit-diff"></div>
+            <div id="edit-l7-warning" class="warn" hidden></div>
+            <ul id="edit-warnings-list" class="edit-warnings"></ul>
+            <div id="edit-budget-summary" class="edit-budget" hidden></div>
+            <ul id="edit-steps-list" class="edit-steps"></ul>
+          </div>
+
+          <div id="edit-rollback-row" class="row" hidden>
+            <span id="edit-rollback-label" class="muted"></span>
+            <button type="button" id="edit-rollback-btn">Rollback to previous snapshot</button>
+          </div>
+
+          <pre id="edit-log" class="log" hidden aria-live="polite"></pre>
+        </div>
+      </section>
+
       <section id="view-progress" class="panel" aria-labelledby="progress-title">
         <header class="panel-head">
           <h2 id="progress-title">Stage progress</h2>
