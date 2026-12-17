@@ -1,0 +1,904 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parseArgs, runCli } from '../src/cli.js';
+import { createEngine, type VideoFlowEngineImpl } from '../src/engine.js';
+import {
+  contentRange,
+  parseByteRange,
+  unsatisfiableContentRange,
+} from '../src/gui/range.js';
+import {
+  startGuiServer,
+  type GuiServerHandle,
+} from '../src/gui/server.js';
+import type { CasDigest } from '../src/types.js';
+
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
+const CLT_GIT_BIN = '/Library/Developer/CommandLineTools/usr/bin';
+const CLT_GIT_EXEC = '/Library/Developer/CommandLineTools/usr/libexec/git-core';
+
+function findRepoDir(startDir: string): string {
+  let current = startDir;
+  while (true) {
+    const pkg = path.join(current, 'package.json');
+    const workflows = path.join(current, 'workflows');
+    if (fs.existsSync(pkg) && fs.existsSync(workflows)) {
+      return current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      throw new Error('Cannot find VideoFlow repository root from test file');
+    }
+    current = parent;
+  }
+}
+
+const REPO_DIR = findRepoDir(TEST_DIR);
+const MOCK_AGENT = path.join(REPO_DIR, 'test', 'fixtures', 'mock-agent.mjs');
+const PUBLIC_DIR = path.join(REPO_DIR, 'src', 'gui', 'public');
+const RANGE_BODY = '0123456789abcdefghij';
+
+function ensureGitOnPath(): void {
+  if (fs.existsSync(path.join(CLT_GIT_BIN, 'git'))) {
+    const parts = (process.env.PATH ?? '').split(path.delimiter);
+    if (parts[0] !== CLT_GIT_BIN) {
+      process.env.PATH = `${CLT_GIT_BIN}${path.delimiter}${process.env.PATH ?? ''}`;
+    }
+    if (!process.env.GIT_EXEC_PATH && fs.existsSync(CLT_GIT_EXEC)) {
+      process.env.GIT_EXEC_PATH = CLT_GIT_EXEC;
+    }
+  }
+}
+
+ensureGitOnPath();
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeRel(root: string, rel: string, contents: string | Buffer): void {
+  const abs = path.join(root, ...rel.split('/'));
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, contents);
+}
+
+function projectDir(homeDir: string, projectId: string): string {
+  return path.join(homeDir, 'projects', projectId);
+}
+
+function writeMockConfig(homeDir: string): void {
+  writeRel(
+    homeDir,
+    'config.json',
+    `${JSON.stringify(
+      {
+        defaultAgent: 'mock',
+        agents: {
+          mock: {
+            cmd: process.execPath,
+            args: [
+              MOCK_AGENT,
+              '--chunk-delay-ms',
+              '5',
+              '--stdout',
+              'hello ',
+              '--stdout',
+              'world\n',
+              '--write-outputs-from-prompt',
+              '--prompt',
+              '{{prompt}}',
+            ],
+          },
+          slow: {
+            cmd: process.execPath,
+            args: [
+              MOCK_AGENT,
+              '--sleep-ms',
+              '30000',
+              '--prompt',
+              '{{prompt}}',
+            ],
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
+interface RawResponse {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+function rawRequest(
+  port: number,
+  method: string,
+  urlPath: string,
+  options: { headers?: http.OutgoingHttpHeaders; body?: string } = {},
+): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method,
+        path: urlPath,
+        headers: options.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (options.body !== undefined) {
+      req.write(options.body);
+    }
+    req.end();
+  });
+}
+
+async function jsonRequest(
+  port: number,
+  method: string,
+  urlPath: string,
+  body?: unknown,
+): Promise<{ status: number; data: unknown; headers: http.IncomingHttpHeaders }> {
+  const payload = body === undefined ? undefined : JSON.stringify(body);
+  const res = await rawRequest(port, method, urlPath, {
+    headers: payload
+      ? {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(payload),
+        }
+      : { accept: 'application/json' },
+    body: payload,
+  });
+  const text = res.body.toString('utf8');
+  let data: unknown = null;
+  if (text.trim().length > 0) {
+    data = JSON.parse(text);
+  }
+  return { status: res.status, data, headers: res.headers };
+}
+
+interface SseEvent {
+  event: string;
+  data: unknown;
+}
+
+function parseSseBuffer(raw: string): SseEvent[] {
+  const events: SseEvent[] = [];
+  const blocks = raw.split('\n\n');
+  for (const block of blocks) {
+    if (block.trim().length === 0 || block.startsWith(':')) {
+      continue;
+    }
+    let event = 'message';
+    const dataLines: string[] = [];
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) {
+        event = line.slice('event:'.length).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice('data:'.length).trimStart());
+      }
+    }
+    if (dataLines.length === 0) {
+      continue;
+    }
+    const joined = dataLines.join('\n');
+    events.push({ event, data: JSON.parse(joined) });
+  }
+  return events;
+}
+
+function collectSse(
+  port: number,
+  urlPath: string,
+  until: (events: SseEvent[]) => boolean,
+  timeoutMs = 8_000,
+): Promise<SseEvent[]> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method: 'GET',
+        path: urlPath,
+        headers: { accept: 'text/event-stream' },
+      },
+      (res) => {
+        let raw = '';
+        const timer = setTimeout(() => {
+          req.destroy();
+          reject(new Error(`SSE timed out. Received:\n${raw}`));
+        }, timeoutMs);
+        res.on('data', (chunk) => {
+          raw += String(chunk);
+          try {
+            const events = parseSseBuffer(raw);
+            if (until(events)) {
+              clearTimeout(timer);
+              req.destroy();
+              resolve(events);
+            }
+          } catch {
+            // Incomplete SSE frame; wait for more bytes.
+          }
+        });
+        res.on('end', () => {
+          clearTimeout(timer);
+          try {
+            resolve(parseSseBuffer(raw));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+    );
+    req.on('error', (err) => {
+      if ((err as NodeJS.ErrnoException).code === 'ECONNRESET') {
+        return;
+      }
+      reject(err);
+    });
+    req.end();
+  });
+}
+
+describe('parseByteRange', () => {
+  it('parses inclusive, suffix, and open-ended byte ranges', () => {
+    assert.deepEqual(parseByteRange(undefined, 20), { kind: 'full' });
+    assert.deepEqual(parseByteRange('bytes=0-9', 20), {
+      kind: 'partial',
+      start: 0,
+      end: 9,
+    });
+    assert.deepEqual(parseByteRange('bytes=10-', 20), {
+      kind: 'partial',
+      start: 10,
+      end: 19,
+    });
+    assert.deepEqual(parseByteRange('bytes=-5', 20), {
+      kind: 'partial',
+      start: 15,
+      end: 19,
+    });
+    assert.deepEqual(parseByteRange('bytes=0-999', 20), {
+      kind: 'partial',
+      start: 0,
+      end: 19,
+    });
+    assert.equal(parseByteRange('bytes=100-200', 20).kind, 'unsatisfiable');
+    assert.equal(parseByteRange('bytes=20-', 20).kind, 'unsatisfiable');
+    assert.equal(parseByteRange('items=0-1', 20).kind, 'invalid');
+    assert.equal(contentRange(0, 9, 20), 'bytes 0-9/20');
+    assert.equal(unsatisfiableContentRange(20), 'bytes */20');
+  });
+});
+
+describe('vf gui HTTP server', { concurrency: 1 }, () => {
+  let homeDir = '';
+  let engine: VideoFlowEngineImpl;
+  let handle: GuiServerHandle;
+  let port = 0;
+  let demoRoot = '';
+
+  before(async () => {
+    homeDir = makeTempDir('vf-gui-home-');
+    writeMockConfig(homeDir);
+    engine = createEngine({ homeDir, repoDir: REPO_DIR });
+    await engine.initProject('demo', 'animated-explainer');
+    demoRoot = projectDir(homeDir, 'demo');
+    writeRel(demoRoot, 'assets/range.bin', RANGE_BODY);
+    handle = await startGuiServer({
+      engine,
+      host: '127.0.0.1',
+      port: 0,
+      publicDir: PUBLIC_DIR,
+      selectedProjectId: 'demo',
+    });
+    port = handle.port;
+  });
+
+  after(async () => {
+    await handle.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  it('lists vf gui in help and parses listen flags', async () => {
+    const parsed = parseArgs([
+      'gui',
+      '--port',
+      '0',
+      '--host',
+      '127.0.0.1',
+      '--project',
+      'demo',
+    ]);
+    assert.equal(parsed.command, 'gui');
+    assert.equal(parsed.flags.port, '0');
+    assert.equal(parsed.flags.host, '127.0.0.1');
+    assert.equal(parsed.flags.project, 'demo');
+
+    const help = await runCli(['--help'], {
+      homeDir,
+      repoDir: REPO_DIR,
+      isTTY: false,
+    });
+    assert.equal(help.exitCode, 0);
+    assert.match(help.stdout, /vf gui \[--port 3456\]/);
+  });
+
+  it('serves the zero-build SPA with four view containers', async () => {
+    const index = await rawRequest(port, 'GET', '/');
+    assert.equal(index.status, 200);
+    assert.match(String(index.headers['content-type']), /text\/html/);
+    const html = index.body.toString('utf8');
+    assert.match(html, /id="view-progress"/);
+    assert.match(html, /id="view-terminal"/);
+    assert.match(html, /id="view-files"/);
+    assert.match(html, /id="view-snapshots"/);
+
+    const js = await rawRequest(port, 'GET', '/app.js');
+    assert.equal(js.status, 200);
+    assert.match(String(js.headers['content-type']), /javascript/);
+    assert.match(js.body.toString('utf8'), /textContent/);
+    assert.doesNotMatch(js.body.toString('utf8'), /innerHTML\s*=/);
+    assert.match(js.body.toString('utf8'), /labeledPreview\([^,]+,\s*[^,]+,\s*'Current'\)/);
+    assert.match(js.body.toString('utf8'), /labeledPreview\([^,]+,\s*[^,]+,\s*'Snapshot'\)/);
+    assert.match(js.body.toString('utf8'), /autoAdvanced/);
+    assert.match(js.body.toString('utf8'), /missing outputs/);
+
+    const css = await rawRequest(port, 'GET', '/styles.css');
+    assert.equal(css.status, 200);
+    assert.match(String(css.headers['content-type']), /text\/css/);
+  });
+
+  it('streams HTTP 206 ranges and 416 for unsatisfiable ranges', async () => {
+    const filePath = '/api/projects/demo/files/assets/range.bin';
+
+    const full = await rawRequest(port, 'GET', filePath);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers['accept-ranges'], 'bytes');
+    assert.equal(full.body.toString('utf8'), RANGE_BODY);
+    assert.equal(full.headers['content-length'], String(RANGE_BODY.length));
+
+    const first = await rawRequest(port, 'GET', filePath, {
+      headers: { range: 'bytes=0-9' },
+    });
+    assert.equal(first.status, 206);
+    assert.equal(first.headers['content-range'], 'bytes 0-9/20');
+    assert.equal(first.headers['content-length'], '10');
+    assert.equal(first.body.toString('utf8'), '0123456789');
+
+    const rest = await rawRequest(port, 'GET', filePath, {
+      headers: { range: 'bytes=10-' },
+    });
+    assert.equal(rest.status, 206);
+    assert.equal(rest.headers['content-range'], 'bytes 10-19/20');
+    assert.equal(rest.headers['content-length'], '10');
+    assert.equal(rest.body.toString('utf8'), 'abcdefghij');
+
+    const suffix = await rawRequest(port, 'GET', filePath, {
+      headers: { range: 'bytes=-5' },
+    });
+    assert.equal(suffix.status, 206);
+    assert.equal(suffix.headers['content-range'], 'bytes 15-19/20');
+    assert.equal(suffix.headers['content-length'], '5');
+    assert.equal(suffix.body.toString('utf8'), 'fghij');
+
+    const miss = await rawRequest(port, 'GET', filePath, {
+      headers: { range: 'bytes=100-200' },
+    });
+    assert.equal(miss.status, 416);
+    assert.equal(miss.headers['content-range'], 'bytes */20');
+  });
+
+  it('rejects path traversal and .vf internals', async () => {
+    const traversal = await rawRequest(
+      port,
+      'GET',
+      '/api/projects/demo/files/../../etc/passwd',
+    );
+    assert.ok([400, 403, 404].includes(traversal.status));
+    assert.doesNotMatch(traversal.body.toString('utf8'), /root:/);
+
+    const secret = await rawRequest(
+      port,
+      'GET',
+      '/api/projects/demo/files/.vf/project.json',
+    );
+    assert.ok([400, 403, 404].includes(secret.status));
+    assert.doesNotMatch(secret.body.toString('utf8'), /workflowCommit/);
+    assert.doesNotMatch(secret.body.toString('utf8'), /headSnapshotId/);
+  });
+
+  it('runs the project API lifecycle over loopback', async () => {
+    const listed = await jsonRequest(port, 'GET', '/api/projects');
+    assert.equal(listed.status, 200);
+    const projects = (listed.data as { projects: Array<{ id: string }> }).projects;
+    assert.ok(projects.some((item) => item.id === 'demo'));
+
+    const state = await jsonRequest(port, 'GET', '/api/projects/demo');
+    assert.equal(state.status, 200);
+    assert.equal(
+      (state.data as { metadata: { currentStage: string } }).metadata.currentStage,
+      'research',
+    );
+
+    writeRel(demoRoot, 'metadata/research.json', '{"ok":true}\n');
+    writeRel(demoRoot, 'metadata/proposal.json', '{"ok":true}\n');
+    writeRel(demoRoot, 'assets/audio/voice.wav', 'v1-audio');
+    writeRel(demoRoot, 'assets/generated/shot.png', 'v1-png');
+
+    const snap1 = await jsonRequest(port, 'POST', '/api/projects/demo/snap', {
+      label: 'v1',
+    });
+    assert.equal(snap1.status, 201);
+    const v1 = snap1.data as { id: string; assets: Record<string, CasDigest> };
+    assert.match(v1.id, /^snap-/);
+
+    writeRel(demoRoot, 'assets/audio/extra.wav', 'extra-audio');
+    writeRel(demoRoot, 'assets/generated/shot.png', 'v2-png');
+    const snap2 = await jsonRequest(port, 'POST', '/api/projects/demo/snap', {
+      label: 'v2',
+    });
+    assert.equal(snap2.status, 201);
+    const v2 = snap2.data as { id: string };
+
+    const diff = await jsonRequest(
+      port,
+      'GET',
+      `/api/projects/demo/snapshots/${v1.id}/diff`,
+    );
+    assert.equal(diff.status, 200);
+    const diffBody = diff.data as {
+      dirty: boolean;
+      diffs: Array<{ path: string; status: string }>;
+    };
+    assert.equal(diffBody.dirty, false);
+    const statuses = Object.fromEntries(
+      diffBody.diffs.map((entry) => [entry.path, entry.status]),
+    );
+    assert.equal(statuses['assets/audio/extra.wav'], 'only_current');
+    assert.equal(statuses['assets/generated/shot.png'], 'modified');
+
+    const exact = await jsonRequest(port, 'POST', '/api/projects/demo/checkout', {
+      targetSnapId: v1.id,
+      targetAssets: v1.assets,
+    });
+    assert.equal(exact.status, 200);
+    const exactResult = exact.data as { headSnapshotId: string; derived: boolean };
+    assert.equal(exactResult.derived, false);
+    assert.equal(exactResult.headSnapshotId, v1.id);
+    assert.equal(fs.existsSync(path.join(demoRoot, 'assets/audio/extra.wav')), false);
+    assert.equal(
+      fs.readFileSync(path.join(demoRoot, 'assets/generated/shot.png'), 'utf8'),
+      'v1-png',
+    );
+
+    const historical = await rawRequest(
+      port,
+      'GET',
+      `/api/projects/demo/snapshots/${v2.id}/asset?path=${encodeURIComponent('assets/audio/extra.wav')}`,
+    );
+    assert.equal(historical.status, 200);
+    assert.equal(historical.body.toString('utf8'), 'extra-audio');
+
+    const restoreV2 = await jsonRequest(port, 'POST', '/api/projects/demo/checkout', {
+      targetSnapId: v2.id,
+      targetAssets: (snap2.data as { assets: Record<string, CasDigest> }).assets,
+    });
+    assert.equal(restoreV2.status, 200);
+
+    const keepAssets = {
+      ...v1.assets,
+      'assets/audio/extra.wav': (snap2.data as { assets: Record<string, CasDigest> })
+        .assets['assets/audio/extra.wav'],
+    };
+    const partial = await jsonRequest(port, 'POST', '/api/projects/demo/checkout', {
+      targetSnapId: v1.id,
+      targetAssets: keepAssets,
+    });
+    assert.equal(partial.status, 200);
+    const partialResult = partial.data as {
+      derived: boolean;
+      headSnapshotId: string;
+      snapshot: { parent: string | null };
+    };
+    assert.equal(partialResult.derived, true);
+    assert.equal(partialResult.snapshot.parent, v1.id);
+    assert.equal(
+      fs.readFileSync(path.join(demoRoot, 'assets/audio/extra.wav'), 'utf8'),
+      'extra-audio',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(demoRoot, 'assets/generated/shot.png'), 'utf8'),
+      'v1-png',
+    );
+
+    const next = await jsonRequest(port, 'POST', '/api/projects/demo/next', {});
+    assert.equal(next.status, 200);
+    const nextBody = next.data as {
+      previousStage: string;
+      currentStage: string;
+    };
+    assert.equal(nextBody.previousStage, 'research');
+    assert.equal(nextBody.currentStage, 'script');
+  });
+
+  it('streams SSE run chunks, rejects concurrent runs, and aborts', async () => {
+    const started = await jsonRequest(port, 'POST', '/api/projects/demo/runs', {
+      instruction: 'write the script',
+      agent: 'mock',
+    });
+    assert.equal(started.status, 202);
+    const runId = (started.data as { runId: string }).runId;
+    assert.match(runId, /^run-/);
+
+    const conflict = await jsonRequest(port, 'POST', '/api/projects/demo/runs', {
+      instruction: 'again',
+      agent: 'mock',
+    });
+    assert.equal(conflict.status, 409);
+
+    const events = await collectSse(
+      port,
+      `/api/projects/demo/runs/${runId}/events`,
+      (seen) => seen.some((event) => event.event === 'done' || event.event === 'error'),
+    );
+    const chunks = events
+      .filter((event) => event.event === 'chunk')
+      .map((event) => (event.data as { text: string }).text)
+      .join('');
+    assert.match(chunks, /hello /);
+    assert.match(chunks, /world/);
+    const done = events.find((event) => event.event === 'done');
+    assert.ok(done);
+    assert.equal((done.data as { aborted: boolean }).aborted, false);
+
+    const slow = await jsonRequest(port, 'POST', '/api/projects/demo/runs', {
+      instruction: 'linger',
+      agent: 'slow',
+    });
+    assert.equal(slow.status, 202);
+    const slowId = (slow.data as { runId: string }).runId;
+    await collectSse(
+      port,
+      `/api/projects/demo/runs/${slowId}/events`,
+      (seen) =>
+        seen.some(
+          (event) =>
+            event.event === 'chunk' &&
+            String((event.data as { text?: string }).text ?? '').includes('READY'),
+        ),
+    );
+    const aborted = await jsonRequest(
+      port,
+      'POST',
+      `/api/projects/demo/runs/${slowId}/abort`,
+      {},
+    );
+    assert.equal(aborted.status, 200);
+    const abortEvents = await collectSse(
+      port,
+      `/api/projects/demo/runs/${slowId}/events`,
+      (seen) => seen.some((event) => event.event === 'done' || event.event === 'error'),
+    );
+    const abortDone = abortEvents.find((event) => event.event === 'done');
+    assert.ok(abortDone);
+    assert.equal((abortDone.data as { aborted: boolean }).aborted, true);
+  });
+
+  it('rejects Host, Origin, and non-JSON POSTs without side effects', async () => {
+    const listedBefore = await jsonRequest(port, 'GET', '/api/projects/demo/snapshots');
+    assert.equal(listedBefore.status, 200);
+    const snapCountBefore = (
+      listedBefore.data as { snapshots: unknown[] }
+    ).snapshots.length;
+
+    const textPlainSnap = await rawRequest(port, 'POST', '/api/projects/demo/snap', {
+      headers: {
+        'content-type': 'text/plain',
+        'content-length': Buffer.byteLength('{"label":"pwn"}'),
+      },
+      body: '{"label":"pwn"}',
+    });
+    assert.equal(textPlainSnap.status, 415);
+
+    const badHost = await rawRequest(port, 'GET', '/api/projects/demo', {
+      headers: { host: 'evil.example' },
+    });
+    assert.equal(badHost.status, 403);
+    assert.doesNotMatch(badHost.body.toString('utf8'), /currentStage/);
+
+    const pwnBody = JSON.stringify({ instruction: 'pwn', agent: 'mock' });
+    const badOriginRun = await rawRequest(port, 'POST', '/api/projects/demo/runs', {
+      headers: {
+        origin: 'http://evil.example',
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(pwnBody),
+      },
+      body: pwnBody,
+    });
+    assert.equal(badOriginRun.status, 403);
+
+    const snapBody = JSON.stringify({ label: 'pwn-origin' });
+    const badOriginSnap = await rawRequest(port, 'POST', '/api/projects/demo/snap', {
+      headers: {
+        origin: 'http://evil.example',
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(snapBody),
+      },
+      body: snapBody,
+    });
+    assert.equal(badOriginSnap.status, 403);
+
+    const listedAfter = await jsonRequest(port, 'GET', '/api/projects/demo/snapshots');
+    assert.equal(listedAfter.status, 200);
+    assert.equal(
+      (listedAfter.data as { snapshots: unknown[] }).snapshots.length,
+      snapCountBefore,
+    );
+
+    const started = await jsonRequest(port, 'POST', '/api/projects/demo/runs', {
+      instruction: 'prove no leaked run lock',
+      agent: 'mock',
+    });
+    assert.equal(started.status, 202);
+    const runId = (started.data as { runId: string }).runId;
+    const events = await collectSse(
+      port,
+      `/api/projects/demo/runs/${runId}/events`,
+      (seen) => seen.some((event) => event.event === 'done' || event.event === 'error'),
+    );
+    assert.ok(events.some((event) => event.event === 'done'));
+  });
+
+  it('serves workspace and snapshot files whose names contain a percent sign', async () => {
+    writeRel(demoRoot, 'assets/images/100%.png', 'percent-png');
+    const workspace = await rawRequest(
+      port,
+      'GET',
+      '/api/projects/demo/files/assets/images/100%25.png',
+    );
+    assert.equal(workspace.status, 200);
+    assert.equal(workspace.body.toString('utf8'), 'percent-png');
+
+    const snap = await jsonRequest(port, 'POST', '/api/projects/demo/snap', {
+      label: 'percent-name',
+    });
+    assert.equal(snap.status, 201);
+    const snapId = (snap.data as { id: string }).id;
+    const historical = await rawRequest(
+      port,
+      'GET',
+      `/api/projects/demo/snapshots/${snapId}/asset?path=${encodeURIComponent('assets/images/100%.png')}`,
+    );
+    assert.equal(historical.status, 200);
+    assert.equal(historical.body.toString('utf8'), 'percent-png');
+  });
+
+  it('refuses workspace symlinks that resolve into .vf', async () => {
+    const linkDir = path.join(demoRoot, 'assets', 'images');
+    fs.mkdirSync(linkDir, { recursive: true });
+    const link = path.join(linkDir, 'link.json');
+    fs.symlinkSync('../../.vf/project.json', link);
+    try {
+      const leaked = await rawRequest(
+        port,
+        'GET',
+        '/api/projects/demo/files/assets/images/link.json',
+      );
+      assert.ok([400, 403].includes(leaked.status));
+      const body = leaked.body.toString('utf8');
+      assert.doesNotMatch(body, /workflowCommit/);
+      assert.doesNotMatch(body, /headSnapshotId/);
+    } finally {
+      fs.rmSync(link, { force: true });
+    }
+  });
+});
+
+function writeAcceptanceMockConfig(homeDir: string): void {
+  writeRel(
+    homeDir,
+    'config.json',
+    `${JSON.stringify(
+      {
+        defaultAgent: 'mock',
+        agents: {
+          mock: {
+            cmd: process.execPath,
+            args: [
+              MOCK_AGENT,
+              '--prompt',
+              '{{prompt}}',
+              '--write-outputs-from-prompt',
+              '--stdout',
+              'mock: working\n',
+              '--chunk-delay-ms',
+              '5',
+            ],
+          },
+          slow: {
+            cmd: process.execPath,
+            args: [
+              MOCK_AGENT,
+              '--linger',
+              '--sleep-ms',
+              '30000',
+              '--stdout',
+              'slow: started\n',
+            ],
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
+describe('vf gui acceptance run from empty research', { concurrency: 1 }, () => {
+  let homeDir = '';
+  let engine: VideoFlowEngineImpl;
+  let handle: GuiServerHandle;
+  let port = 0;
+  let demoRoot = '';
+
+  before(async () => {
+    homeDir = makeTempDir('vf-gui-accept-');
+    writeAcceptanceMockConfig(homeDir);
+    engine = createEngine({ homeDir, repoDir: REPO_DIR });
+    await engine.initProject('demo', 'animated-explainer');
+    demoRoot = projectDir(homeDir, 'demo');
+    handle = await startGuiServer({
+      engine,
+      host: '127.0.0.1',
+      port: 0,
+      publicDir: PUBLIC_DIR,
+      selectedProjectId: 'demo',
+    });
+    port = handle.port;
+  });
+
+  after(async () => {
+    await handle.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  it('keeps an empty brief and refuses Next before mock writes outputs', async () => {
+    assert.equal(fs.readFileSync(path.join(demoRoot, 'brief.txt'), 'utf8'), '');
+    const next = await jsonRequest(port, 'POST', '/api/projects/demo/next', {});
+    assert.equal(next.status, 400);
+    const error = String((next.data as { error?: string }).error ?? '');
+    assert.match(error, /Stage "research" is missing outputs/);
+    assert.match(error, /metadata\/research\.json/);
+    assert.match(error, /metadata\/proposal\.json/);
+    assert.equal(fs.existsSync(path.join(demoRoot, 'metadata/research.json')), false);
+    assert.equal(fs.existsSync(path.join(demoRoot, 'metadata/proposal.json')), false);
+  });
+
+  it('advances research then script from an empty brief with 生成当前阶段产物', async () => {
+    const started = await jsonRequest(port, 'POST', '/api/projects/demo/runs', {
+      instruction: '生成当前阶段产物',
+      agent: 'mock',
+    });
+    assert.equal(started.status, 202);
+    const runId = (started.data as { runId: string }).runId;
+    const events = await collectSse(
+      port,
+      `/api/projects/demo/runs/${runId}/events`,
+      (seen) => seen.some((event) => event.event === 'done' || event.event === 'error'),
+    );
+    const done = events.find((event) => event.event === 'done');
+    assert.ok(done);
+    const payload = done.data as {
+      autoAdvanced: boolean;
+      currentStage: string;
+      exitCode: number;
+      outputs: { satisfied: boolean };
+    };
+    assert.equal(payload.exitCode, 0);
+    assert.equal(payload.autoAdvanced, true);
+    assert.equal(payload.currentStage, 'script');
+    assert.equal(payload.outputs.satisfied, true);
+    assert.equal(
+      fs.readFileSync(path.join(demoRoot, 'metadata/research.json'), 'utf8'),
+      'generated by mock-agent\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(demoRoot, 'metadata/proposal.json'), 'utf8'),
+      'generated by mock-agent\n',
+    );
+
+    const second = await jsonRequest(port, 'POST', '/api/projects/demo/runs', {
+      instruction: '生成当前阶段产物',
+      agent: 'mock',
+    });
+    assert.equal(second.status, 202);
+    const secondId = (second.data as { runId: string }).runId;
+    const secondEvents = await collectSse(
+      port,
+      `/api/projects/demo/runs/${secondId}/events`,
+      (seen) => seen.some((event) => event.event === 'done' || event.event === 'error'),
+    );
+    const secondDone = secondEvents.find((event) => event.event === 'done');
+    assert.ok(secondDone);
+    const secondPayload = secondDone.data as {
+      autoAdvanced: boolean;
+      currentStage: string;
+      exitCode: number;
+    };
+    assert.equal(secondPayload.exitCode, 0);
+    assert.equal(secondPayload.autoAdvanced, false);
+    assert.equal(secondPayload.currentStage, 'script');
+    assert.equal(
+      fs.readFileSync(path.join(demoRoot, 'metadata/script.json'), 'utf8'),
+      'generated by mock-agent\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(demoRoot, 'metadata/scene_plan.json'), 'utf8'),
+      'generated by mock-agent\n',
+    );
+
+    const next = await jsonRequest(port, 'POST', '/api/projects/demo/next', {});
+    assert.equal(next.status, 200);
+    assert.equal(
+      (next.data as { currentStage: string }).currentStage,
+      'assets',
+    );
+  });
+
+  it('rejects Next while a mock run is still in flight', async () => {
+    const slow = await jsonRequest(port, 'POST', '/api/projects/demo/runs', {
+      instruction: 'linger',
+      agent: 'slow',
+    });
+    assert.equal(slow.status, 202);
+    const slowId = (slow.data as { runId: string }).runId;
+    await collectSse(
+      port,
+      `/api/projects/demo/runs/${slowId}/events`,
+      (seen) =>
+        seen.some(
+          (event) =>
+            event.event === 'chunk' &&
+            String((event.data as { text?: string }).text ?? '').includes('READY'),
+        ),
+    );
+    const blocked = await jsonRequest(port, 'POST', '/api/projects/demo/next', {});
+    assert.equal(blocked.status, 409);
+    const aborted = await jsonRequest(
+      port,
+      'POST',
+      `/api/projects/demo/runs/${slowId}/abort`,
+      {},
+    );
+    assert.equal(aborted.status, 200);
+    await collectSse(
+      port,
+      `/api/projects/demo/runs/${slowId}/events`,
+      (seen) => seen.some((event) => event.event === 'done' || event.event === 'error'),
+    );
+  });
+});

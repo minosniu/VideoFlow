@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VideoFlow</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <div>
+          <h1>VideoFlow</h1>
+          <p class="muted">Local workflow, snapshots, and CAS</p>
+        </div>
+      </div>
+      <div class="topbar-controls">
+        <label>
+          Project
+          <select id="project-select"></select>
+        </label>
+        <button type="button" id="refresh-btn" class="ghost">Refresh</button>
+      </div>
+    </header>
+
+    <p id="status-banner" class="banner" hidden></p>
+
+    <main class="layout">
+      <section id="view-progress" class="panel" aria-labelledby="progress-title">
+        <header class="panel-head">
+          <h2 id="progress-title">Stage progress</h2>
+          <span id="progress-meta" class="muted"></span>
+        </header>
+        <ol id="stage-list" class="stage-list"></ol>
+        <div id="output-checks" class="checks"></div>
+        <form id="snap-form" class="row">
+          <input
+            id="snap-label"
+            type="text"
+            placeholder="Snapshot label"
+            autocomplete="off"
+          />
+          <button type="submit">Snapshot</button>
+          <button type="button" id="next-btn" class="primary">Next / approve gate</button>
+        </form>
+      </section>
+
+      <section id="view-terminal" class="panel" aria-labelledby="terminal-title">
+        <header class="panel-head">
+          <h2 id="terminal-title">Web runner</h2>
+          <label>
+            Agent
+            <select id="agent-select"></select>
+          </label>
+        </header>
+        <textarea
+          id="instruction"
+          rows="3"
+          placeholder="Instruction for the current stage"
+        ></textarea>
+        <div class="row">
+          <button type="button" id="run-btn" class="primary">Run</button>
+          <button type="button" id="abort-btn" disabled>Abort</button>
+        </div>
+        <pre id="run-log" class="log" aria-live="polite"></pre>
+      </section>
+
+      <section id="view-files" class="panel" aria-labelledby="files-title">
+        <header class="panel-head">
+          <h2 id="files-title">Assets &amp; artifacts</h2>
+        </header>
+        <div class="split">
+          <ul id="file-list" class="file-list"></ul>
+          <div id="file-preview" class="preview empty">Select a file to preview.</div>
+        </div>
+      </section>
+
+      <section id="view-snapshots" class="panel" aria-labelledby="snaps-title">
+        <header class="panel-head">
+          <h2 id="snaps-title">Snapshots</h2>
+        </header>
+        <ul id="snapshot-list" class="snap-list"></ul>
+      </section>
+    </main>
+
+    <div id="checkout-modal" class="modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="checkout-title">
+        <header class="panel-head">
+          <h2 id="checkout-title">Checkout</h2>
+          <button type="button" id="checkout-cancel" class="ghost">Close</button>
+        </header>
+        <p id="checkout-dirty" class="warn" hidden>
+          Workspace is dirty. Snapshot first, or confirm with force.
+        </p>
+        <div class="row">
+          <button type="button" id="exact-align-btn">Exact align</button>
+          <label class="inline">
+            <input type="checkbox" id="checkout-force" />
+            Force dirty checkout
+          </label>
+        </div>
+        <ul id="diff-list" class="diff-list"></ul>
+        <div class="row end">
+          <button type="button" id="checkout-confirm" class="primary">Confirm checkout</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
