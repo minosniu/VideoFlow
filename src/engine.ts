@@ -95,6 +95,14 @@ const PROJECT_LAYOUT = [
   path.join('.vf', 'snapshots'),
 ] as const;
 
+/** Seeded so research can run without a blank brief. Workflow stage 1 reads this file. */
+export const DEFAULT_PROJECT_BRIEF =
+  'Topic: How content-addressed storage (CAS) stores video project files\n' +
+  'Audience: software engineers\n' +
+  'Length: 60 seconds\n' +
+  'Language: English\n' +
+  'Must cover: content hashes, deduplication, immutable objects\n';
+
 /** Empty/invalid lock files newer than this are treated as a live writer, not stale. */
 export const STALE_PENDING_MS = 2_000;
 
@@ -443,7 +451,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     }
     const briefPath = path.join(dir, 'brief.txt');
     if (!fs.existsSync(briefPath)) {
-      fs.writeFileSync(briefPath, '');
+      fs.writeFileSync(briefPath, DEFAULT_PROJECT_BRIEF);
     }
 
     const now = new Date().toISOString();

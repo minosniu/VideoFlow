@@ -480,6 +480,16 @@ export class GuiApp {
     assertProjectId(projectId);
     const body = await readJsonBody(req);
 
+    if (
+      (rest === 'next' || rest === 'snap' || rest === 'checkout') &&
+      this.runsByProject.has(projectId)
+    ) {
+      sendJson(res, 409, {
+        error: `Project "${projectId}" already has a running Agent CLI process.`,
+      });
+      return;
+    }
+
     if (rest === 'next') {
       const result = await this.engine.advanceStage(projectId);
       sendJson(res, 200, result);
