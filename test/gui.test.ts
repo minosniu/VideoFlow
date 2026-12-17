@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { hashFile } from '../src/cas.js';
 import { parseArgs, runCli } from '../src/cli.js';
 import { createEngine, type VideoFlowEngineImpl } from '../src/engine.js';
 import {
@@ -14,9 +15,15 @@ import {
 } from '../src/gui/range.js';
 import {
   startGuiServer,
+  type GuiBudgetEvaluator,
   type GuiServerHandle,
 } from '../src/gui/server.js';
-import type { CasDigest } from '../src/types.js';
+import {
+  deriveScenePlan,
+  parseSmokeScript,
+  writeScriptArtifacts,
+} from '../src/local-script.js';
+import type { CasDigest, IncrementalBudgetPreview } from '../src/types.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const CLT_GIT_BIN = '/Library/Developer/CommandLineTools/usr/bin';
@@ -900,5 +907,368 @@ describe('vf gui acceptance run from empty research', { concurrency: 1 }, () => 
       `/api/projects/demo/runs/${slowId}/events`,
       (seen) => seen.some((event) => event.event === 'done' || event.event === 'error'),
     );
+  });
+});
+
+describe('T11 storyboard, natural language edits, budget refusals, and rollback', () => {
+  let homeDir: string;
+  let engine: VideoFlowEngineImpl;
+  let handle: GuiServerHandle;
+  let port: number;
+  let projId: string;
+  let projDir: string;
+  let budgetMode: 'uncapped' | 'allow2' | 'block3' | 'unknown' = 'uncapped';
+
+  const mockBudgetEvaluator: GuiBudgetEvaluator = ({ preview }) => {
+    const affected = preview.steps.filter((s) => s.action !== 'reuse');
+    const items = affected.map((s) => ({
+      nodeId: s.nodeId,
+      estimate: budgetMode === 'unknown' ? null : 500_000,
+    }));
+    if (budgetMode === 'uncapped') {
+      return {
+        currency: 'CNY',
+        limit: null,
+        spent: 0,
+        reserved: 0,
+        available: null,
+        estimate: 0,
+        allowed: true,
+        code: null,
+        items: [],
+      };
+    }
+    const limit = 10_000_000;
+    const spent = 8_000_000;
+    const available = 2_000_000;
+    if (budgetMode === 'allow2') {
+      return {
+        currency: 'CNY',
+        limit,
+        spent,
+        reserved: 0,
+        available,
+        estimate: 2_000_000,
+        allowed: true,
+        code: null,
+        items,
+      };
+    }
+    if (budgetMode === 'block3') {
+      return {
+        currency: 'CNY',
+        limit,
+        spent,
+        reserved: 0,
+        available,
+        estimate: 3_000_000,
+        allowed: false,
+        code: 'BUDGET_EXCEEDED',
+        items,
+      };
+    }
+    return {
+      currency: 'CNY',
+      limit,
+      spent,
+      reserved: 0,
+      available,
+      estimate: null,
+      allowed: false,
+      code: 'PRICE_UNKNOWN',
+      items,
+    };
+  };
+
+  before(async () => {
+    homeDir = makeTempDir('vf-gui-t11-');
+    writeMockConfig(homeDir);
+    engine = createEngine({ homeDir, repoDir: REPO_DIR });
+    projId = 't11-demo';
+    await engine.initProject(projId, 'animated-explainer');
+    projDir = projectDir(homeDir, projId);
+    fs.writeFileSync(path.join(projDir, 'brief.txt'), '太阳系五镜头科普\n', 'utf8');
+    const scriptJson = JSON.stringify({
+      topic: '太阳系五镜头科普',
+      scenes: [
+        { id: 'scene_01', narration: '第一镜头：太阳系诞生。', visual: '金色星云旋转', duration_ms: 800, asset_id: 'still_sun' },
+        { id: 'scene_02', narration: '第二镜头：水星与金星。', visual: '炽热岩质行星', duration_ms: 800, asset_id: 'still_sky' },
+        { id: 'scene_03', narration: '第三镜头：蓝色地球白天。', visual: '阳光下的蓝海与白云', duration_ms: 800, asset_id: 'still_earth' },
+        { id: 'scene_04', narration: '第四镜头：红色火星。', visual: '红色沙丘与峡谷', duration_ms: 800, asset_id: 'still_sun' },
+        { id: 'scene_05', narration: '第五镜头：遥远木星。', visual: '巨型气态行星风暴', duration_ms: 800, asset_id: 'still_sky' },
+      ],
+    });
+    const script = parseSmokeScript(scriptJson, { minScenes: 2, maxScenes: 5 });
+    const plan = deriveScenePlan(script);
+    writeScriptArtifacts(projDir, script, plan);
+    await engine.createSnapshot(projId, 'base-5-shots');
+    const initPrev = await engine.previewIncremental(projId, {});
+    await engine.executeIncremental(projId, {}, initPrev.digest);
+    handle = await startGuiServer({
+      engine,
+      port: 0,
+      publicDir: PUBLIC_DIR,
+      selectedProjectId: projId,
+      evaluateBudget: mockBudgetEvaluator,
+    });
+    port = handle.port;
+  });
+
+  after(async () => {
+    await handle.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  it('returns ordered storyboard shots with thumbnails, clips, and final video Range URLs', async () => {
+    const res = await jsonRequest(port, 'GET', `/api/projects/${projId}/storyboard`);
+    assert.equal(res.status, 200);
+    const data = res.data as {
+      projectId: string;
+      finalVideoUrl: string | null;
+      shots: Array<{
+        index: number;
+        id: string;
+        narration: string;
+        visual: string;
+        thumbnailUrl: string | null;
+        clipUrl: string | null;
+        audioUrl: string | null;
+      }>;
+    };
+    assert.equal(data.projectId, projId);
+    assert.equal(data.shots.length, 5);
+    assert.equal(data.shots[2]?.index, 3);
+    assert.equal(data.shots[2]?.id, 'scene_03');
+    assert.ok(data.finalVideoUrl && data.finalVideoUrl.includes('/snapshots/'));
+    assert.ok(data.shots[2]?.thumbnailUrl && data.shots[2].thumbnailUrl.includes('scene_03'));
+    assert.ok(data.shots[2]?.clipUrl && data.shots[2].clipUrl.includes('scene_03'));
+  });
+
+  it('rejects ambiguous, conflicting, unknown shot ID, and unsupported field instructions with zero writes', async () => {
+    const snapsBefore = engine.listSnapshots(projId).length;
+    const headBefore = (await engine.getProjectState(projId)).metadata.headSnapshotId;
+
+    const badCases = [
+      { instruction: '改为夜景' }, // ambiguous: no shot
+      { instruction: '第一和第二镜头改为夜景' }, // multiple shots
+      { instruction: '所有镜头改为夜景' }, // all shots
+      { instruction: '第三镜头改为夜景', selectedShotId: 'scene_01' }, // conflicting
+      { instruction: '第99镜头改为夜景' }, // out of range
+      { instruction: '改为夜景', selectedShotId: 'scene_99' }, // unknown ID
+      { instruction: '第三镜头旁白改为测试' }, // unsupported field
+    ];
+
+    for (const payload of badCases) {
+      const res = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, payload);
+      assert.equal(res.status, 400, `Expected 400 for ${JSON.stringify(payload)}`);
+    }
+
+    assert.equal(engine.listSnapshots(projId).length, snapsBefore);
+    assert.equal((await engine.getProjectState(projId)).metadata.headSnapshotId, headBefore);
+  });
+
+  it('previews "第三镜头改为夜景" with minimal scope and revokes on cancel without writing', async () => {
+    budgetMode = 'uncapped';
+    const snapsBefore = engine.listSnapshots(projId).length;
+
+    const prev = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为夜景',
+    });
+    assert.equal(prev.status, 200);
+    const data = prev.data as {
+      previewId: string;
+      indexStatus: string;
+      diff: { shotId: string; shotIndex: number; after: string };
+      steps: Array<{ nodeId: string; action: string }>;
+    };
+    assert.equal(data.diff.shotId, 'scene_03');
+    assert.equal(data.diff.shotIndex, 3);
+    assert.equal(data.diff.after, '夜景');
+    assert.equal(data.indexStatus, 'valid');
+
+    const active = data.steps.filter((s) => s.action !== 'reuse');
+    const rebuildIds = active.filter((s) => s.action === 'rebuild').map((s) => s.nodeId).sort();
+    const conditionalIds = active.filter((s) => s.action === 'conditional').map((s) => s.nodeId).sort();
+    assert.deepEqual(rebuildIds, ['image:scene_03', 'manifest']);
+    assert.deepEqual(conditionalIds, ['clip:scene_03', 'compose']);
+
+    // Cancel revokes previewId
+    const cancelled = await jsonRequest(
+      port,
+      'POST',
+      `/api/projects/${projId}/edits/${data.previewId}/cancel`,
+      {},
+    );
+    assert.equal(cancelled.status, 200);
+
+    const confirmRevoked = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId: data.previewId,
+    });
+    assert.equal(confirmRevoked.status, 409);
+    assert.equal((confirmRevoked.data as { code?: string }).code, 'PREVIEW_REVOKED');
+    assert.equal(engine.listSnapshots(projId).length, snapsBefore);
+  });
+
+  it('blocks BUDGET_EXCEEDED (estimate 3 > available 2) and PRICE_UNKNOWN (null) with zero writes, and allows estimate 2', async () => {
+    const snapsBefore = engine.listSnapshots(projId).length;
+
+    // Block 3 (CNY 10 limit, 8 spent, 3 estimate)
+    budgetMode = 'block3';
+    const prevBlock = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为夜景',
+    });
+    assert.equal(prevBlock.status, 200);
+    const blockData = prevBlock.data as { previewId: string; budget: IncrementalBudgetPreview };
+    assert.equal(blockData.budget.allowed, false);
+    assert.equal(blockData.budget.code, 'BUDGET_EXCEEDED');
+
+    const confBlock = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId: blockData.previewId,
+    });
+    assert.equal(confBlock.status, 409);
+    assert.equal((confBlock.data as { code?: string }).code, 'BUDGET_EXCEEDED');
+
+    // Block unknown estimate
+    budgetMode = 'unknown';
+    const prevUnknown = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为夜景',
+    });
+    assert.equal(prevUnknown.status, 200);
+    const unknownData = prevUnknown.data as { previewId: string; budget: IncrementalBudgetPreview };
+    assert.equal(unknownData.budget.allowed, false);
+    assert.equal(unknownData.budget.code, 'PRICE_UNKNOWN');
+
+    const confUnknown = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId: unknownData.previewId,
+    });
+    assert.equal(confUnknown.status, 409);
+    assert.equal((confUnknown.data as { code?: string }).code, 'PRICE_UNKNOWN');
+    assert.equal(engine.listSnapshots(projId).length, snapsBefore);
+
+    // Allow 2 + test duplicate submit deduplication + verify hashes + rollback
+    budgetMode = 'allow2';
+    const origMp4Hash = await hashFile(path.join(projDir, 'renders', 'final.mp4'));
+    const origShot1Hash = await hashFile(path.join(projDir, 'assets', 'generated', 'scene_01_still_sun.ppm'));
+    const origWav3Hash = await hashFile(path.join(projDir, 'assets', 'audio', 'scene_03.wav'));
+
+    const prevAllow = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为夜景',
+    });
+    assert.equal(prevAllow.status, 200);
+    const allowData = prevAllow.data as {
+      previewId: string;
+      headSnapshotId: string;
+      budget: IncrementalBudgetPreview;
+    };
+    assert.equal(allowData.budget.allowed, true);
+
+    const [conf1, conf2] = await Promise.all([
+      jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+        previewId: allowData.previewId,
+      }),
+      jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+        previewId: allowData.previewId,
+      }),
+    ]);
+    assert.equal(conf1.status, 202);
+    assert.equal(conf2.status, 202);
+    const runId1 = (conf1.data as { runId: string }).runId;
+    const runId2 = (conf2.data as { runId: string }).runId;
+    assert.equal(runId1, runId2);
+
+    const events = await collectSse(
+      port,
+      `/api/projects/${projId}/runs/${runId1}/events`,
+      (seen) => seen.some((e) => e.event === 'done' || e.event === 'error'),
+    );
+    const doneEv = events.find((e) => e.event === 'done');
+    assert.ok(doneEv, `Expected done SSE event, got ${JSON.stringify(events)}`);
+
+    const newMp4Hash = await hashFile(path.join(projDir, 'renders', 'final.mp4'));
+    const newShot1Hash = await hashFile(path.join(projDir, 'assets', 'generated', 'scene_01_still_sun.ppm'));
+    const newWav3Hash = await hashFile(path.join(projDir, 'assets', 'audio', 'scene_03.wav'));
+    assert.notEqual(newMp4Hash, origMp4Hash);
+    assert.equal(newShot1Hash, origShot1Hash);
+    assert.equal(newWav3Hash, origWav3Hash);
+
+    // Rollback to baseSnapshotId via checkout API
+    const diffRes = await jsonRequest(
+      port,
+      'GET',
+      `/api/projects/${projId}/snapshots/${allowData.headSnapshotId}/diff`,
+    );
+    assert.equal(diffRes.status, 200);
+    const targetSnap = (diffRes.data as { target: { assets: Record<string, CasDigest> } }).target;
+    const checkoutRes = await jsonRequest(port, 'POST', `/api/projects/${projId}/checkout`, {
+      targetSnapId: allowData.headSnapshotId,
+      targetAssets: targetSnap.assets,
+      force: false,
+    });
+    assert.equal(checkoutRes.status, 200);
+
+    const restoredMp4Hash = await hashFile(path.join(projDir, 'renders', 'final.mp4'));
+    assert.equal(restoredMp4Hash, origMp4Hash);
+  });
+
+  it('emits STALE_PLAN on confirm if HEAD changes after preview', async () => {
+    budgetMode = 'uncapped';
+    const prev = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为星空夜景',
+    });
+    assert.equal(prev.status, 200);
+    const previewId = (prev.data as { previewId: string }).previewId;
+
+    // Advance HEAD with a user snapshot so digest mismatches
+    const snap = await jsonRequest(port, 'POST', `/api/projects/${projId}/snap`, {
+      label: 'intervening-snap',
+    });
+    assert.equal(snap.status, 201);
+
+    const conf = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId,
+    });
+    assert.equal(conf.status, 202);
+    const runId = (conf.data as { runId: string }).runId;
+    const events = await collectSse(
+      port,
+      `/api/projects/${projId}/runs/${runId}/events`,
+      (seen) => seen.some((e) => e.event === 'done' || e.event === 'error'),
+    );
+    const errEv = events.find((e) => e.event === 'error');
+    assert.ok(errEv, `Expected error SSE event, got ${JSON.stringify(events)}`);
+    assert.equal((errEv.data as { code?: string }).code, 'STALE_PLAN');
+  });
+
+  it('surfaces L7 untrusted index risk summary including voice rebuild count', async () => {
+    budgetMode = 'uncapped';
+    // Create a legacy project with only a user snapshot (no engine provenance / dependency index)
+    const legacyId = 't11-legacy';
+    await engine.initProject(legacyId, 'animated-explainer');
+    const legacyDir = projectDir(homeDir, legacyId);
+    fs.writeFileSync(path.join(legacyDir, 'brief.txt'), '旧工程测试\n', 'utf8');
+    const legacyScriptJson = JSON.stringify({
+      topic: '旧工程测试',
+      scenes: [
+        { id: 'scene_01', narration: '镜头一。', visual: '蓝天', duration_ms: 800, asset_id: 'still_sky' },
+        { id: 'scene_02', narration: '镜头二。', visual: '太阳', duration_ms: 800, asset_id: 'still_sun' },
+        { id: 'scene_03', narration: '镜头三。', visual: '地球', duration_ms: 800, asset_id: 'still_earth' },
+      ],
+    });
+    const legacyScript = parseSmokeScript(legacyScriptJson, { minScenes: 2, maxScenes: 5 });
+    writeScriptArtifacts(legacyDir, legacyScript, deriveScenePlan(legacyScript));
+    await engine.createSnapshot(legacyId, 'legacy-user-snap');
+
+    const prev = await jsonRequest(port, 'POST', `/api/projects/${legacyId}/edits/preview`, {
+      instruction: '第三镜头改为夜景',
+    });
+    assert.equal(prev.status, 200);
+    const data = prev.data as {
+      indexStatus: string;
+      riskSummary: { l7Risk: boolean; voiceCount: number; affectedSteps: number };
+    };
+    assert.equal(data.indexStatus, 'untrusted');
+    assert.equal(data.riskSummary.l7Risk, true);
+    assert.equal(data.riskSummary.voiceCount, 3);
+    assert.equal(data.riskSummary.affectedSteps, 12);
   });
 });

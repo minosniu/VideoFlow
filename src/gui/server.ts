@@ -14,6 +14,7 @@ import {
   SnapshotNotFoundError,
   VideoFlowError,
 } from '../errors.js';
+import { loadEffectiveScriptReadOnly } from '../incremental.js';
 import {
   assertCasDigest,
   assertPosixRelativePath,
@@ -29,15 +30,38 @@ import {
 import type {
   AssetDiffEntry,
   CasDigest,
+  IncrementalBudgetPreview,
+  IncrementalEditRequest,
+  IncrementalExecuteResult,
+  IncrementalIndexStatus,
+  IncrementalPlannedStep,
+  IncrementalPreview,
   ProjectStateView,
   RunStageResult,
+  Snapshot,
 } from '../types.js';
+import {
+  parseNaturalLanguageShotEdit,
+  type ParsedShotVisualEdit,
+} from './edit-parser.js';
 import { mimeFromPath, streamFileRange } from './range.js';
 
 export const DEFAULT_GUI_HOST = '127.0.0.1';
 export const DEFAULT_GUI_PORT = 3456;
 const JSON_BODY_LIMIT = 1_048_576;
+const PREVIEW_TTL_MS = 10 * 60 * 1000;
 const PREVIEW_PREFIXES = ['metadata/', 'assets/', 'renders/'] as const;
+
+export interface GuiBudgetEvaluatorContext {
+  projectId: string;
+  edit: IncrementalEditRequest;
+  preview: IncrementalPreview;
+  phase: 'preview' | 'confirm';
+}
+
+export type GuiBudgetEvaluator = (
+  ctx: GuiBudgetEvaluatorContext,
+) => IncrementalBudgetPreview | Promise<IncrementalBudgetPreview>;
 
 export interface GuiServerOptions {
   engine: VideoFlowEngineImpl;
@@ -45,6 +69,7 @@ export interface GuiServerOptions {
   port?: number;
   publicDir?: string;
   selectedProjectId?: string;
+  evaluateBudget?: GuiBudgetEvaluator;
 }
 
 export interface GuiServerHandle {
@@ -54,13 +79,68 @@ export interface GuiServerHandle {
   close: () => Promise<void>;
 }
 
+export interface StructuredErrorPayload {
+  error: string;
+  message: string;
+  code?: string;
+  budget?: IncrementalBudgetPreview;
+  nodeId?: string;
+  step?: string;
+  shotId?: string;
+}
+
 interface RunSession {
   runId: string;
   projectId: string;
+  kind: 'agent' | 'incremental';
   abort: AbortController;
   chunks: Array<{ stream: 'stdout' | 'stderr'; text: string }>;
   clients: Set<ServerResponse>;
-  done: { event: 'done'; data: RunStageResult } | { event: 'error'; data: { message: string } } | null;
+  done:
+    | { event: 'done'; data: RunStageResult | { kind: 'incremental'; result: IncrementalExecuteResult } }
+    | { event: 'error'; data: StructuredErrorPayload }
+    | null;
+}
+
+interface EditRiskSummary {
+  indexStatus: IncrementalIndexStatus;
+  affectedSteps: number;
+  affectedShots: string[];
+  voiceSteps: Array<{ nodeId: string; shotId?: string; action: string }>;
+  voiceCount: number;
+  l7Risk: boolean;
+}
+
+interface EditPreviewRecord {
+  previewId: string;
+  projectId: string;
+  instruction: string;
+  parsed: ParsedShotVisualEdit;
+  headSnapshotId: string | null;
+  digest: CasDigest;
+  indexStatus: IncrementalIndexStatus;
+  steps: IncrementalPlannedStep[];
+  warnings: string[];
+  riskSummary: EditRiskSummary;
+  budget?: IncrementalBudgetPreview;
+  createdAt: number;
+  expiresAt: number;
+  state: 'pending' | 'claimed' | 'revoked';
+  runId?: string;
+}
+
+interface StoryboardShotView {
+  index: number;
+  id: string;
+  narration: string;
+  visual: string;
+  durationMs: number;
+  startMs: number;
+  endMs: number;
+  thumbnailUrl: string | null;
+  thumbnailMime: string | null;
+  clipUrl: string | null;
+  audioUrl: string | null;
 }
 
 interface DiffEntryView extends AssetDiffEntry {
@@ -99,14 +179,20 @@ function errorStatus(err: unknown): number {
     return 400;
   }
   if (err instanceof VideoFlowError) {
-    if (err.code === 'DIRTY_WORKSPACE') {
+    if (
+      err.code === 'DIRTY_WORKSPACE' ||
+      err.code === 'PROJECT_COMPLETED' ||
+      err.code === 'STALE_PLAN' ||
+      err.code === 'BUDGET_EXCEEDED' ||
+      err.code === 'PRICE_UNKNOWN' ||
+      err.code === 'RECONCILIATION_REQUIRED' ||
+      err.code === 'PREVIEW_REVOKED' ||
+      err.code === 'CONCURRENT_RUN'
+    ) {
       return 409;
     }
     if (err.code === 'MISSING_OUTPUTS' || err.code === 'VALIDATION' || err.code === 'INVALID_ID') {
       return 400;
-    }
-    if (err.code === 'PROJECT_COMPLETED') {
-      return 409;
     }
     return 400;
   }
@@ -123,12 +209,76 @@ function errorMessage(err: unknown): string {
   return String(err);
 }
 
+function buildErrorPayload(err: unknown): StructuredErrorPayload {
+  const message = errorMessage(err);
+  const payload: StructuredErrorPayload = {
+    error: message,
+    message,
+  };
+  if (err instanceof VideoFlowError) {
+    payload.code = err.code;
+  }
+  if (typeof err === 'object' && err !== null) {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.code === 'string' && payload.code === undefined) {
+      payload.code = rec.code;
+    }
+    if (isRecord(rec.budget)) {
+      payload.budget = rec.budget as unknown as IncrementalBudgetPreview;
+    }
+    if (typeof rec.nodeId === 'string') {
+      payload.nodeId = rec.nodeId;
+    }
+    if (typeof rec.step === 'string') {
+      payload.step = rec.step;
+    }
+    if (typeof rec.shotId === 'string') {
+      payload.shotId = rec.shotId;
+    }
+  }
+  return payload;
+}
+
+function createBudgetRefusalError(
+  budget: IncrementalBudgetPreview,
+  steps: IncrementalPlannedStep[],
+): VideoFlowError {
+  const code = budget.code ?? (budget.estimate === null ? 'PRICE_UNKNOWN' : 'BUDGET_EXCEEDED');
+  const firstBillable = budget.items[0];
+  const matchedStep = firstBillable
+    ? steps.find((s) => s.nodeId === firstBillable.nodeId)
+    : undefined;
+  const message =
+    code === 'PRICE_UNKNOWN'
+      ? 'Estimate unavailable under an active budget. Paid work is blocked.'
+      : code === 'RECONCILIATION_REQUIRED'
+        ? 'Pending reconciliation is required before starting paid work.'
+        : 'Estimated cost exceeds the remaining project budget.';
+  const err = new VideoFlowError(message, 4, code) as VideoFlowError & {
+    budget?: IncrementalBudgetPreview;
+    nodeId?: string;
+    step?: string;
+    shotId?: string;
+  };
+  err.budget = budget;
+  if (matchedStep) {
+    err.nodeId = matchedStep.nodeId;
+    err.step = matchedStep.step;
+    if (matchedStep.shotId !== undefined) {
+      err.shotId = matchedStep.shotId;
+    }
+  } else if (firstBillable) {
+    err.nodeId = firstBillable.nodeId;
+  }
+  return err;
+}
+
 function sendError(res: ServerResponse, err: unknown): void {
   if (res.headersSent) {
     res.end();
     return;
   }
-  sendJson(res, errorStatus(err), { error: errorMessage(err) });
+  sendJson(res, errorStatus(err), buildErrorPayload(err));
 }
 
 function requestPath(req: IncomingMessage): { pathname: string; search: string } {
@@ -257,15 +407,18 @@ export class GuiApp {
   readonly engine: VideoFlowEngineImpl;
   readonly publicDir: string;
   readonly selectedProjectId: string | null;
+  readonly evaluateBudget: GuiBudgetEvaluator | undefined;
   host: string;
   port: number;
   private readonly runs = new Map<string, RunSession>();
   private readonly runsByProject = new Map<string, string>();
+  private readonly editPreviews = new Map<string, EditPreviewRecord>();
 
   constructor(options: GuiServerOptions) {
     this.engine = options.engine;
     this.publicDir = options.publicDir ?? defaultPublicDir();
     this.selectedProjectId = options.selectedProjectId ?? null;
+    this.evaluateBudget = options.evaluateBudget;
     this.host = options.host ?? DEFAULT_GUI_HOST;
     this.port = options.port ?? DEFAULT_GUI_PORT;
   }
@@ -444,6 +597,12 @@ export class GuiApp {
       return;
     }
 
+    if (rest === 'storyboard') {
+      const storyboard = await this.buildStoryboard(projectId);
+      sendJson(res, 200, storyboard);
+      return;
+    }
+
     if (rest === 'files') {
       sendJson(res, 200, { files: this.listPreviewFiles(projectId) });
       return;
@@ -520,6 +679,45 @@ export class GuiApp {
       return;
     }
 
+    if (rest === 'edits/preview') {
+      if (!isRecord(body)) {
+        throw new VideoFlowError('JSON object body is required.', 4, 'VALIDATION');
+      }
+      const instruction = requireString(body, 'instruction');
+      const selectedShotId =
+        typeof body.selectedShotId === 'string' && body.selectedShotId.trim().length > 0
+          ? body.selectedShotId.trim()
+          : undefined;
+      const response = await this.handleEditPreview(projectId, instruction, selectedShotId);
+      sendJson(res, 200, response);
+      return;
+    }
+
+    const cancelEditMatch = /^edits\/([^/]+)\/cancel$/.exec(rest);
+    if (cancelEditMatch) {
+      const previewId = cancelEditMatch[1] ?? '';
+      const record = this.editPreviews.get(previewId);
+      if (!record || record.projectId !== projectId) {
+        sendJson(res, 404, { error: `Preview "${previewId}" was not found.`, message: `Preview "${previewId}" was not found.` });
+        return;
+      }
+      if (record.state === 'pending') {
+        record.state = 'revoked';
+      }
+      sendJson(res, 200, { ok: true, previewId, revoked: record.state === 'revoked' });
+      return;
+    }
+
+    if (rest === 'edits/confirm') {
+      if (!isRecord(body)) {
+        throw new VideoFlowError('JSON object body is required.', 4, 'VALIDATION');
+      }
+      const previewId = requireString(body, 'previewId');
+      const response = await this.handleEditConfirm(projectId, previewId);
+      sendJson(res, 202, response);
+      return;
+    }
+
     if (rest === 'runs') {
       if (!isRecord(body)) {
         throw new VideoFlowError('JSON object body is required.', 4, 'VALIDATION');
@@ -531,6 +729,8 @@ export class GuiApp {
       if (this.runsByProject.has(projectId)) {
         sendJson(res, 409, {
           error: `Project "${projectId}" already has a running Agent CLI process.`,
+          message: `Project "${projectId}" already has a running Agent CLI process.`,
+          code: 'CONCURRENT_RUN',
         });
         return;
       }
@@ -538,6 +738,7 @@ export class GuiApp {
       const session: RunSession = {
         runId,
         projectId,
+        kind: 'agent',
         abort: new AbortController(),
         chunks: [],
         clients: new Set(),
@@ -584,8 +785,355 @@ export class GuiApp {
       });
       this.finishRun(session, { event: 'done', data: result });
     } catch (err) {
-      this.finishRun(session, { event: 'error', data: { message: errorMessage(err) } });
+      this.finishRun(session, { event: 'error', data: buildErrorPayload(err) });
     }
+  }
+
+  private async executeIncrementalRun(
+    session: RunSession,
+    record: EditPreviewRecord,
+  ): Promise<void> {
+    try {
+      const result = await this.engine.executeIncremental(
+        session.projectId,
+        record.parsed.edit,
+        record.digest,
+        {
+          hooks: {
+            onNodeExecute: (nodeId, step, shotId) => {
+              const chunk = {
+                stream: 'stdout' as const,
+                text: `[incremental] ${nodeId} (${step}${shotId ? `, shot ${shotId}` : ''})\n`,
+              };
+              session.chunks.push(chunk);
+              for (const client of session.clients) {
+                writeSse(client, 'chunk', chunk);
+              }
+            },
+          },
+        },
+      );
+      this.finishRun(session, {
+        event: 'done',
+        data: { kind: 'incremental', result },
+      });
+    } catch (err) {
+      this.finishRun(session, {
+        event: 'error',
+        data: buildErrorPayload(err),
+      });
+    }
+  }
+
+  private pruneExpiredPreviews(): void {
+    const now = Date.now();
+    for (const [id, rec] of this.editPreviews.entries()) {
+      if (rec.expiresAt <= now && rec.state !== 'claimed') {
+        this.editPreviews.delete(id);
+      }
+    }
+  }
+
+  private resolveMediaUrl(
+    projectId: string,
+    projectDir: string,
+    headSnap: Snapshot | null,
+    rel: string,
+  ): string | null {
+    if (headSnap && (headSnap.assets[rel] || headSnap.stateFiles[rel])) {
+      return `/api/projects/${encodeURIComponent(projectId)}/snapshots/${encodeURIComponent(headSnap.id)}/asset?path=${encodeURIComponent(rel)}`;
+    }
+    const abs = path.join(projectDir, ...rel.split('/'));
+    if (fs.existsSync(abs)) {
+      return `/api/projects/${encodeURIComponent(projectId)}/files/${rel
+        .split('/')
+        .map((seg) => encodeURIComponent(seg))
+        .join('/')}`;
+    }
+    return null;
+  }
+
+  private readManifestTimings(
+    projectDir: string,
+  ): Map<string, { startMs: number; endMs: number; durationMs: number }> {
+    const map = new Map<string, { startMs: number; endMs: number; durationMs: number }>();
+    const manifestPath = path.join(projectDir, 'renders', 'manifest.json');
+    if (!fs.existsSync(manifestPath)) {
+      return map;
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as unknown;
+      if (!isRecord(raw) || !Array.isArray(raw.scenes)) {
+        return map;
+      }
+      let cursorMs = 0;
+      for (const entry of raw.scenes) {
+        if (!isRecord(entry) || typeof entry.id !== 'string') {
+          continue;
+        }
+        const durationMs =
+          typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs) && entry.durationMs > 0
+            ? entry.durationMs
+            : 0;
+        const startMs =
+          typeof entry.startMs === 'number' && Number.isFinite(entry.startMs)
+            ? entry.startMs
+            : cursorMs;
+        const endMs =
+          typeof entry.endMs === 'number' && Number.isFinite(entry.endMs)
+            ? entry.endMs
+            : startMs + durationMs;
+        map.set(entry.id, { startMs, endMs, durationMs });
+        cursorMs = endMs;
+      }
+    } catch {
+      // Ignore unreadable manifest; fall back to script durations.
+    }
+    return map;
+  }
+
+  private async buildStoryboard(projectId: string): Promise<{
+    projectId: string;
+    title: string;
+    headSnapshotId: string | null;
+    dirty: boolean;
+    finalVideoUrl: string | null;
+    shots: StoryboardShotView[];
+  }> {
+    const state = await this.engine.getProjectState(projectId);
+    const dir = this.engine.projectDir(projectId);
+    const headSnap = state.head;
+    const { script } = await loadEffectiveScriptReadOnly(dir);
+    const manifestTimings = this.readManifestTimings(dir);
+
+    let cursorMs = 0;
+    const shots: StoryboardShotView[] = script.scenes.map((scene, idx) => {
+      const timing = manifestTimings.get(scene.id);
+      const durationMs = timing && timing.durationMs > 0 ? timing.durationMs : scene.durationMs;
+      const startMs = timing ? timing.startMs : cursorMs;
+      const endMs = timing ? timing.endMs : startMs + durationMs;
+      cursorMs = endMs;
+
+      const imageCandidates = [
+        `assets/generated/${scene.id}_${scene.assetId}.ppm`,
+        `assets/images/${scene.id}.ppm`,
+        `assets/images/${scene.id}.png`,
+        `assets/images/${scene.id}.jpg`,
+        `assets/images/${scene.id}.jpeg`,
+        `assets/images/${scene.id}.webp`,
+      ];
+      let thumbnailUrl: string | null = null;
+      let thumbnailMime: string | null = null;
+      for (const candidate of imageCandidates) {
+        const url = this.resolveMediaUrl(projectId, dir, headSnap, candidate);
+        if (url) {
+          thumbnailUrl = url;
+          thumbnailMime = mimeFromPath(candidate);
+          break;
+        }
+      }
+
+      const clipUrl =
+        this.resolveMediaUrl(projectId, dir, headSnap, `renders/clips/${scene.id}.mp4`) ??
+        this.resolveMediaUrl(projectId, dir, headSnap, `assets/clips/${scene.id}.mp4`);
+      const audioUrl = this.resolveMediaUrl(projectId, dir, headSnap, `assets/audio/${scene.id}.wav`);
+
+      return {
+        index: idx + 1,
+        id: scene.id,
+        narration: scene.narration,
+        visual: scene.visual,
+        durationMs,
+        startMs,
+        endMs,
+        thumbnailUrl,
+        thumbnailMime,
+        clipUrl,
+        audioUrl,
+      };
+    });
+
+    const finalVideoUrl = this.resolveMediaUrl(projectId, dir, headSnap, 'renders/final.mp4');
+    return {
+      projectId,
+      title: state.workflow.name,
+      headSnapshotId: state.metadata.headSnapshotId,
+      dirty: state.dirty,
+      finalVideoUrl,
+      shots,
+    };
+  }
+
+  private summarizeRisks(preview: IncrementalPreview): EditRiskSummary {
+    const affected = preview.steps.filter((s) => s.action !== 'reuse');
+    const affectedShots = Array.from(
+      new Set(affected.map((s) => s.shotId).filter((id): id is string => typeof id === 'string')),
+    );
+    const voiceSteps = affected
+      .filter((s) => s.step === 'voice')
+      .map((s) => ({
+        nodeId: s.nodeId,
+        ...(s.shotId !== undefined ? { shotId: s.shotId } : {}),
+        action: s.action,
+      }));
+    return {
+      indexStatus: preview.indexStatus,
+      affectedSteps: affected.length,
+      affectedShots,
+      voiceSteps,
+      voiceCount: voiceSteps.length,
+      l7Risk: preview.indexStatus !== 'valid' || voiceSteps.length > 0,
+    };
+  }
+
+  private async handleEditPreview(
+    projectId: string,
+    instruction: string,
+    selectedShotId: string | undefined,
+  ): Promise<Record<string, unknown>> {
+    this.pruneExpiredPreviews();
+    const storyboard = await this.buildStoryboard(projectId);
+    const parsed = parseNaturalLanguageShotEdit({
+      instruction,
+      ...(selectedShotId !== undefined ? { selectedShotId } : {}),
+      shots: storyboard.shots.map((s) => ({
+        index: s.index,
+        id: s.id,
+        visual: s.visual,
+        narration: s.narration,
+      })),
+    });
+
+    const preview = await this.engine.previewIncremental(projectId, parsed.edit);
+    let budget = preview.budget;
+    if (!budget && this.evaluateBudget) {
+      budget = await this.evaluateBudget({
+        projectId,
+        edit: parsed.edit,
+        preview,
+        phase: 'preview',
+      });
+    }
+    const riskSummary = this.summarizeRisks(preview);
+    const now = Date.now();
+    const previewId = `prev-${randomUUID()}`;
+    const record: EditPreviewRecord = {
+      previewId,
+      projectId,
+      instruction,
+      parsed,
+      headSnapshotId: preview.baseSnapshotId,
+      digest: preview.digest,
+      indexStatus: preview.indexStatus,
+      steps: preview.steps,
+      warnings: preview.warnings,
+      riskSummary,
+      ...(budget !== undefined ? { budget } : {}),
+      createdAt: now,
+      expiresAt: now + PREVIEW_TTL_MS,
+      state: 'pending',
+    };
+    this.editPreviews.set(previewId, record);
+
+    return {
+      previewId,
+      expiresAt: new Date(record.expiresAt).toISOString(),
+      projectId,
+      headSnapshotId: preview.baseSnapshotId,
+      digest: preview.digest,
+      indexStatus: preview.indexStatus,
+      diff: {
+        shotId: parsed.shotId,
+        shotIndex: parsed.shotIndex,
+        field: parsed.field,
+        before: parsed.before,
+        after: parsed.after,
+      },
+      steps: preview.steps,
+      warnings: preview.warnings,
+      riskSummary,
+      ...(budget !== undefined ? { budget } : {}),
+    };
+  }
+
+  private async handleEditConfirm(
+    projectId: string,
+    previewId: string,
+  ): Promise<{ runId: string; deduplicated: boolean }> {
+    this.pruneExpiredPreviews();
+    const record = this.editPreviews.get(previewId);
+    if (!record || record.projectId !== projectId) {
+      throw new VideoFlowError(
+        `Preview "${previewId}" was not found or has expired. Preview again before confirming.`,
+        4,
+        'STALE_PLAN',
+      );
+    }
+    if (record.state === 'revoked') {
+      throw new VideoFlowError(
+        `Preview "${previewId}" was cancelled. Preview again before confirming.`,
+        4,
+        'PREVIEW_REVOKED',
+      );
+    }
+    if (record.state === 'claimed' && record.runId) {
+      return { runId: record.runId, deduplicated: true };
+    }
+    if (record.expiresAt <= Date.now()) {
+      this.editPreviews.delete(previewId);
+      throw new VideoFlowError(
+        `Preview "${previewId}" has expired. Preview again before confirming.`,
+        4,
+        'STALE_PLAN',
+      );
+    }
+    if (this.runsByProject.has(projectId)) {
+      throw new VideoFlowError(
+        `Project "${projectId}" already has an active run.`,
+        4,
+        'CONCURRENT_RUN',
+      );
+    }
+
+    // Check budget before claiming/executing
+    let budget = record.budget;
+    if (this.evaluateBudget) {
+      budget = await this.evaluateBudget({
+        projectId,
+        edit: record.parsed.edit,
+        preview: {
+          digest: record.digest,
+          baseSnapshotId: record.headSnapshotId,
+          indexStatus: record.indexStatus,
+          steps: record.steps,
+          warnings: record.warnings,
+          ...(record.budget !== undefined ? { budget: record.budget } : {}),
+        },
+        phase: 'confirm',
+      });
+      record.budget = budget;
+    }
+    if (budget && !budget.allowed) {
+      throw createBudgetRefusalError(budget, record.steps);
+    }
+
+    // Atomically claim the preview and start the run
+    const runId = `run-${randomUUID()}`;
+    record.state = 'claimed';
+    record.runId = runId;
+    const session: RunSession = {
+      runId,
+      projectId,
+      kind: 'incremental',
+      abort: new AbortController(),
+      chunks: [],
+      clients: new Set(),
+      done: null,
+    };
+    this.runs.set(runId, session);
+    this.runsByProject.set(projectId, runId);
+    void this.executeIncrementalRun(session, record);
+    return { runId, deduplicated: false };
   }
 
   private finishRun(

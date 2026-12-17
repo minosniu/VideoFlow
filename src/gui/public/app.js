@@ -23,12 +23,42 @@ const exactAlignBtn = document.querySelector('#exact-align-btn');
 const checkoutCancel = document.querySelector('#checkout-cancel');
 const checkoutConfirm = document.querySelector('#checkout-confirm');
 const diffList = document.querySelector('#diff-list');
+const storyboardMeta = document.querySelector('#storyboard-meta');
+const storyboardPlayer = document.querySelector('#storyboard-player');
+const storyboardPlayerStatus = document.querySelector('#storyboard-player-status');
+const storyboardShots = document.querySelector('#storyboard-shots');
+const editSelectedLabel = document.querySelector('#edit-selected-label');
+const editClearSelection = document.querySelector('#edit-clear-selection');
+const editForm = document.querySelector('#edit-form');
+const editInstruction = document.querySelector('#edit-instruction');
+const editPreviewBtn = document.querySelector('#edit-preview-btn');
+const editCancelBtn = document.querySelector('#edit-cancel-btn');
+const editConfirmBtn = document.querySelector('#edit-confirm-btn');
+const editRefusalBox = document.querySelector('#edit-refusal-box');
+const editRefusalTitle = document.querySelector('#edit-refusal-title');
+const editRefusalMessage = document.querySelector('#edit-refusal-message');
+const editRefusalDetails = document.querySelector('#edit-refusal-details');
+const editReviewBudgetBtn = document.querySelector('#edit-review-budget-btn');
+const editPreviewPanel = document.querySelector('#edit-preview-panel');
+const editDiffSummary = document.querySelector('#edit-diff-summary');
+const editL7Warning = document.querySelector('#edit-l7-warning');
+const editWarningsList = document.querySelector('#edit-warnings-list');
+const editBudgetSummary = document.querySelector('#edit-budget-summary');
+const editStepsList = document.querySelector('#edit-steps-list');
+const editRollbackRow = document.querySelector('#edit-rollback-row');
+const editRollbackLabel = document.querySelector('#edit-rollback-label');
+const editRollbackBtn = document.querySelector('#edit-rollback-btn');
+const editLog = document.querySelector('#edit-log');
 
 const state = {
   projectId: '',
   runId: null,
   eventSource: null,
   checkout: null,
+  storyboard: null,
+  selectedShotId: null,
+  editPreview: null,
+  lastBaseSnapshotId: null,
 };
 
 function setText(el, text) {
@@ -64,8 +94,22 @@ async function api(path, options = {}) {
     }
   }
   if (!res.ok) {
-    const message = data && typeof data.error === 'string' ? data.error : `HTTP ${res.status}`;
-    throw new Error(message);
+    const message =
+      data && typeof data.message === 'string'
+        ? data.message
+        : data && typeof data.error === 'string'
+          ? data.error
+          : `HTTP ${res.status}`;
+    const err = new Error(message);
+    err.status = res.status;
+    if (data && typeof data === 'object') {
+      if (typeof data.code === 'string') err.code = data.code;
+      if (data.budget && typeof data.budget === 'object') err.budget = data.budget;
+      if (typeof data.nodeId === 'string') err.nodeId = data.nodeId;
+      if (typeof data.step === 'string') err.step = data.step;
+      if (typeof data.shotId === 'string') err.shotId = data.shotId;
+    }
+    throw err;
   }
   return data;
 }
@@ -119,6 +163,366 @@ function setRunning(running) {
   runBtn.disabled = running;
   abortBtn.disabled = !running;
   nextBtn.disabled = running;
+  editPreviewBtn.disabled = running;
+  if (running) {
+    editConfirmBtn.disabled = true;
+    editCancelBtn.disabled = true;
+  } else {
+    updateEditButtons();
+  }
+}
+
+const MAX_PPM_BYTES = 10 * 1024 * 1024;
+const MAX_PPM_DIM = 4096;
+
+function decodeP6Ppm(buffer) {
+  if (buffer.byteLength > MAX_PPM_BYTES) {
+    throw new Error('PPM thumbnail exceeds size limit.');
+  }
+  const bytes = new Uint8Array(buffer);
+  let pos = 0;
+  function readToken() {
+    while (pos < bytes.length) {
+      const b = bytes[pos];
+      if (b === 35) {
+        while (pos < bytes.length && bytes[pos] !== 10) pos += 1;
+      } else if (b === 32 || b === 9 || b === 10 || b === 13) {
+        pos += 1;
+      } else {
+        break;
+      }
+    }
+    const start = pos;
+    while (pos < bytes.length) {
+      const b = bytes[pos];
+      if (b === 32 || b === 9 || b === 10 || b === 13 || b === 35) break;
+      pos += 1;
+    }
+    return new TextDecoder('ascii').decode(bytes.subarray(start, pos));
+  }
+  const magic = readToken();
+  if (magic !== 'P6') throw new Error(`Unsupported PPM format: ${magic}`);
+  const width = Number.parseInt(readToken(), 10);
+  const height = Number.parseInt(readToken(), 10);
+  const maxVal = Number.parseInt(readToken(), 10);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 || width > MAX_PPM_DIM || height > MAX_PPM_DIM) {
+    throw new Error('Invalid PPM dimensions.');
+  }
+  if (maxVal !== 255) throw new Error(`Unsupported PPM maxval: ${maxVal}`);
+  if (pos < bytes.length && (bytes[pos] === 32 || bytes[pos] === 9 || bytes[pos] === 10 || bytes[pos] === 13)) {
+    pos += 1;
+  }
+  const expected = width * height * 3;
+  if (bytes.length - pos < expected) {
+    throw new Error('Truncated PPM pixel data.');
+  }
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  let src = pos;
+  let dst = 0;
+  for (let i = 0; i < width * height; i += 1) {
+    rgba[dst] = bytes[src];
+    rgba[dst + 1] = bytes[src + 1];
+    rgba[dst + 2] = bytes[src + 2];
+    rgba[dst + 3] = 255;
+    src += 3;
+    dst += 4;
+  }
+  return { width, height, rgba };
+}
+
+async function renderPpmIntoCanvas(url, canvas) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return;
+    const buf = await res.arrayBuffer();
+    const { width, height, rgba } = decodeP6Ppm(buf);
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const imgData = new ImageData(rgba, width, height);
+      ctx.putImageData(imgData, 0, 0);
+    }
+  } catch {
+    // Keep empty canvas fallback on decode error.
+  }
+}
+
+function formatAmount(millionths, currency) {
+  if (millionths === null || millionths === undefined) return 'unknown';
+  const units = (millionths / 1_000_000).toFixed(2);
+  return `${currency} ${units}`;
+}
+
+function formatBudgetLine(budget) {
+  const cur = budget.currency || 'CNY';
+  const parts = [];
+  if (budget.limit !== null && budget.limit !== undefined) {
+    parts.push(`Limit: ${formatAmount(budget.limit, cur)}`);
+  } else {
+    parts.push('Limit: uncapped');
+  }
+  parts.push(`Spent: ${formatAmount(budget.spent, cur)}`);
+  parts.push(`Reserved: ${formatAmount(budget.reserved, cur)}`);
+  if (budget.available !== null && budget.available !== undefined) {
+    parts.push(`Available: ${formatAmount(budget.available, cur)}`);
+  }
+  parts.push(`Estimate: ${budget.estimate === null || budget.estimate === undefined ? 'unavailable' : formatAmount(budget.estimate, cur)}`);
+  return parts.join(' · ');
+}
+
+function hideRefusalBox() {
+  editRefusalBox.hidden = true;
+  setText(editRefusalTitle, '');
+  setText(editRefusalMessage, '');
+  setText(editRefusalDetails, '');
+}
+
+function showRefusalBox(payload) {
+  const code = payload.code || (payload.budget && payload.budget.code) || 'BUDGET_EXCEEDED';
+  let title = 'Edit blocked';
+  if (code === 'BUDGET_EXCEEDED') {
+    title = 'Over budget';
+  } else if (code === 'PRICE_UNKNOWN') {
+    title = 'Estimate unavailable';
+  } else if (code === 'RECONCILIATION_REQUIRED') {
+    title = 'Reconciliation required';
+  } else if (code === 'STALE_PLAN') {
+    title = 'Preview is stale';
+  }
+  setText(editRefusalTitle, `${title} (${code})`);
+  setText(editRefusalMessage, payload.message || payload.error || 'Operation cannot proceed.');
+  const details = [];
+  if (payload.shotId) details.push(`Shot: ${payload.shotId}`);
+  if (payload.step) details.push(`Step: ${payload.step}`);
+  if (payload.nodeId) details.push(`Node: ${payload.nodeId}`);
+  if (payload.budget) details.push(formatBudgetLine(payload.budget));
+  setText(editRefusalDetails, details.join(' | '));
+  editRefusalBox.hidden = false;
+  editConfirmBtn.disabled = true;
+}
+
+function updateEditButtons() {
+  const hasPreview = Boolean(state.editPreview);
+  const budgetBlocked = Boolean(state.editPreview && state.editPreview.budget && !state.editPreview.budget.allowed);
+  editCancelBtn.disabled = !hasPreview;
+  editConfirmBtn.disabled = !hasPreview || budgetBlocked || Boolean(state.runId);
+}
+
+function clearEditPreview(options = {}) {
+  state.editPreview = null;
+  editPreviewPanel.hidden = true;
+  clear(editDiffSummary);
+  clear(editWarningsList);
+  clear(editStepsList);
+  editL7Warning.hidden = true;
+  editBudgetSummary.hidden = true;
+  if (!options.keepRefusal) {
+    hideRefusalBox();
+  }
+  updateEditButtons();
+}
+
+function updateSelectedShotLabel() {
+  if (!state.selectedShotId || !state.storyboard) {
+    setText(editSelectedLabel, 'No shot selected (specify shot in instruction, e.g. 第三镜头改为夜景)');
+    editClearSelection.hidden = true;
+    return;
+  }
+  const shot = (state.storyboard.shots || []).find((s) => s.id === state.selectedShotId);
+  if (!shot) {
+    state.selectedShotId = null;
+    setText(editSelectedLabel, 'No shot selected (specify shot in instruction, e.g. 第三镜头改为夜景)');
+    editClearSelection.hidden = true;
+    return;
+  }
+  setText(editSelectedLabel, `Selected: #${shot.index} (${shot.id})`);
+  editClearSelection.hidden = false;
+}
+
+function playShot(shot) {
+  if (!state.storyboard) return;
+  if (shot.clipUrl) {
+    storyboardPlayer.src = shot.clipUrl;
+    setText(storyboardPlayerStatus, `Playing clip #${shot.index} (${shot.id})`);
+    void storyboardPlayer.play().catch(() => {});
+    return;
+  }
+  if (state.storyboard.finalVideoUrl) {
+    const targetSec = (shot.startMs || 0) / 1000;
+    const seekAndPlay = () => {
+      try {
+        storyboardPlayer.currentTime = targetSec;
+      } catch {
+        // Ignore seek errors before metadata is ready.
+      }
+      setText(
+        storyboardPlayerStatus,
+        `Seeking final video to #${shot.index} (${shot.id}) at ${targetSec.toFixed(2)}s`,
+      );
+      void storyboardPlayer.play().catch(() => {});
+    };
+    const currentSrc = storyboardPlayer.getAttribute('data-final-url');
+    if (currentSrc !== state.storyboard.finalVideoUrl) {
+      storyboardPlayer.setAttribute('data-final-url', state.storyboard.finalVideoUrl);
+      storyboardPlayer.src = state.storyboard.finalVideoUrl;
+      storyboardPlayer.addEventListener('loadedmetadata', seekAndPlay, { once: true });
+    } else {
+      seekAndPlay();
+    }
+  }
+}
+
+function renderStoryboard(sb) {
+  state.storyboard = sb;
+  clear(storyboardShots);
+  if (!sb || !Array.isArray(sb.shots) || sb.shots.length === 0) {
+    setText(storyboardMeta, 'No storyboard script available for this project.');
+    storyboardPlayer.removeAttribute('src');
+    storyboardPlayer.removeAttribute('data-final-url');
+    setText(storyboardPlayerStatus, '');
+    updateSelectedShotLabel();
+    return;
+  }
+  setText(
+    storyboardMeta,
+    `${sb.shots.length} shots · HEAD ${sb.headSnapshotId ?? '(none)'}${sb.dirty ? ' · dirty' : ''}`,
+  );
+  if (sb.finalVideoUrl) {
+    storyboardPlayer.setAttribute('data-final-url', sb.finalVideoUrl);
+    storyboardPlayer.src = sb.finalVideoUrl;
+    setText(storyboardPlayerStatus, `Final video · HEAD ${sb.headSnapshotId ?? 'workspace'}`);
+  } else {
+    storyboardPlayer.removeAttribute('src');
+    storyboardPlayer.removeAttribute('data-final-url');
+    setText(storyboardPlayerStatus, 'Final video not rendered yet.');
+  }
+
+  for (const shot of sb.shots) {
+    const card = document.createElement('article');
+    card.className = 'shot-card';
+    card.dataset.shotId = shot.id;
+    if (state.selectedShotId === shot.id) {
+      card.classList.add('selected');
+    }
+
+    const head = document.createElement('div');
+    head.className = 'shot-head';
+    setText(head, `#${shot.index} · ${shot.id} · ${(shot.durationMs / 1000).toFixed(1)}s`);
+
+    const thumbWrap = document.createElement('div');
+    thumbWrap.className = 'shot-thumb-wrap';
+    if (shot.thumbnailUrl && shot.thumbnailUrl.includes('.ppm')) {
+      const canvas = document.createElement('canvas');
+      canvas.setAttribute('aria-label', `${shot.id} thumbnail`);
+      thumbWrap.append(canvas);
+      void renderPpmIntoCanvas(shot.thumbnailUrl, canvas);
+    } else if (shot.thumbnailUrl) {
+      const img = document.createElement('img');
+      img.src = shot.thumbnailUrl;
+      img.alt = `${shot.id} thumbnail`;
+      thumbWrap.append(img);
+    } else {
+      const empty = document.createElement('span');
+      empty.className = 'muted';
+      setText(empty, 'No thumbnail');
+      thumbWrap.append(empty);
+    }
+
+    const visualP = document.createElement('p');
+    visualP.className = 'shot-text';
+    setText(visualP, `Visual: ${shot.visual}`);
+
+    const narrationP = document.createElement('p');
+    narrationP.className = 'shot-text muted';
+    setText(narrationP, `Narration: ${shot.narration}`);
+
+    const actions = document.createElement('div');
+    actions.className = 'shot-actions';
+    const selectBtn = document.createElement('button');
+    selectBtn.type = 'button';
+    setText(selectBtn, state.selectedShotId === shot.id ? 'Selected' : 'Select');
+    selectBtn.addEventListener('click', () => {
+      state.selectedShotId = state.selectedShotId === shot.id ? null : shot.id;
+      clearEditPreview();
+      renderStoryboard(state.storyboard);
+    });
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    setText(playBtn, shot.clipUrl ? 'Play clip' : 'Seek final');
+    playBtn.addEventListener('click', () => {
+      playShot(shot);
+    });
+    actions.append(selectBtn, playBtn);
+
+    card.append(head, thumbWrap, visualP, narrationP, actions);
+    storyboardShots.append(card);
+  }
+  updateSelectedShotLabel();
+}
+
+function renderEditPreview(preview) {
+  state.editPreview = preview;
+  hideRefusalBox();
+  editPreviewPanel.hidden = false;
+
+  setText(
+    editDiffSummary,
+    `Shot #${preview.diff.shotIndex} (${preview.diff.shotId}) visual: "${preview.diff.before}" → "${preview.diff.after}" · index: ${preview.indexStatus}`,
+  );
+
+  const risk = preview.riskSummary;
+  if (risk && risk.l7Risk) {
+    const voiceIds = (risk.voiceSteps || []).map((v) => v.shotId || v.nodeId).join(', ');
+    setText(
+      editL7Warning,
+      `Rebuild scope warning (index ${risk.indexStatus}): ${risk.affectedSteps} step(s) across ${risk.affectedShots.length} shot(s) (${risk.affectedShots.join(', ') || 'none'}). Voice rebuilds: ${risk.voiceCount}${voiceIds ? ` (${voiceIds})` : ''} — may incur provider charges.`,
+    );
+    editL7Warning.hidden = false;
+  } else {
+    editL7Warning.hidden = true;
+  }
+
+  clear(editWarningsList);
+  for (const w of preview.warnings || []) {
+    const li = document.createElement('li');
+    li.className = 'warn';
+    setText(li, w);
+    editWarningsList.append(li);
+  }
+
+  if (preview.budget) {
+    setText(editBudgetSummary, `Budget: ${formatBudgetLine(preview.budget)}`);
+    editBudgetSummary.hidden = false;
+    if (!preview.budget.allowed) {
+      showRefusalBox({
+        code: preview.budget.code || (preview.budget.estimate === null ? 'PRICE_UNKNOWN' : 'BUDGET_EXCEEDED'),
+        message:
+          preview.budget.code === 'PRICE_UNKNOWN' || preview.budget.estimate === null
+            ? 'Estimate unavailable under an active budget. Paid work is blocked.'
+            : 'Estimated cost exceeds the remaining project budget.',
+        budget: preview.budget,
+      });
+    }
+  } else {
+    editBudgetSummary.hidden = true;
+  }
+
+  clear(editStepsList);
+  const activeSteps = (preview.steps || []).filter((s) => s.action !== 'reuse');
+  if (activeSteps.length === 0) {
+    const li = document.createElement('li');
+    setText(li, 'No steps require rebuild (all cached).');
+    editStepsList.append(li);
+  } else {
+    for (const step of activeSteps) {
+      const li = document.createElement('li');
+      li.className = step.action === 'rebuild' ? 'edit-step-rebuild' : 'edit-step-conditional';
+      setText(li, `[${step.action}] ${step.nodeId} — ${step.reason}`);
+      editStepsList.append(li);
+    }
+  }
+  updateEditButtons();
 }
 
 async function loadConfigAndProjects() {
@@ -453,14 +857,16 @@ async function refreshAll() {
     return;
   }
   const projectId = state.projectId;
-  const [view, filesBody, snaps] = await Promise.all([
+  const [view, filesBody, snaps, sb] = await Promise.all([
     api(`/api/projects/${encodeURIComponent(projectId)}`),
     api(`/api/projects/${encodeURIComponent(projectId)}/files`),
     api(`/api/projects/${encodeURIComponent(projectId)}/snapshots`),
+    api(`/api/projects/${encodeURIComponent(projectId)}/storyboard`).catch(() => null),
   ]);
   renderStages(view);
   renderFiles(filesBody.files ?? []);
   renderSnapshots(snaps);
+  renderStoryboard(sb);
 }
 
 async function boot() {
@@ -475,7 +881,162 @@ async function boot() {
 
 projectSelect.addEventListener('change', () => {
   state.projectId = projectSelect.value;
+  state.selectedShotId = null;
+  state.lastBaseSnapshotId = null;
+  editRollbackRow.hidden = true;
+  clearEditPreview();
   void refreshAll();
+});
+
+editClearSelection.addEventListener('click', () => {
+  state.selectedShotId = null;
+  clearEditPreview();
+  renderStoryboard(state.storyboard);
+});
+
+editInstruction.addEventListener('input', () => {
+  if (state.editPreview) {
+    clearEditPreview();
+  }
+});
+
+editReviewBudgetBtn.addEventListener('click', () => {
+  editForm.requestSubmit();
+});
+
+editForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  void (async () => {
+    if (!state.projectId) return;
+    try {
+      const preview = await api(
+        `/api/projects/${encodeURIComponent(state.projectId)}/edits/preview`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            instruction: editInstruction.value,
+            ...(state.selectedShotId ? { selectedShotId: state.selectedShotId } : {}),
+          }),
+        },
+      );
+      renderEditPreview(preview);
+      showBanner('');
+    } catch (err) {
+      clearEditPreview();
+      if (err && typeof err === 'object' && (err.code === 'BUDGET_EXCEEDED' || err.code === 'PRICE_UNKNOWN' || err.code === 'RECONCILIATION_REQUIRED')) {
+        showRefusalBox(err);
+      } else {
+        showBanner(err instanceof Error ? err.message : String(err));
+      }
+    }
+  })();
+});
+
+editCancelBtn.addEventListener('click', () => {
+  void (async () => {
+    const preview = state.editPreview;
+    clearEditPreview();
+    if (!preview || !state.projectId) return;
+    try {
+      await api(
+        `/api/projects/${encodeURIComponent(state.projectId)}/edits/${encodeURIComponent(preview.previewId)}/cancel`,
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+    } catch {
+      // Ignore cancel errors on already-expired previews.
+    }
+  })();
+});
+
+editConfirmBtn.addEventListener('click', () => {
+  void (async () => {
+    const preview = state.editPreview;
+    if (!preview || !state.projectId) return;
+    closeRunStream();
+    editLog.hidden = false;
+    setText(editLog, '');
+    try {
+      const created = await api(
+        `/api/projects/${encodeURIComponent(state.projectId)}/edits/confirm`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ previewId: preview.previewId }),
+        },
+      );
+      state.runId = created.runId;
+      setRunning(true);
+      const source = new EventSource(
+        `/api/projects/${encodeURIComponent(state.projectId)}/runs/${encodeURIComponent(created.runId)}/events`,
+      );
+      state.eventSource = source;
+      source.addEventListener('chunk', (event) => {
+        const payload = JSON.parse(event.data);
+        editLog.append(payload.text ?? '');
+        editLog.scrollTop = editLog.scrollHeight;
+      });
+      source.addEventListener('done', (event) => {
+        const payload = JSON.parse(event.data);
+        const result = payload.result || payload;
+        editLog.append(`\n[done] snapshot=${result.snapshot?.id ?? '(none)'}\n`);
+        state.runId = null;
+        setRunning(false);
+        closeRunStream();
+        clearEditPreview();
+        if (result.baseSnapshotId) {
+          state.lastBaseSnapshotId = result.baseSnapshotId;
+          setText(editRollbackLabel, `Base snapshot before edit: ${result.baseSnapshotId}`);
+          editRollbackRow.hidden = false;
+        }
+        showBanner('');
+        void refreshAll();
+      });
+      source.addEventListener('error', (event) => {
+        if (event instanceof MessageEvent && event.data) {
+          const payload = JSON.parse(event.data);
+          editLog.append(`\n[error] ${payload.code ? `${payload.code}: ` : ''}${payload.message}\n`);
+          if (
+            payload.code === 'BUDGET_EXCEEDED' ||
+            payload.code === 'PRICE_UNKNOWN' ||
+            payload.code === 'RECONCILIATION_REQUIRED' ||
+            payload.code === 'STALE_PLAN'
+          ) {
+            if (payload.code === 'STALE_PLAN') {
+              clearEditPreview({ keepRefusal: true });
+            }
+            showRefusalBox(payload);
+          } else {
+            showBanner(payload.message || 'Incremental edit failed.');
+          }
+        }
+        state.runId = null;
+        setRunning(false);
+        closeRunStream();
+      });
+    } catch (err) {
+      state.runId = null;
+      setRunning(false);
+      if (
+        err &&
+        typeof err === 'object' &&
+        (err.code === 'BUDGET_EXCEEDED' ||
+          err.code === 'PRICE_UNKNOWN' ||
+          err.code === 'RECONCILIATION_REQUIRED' ||
+          err.code === 'STALE_PLAN')
+      ) {
+        if (err.code === 'STALE_PLAN') {
+          clearEditPreview({ keepRefusal: true });
+        }
+        showRefusalBox(err);
+      } else {
+        showBanner(err instanceof Error ? err.message : String(err));
+      }
+    }
+  })();
+});
+
+editRollbackBtn.addEventListener('click', () => {
+  if (!state.lastBaseSnapshotId) return;
+  void openCheckout(state.lastBaseSnapshotId);
 });
 
 refreshBtn.addEventListener('click', () => {
@@ -617,6 +1178,9 @@ checkoutConfirm.addEventListener('click', () => {
         }),
       });
       closeCheckout();
+      clearEditPreview();
+      editRollbackRow.hidden = true;
+      state.lastBaseSnapshotId = null;
       await refreshAll();
       showBanner('');
     } catch (err) {

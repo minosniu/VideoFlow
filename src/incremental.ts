@@ -922,6 +922,19 @@ async function evaluateNodeAgainstDisk(
   };
 }
 
+export async function loadEffectiveScriptReadOnly(
+  projectDir: string,
+): Promise<{
+  script: SmokeScript;
+  priorEdits: PersistedIncrementalEdits | null;
+  baseSourceDigest: CasDigest;
+}> {
+  const { baseScript, baseSourceDigest } = await computeBaseSourceDigest(projectDir);
+  const priorEdits = loadPriorEditsReadOnly(projectDir);
+  const { script } = applyIncrementalEditsToScript(baseScript, {}, priorEdits);
+  return { script, priorEdits, baseSourceDigest };
+}
+
 export async function planIncrementalBuild(
   projectDir: string,
   edit: IncrementalEditRequest,
