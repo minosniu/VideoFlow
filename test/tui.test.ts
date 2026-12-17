@@ -257,6 +257,23 @@ function createMockEngine(options?: {
         } satisfies CheckoutResult;
       }),
     runStage: options?.runStage ?? (async () => idleRun),
+    previewIncremental: async () => ({
+      digest: digest('p'),
+      baseSnapshotId: target.id,
+      indexStatus: 'valid',
+      steps: [],
+      warnings: [],
+    }),
+    executeIncremental: async () => ({
+      digest: digest('p'),
+      baseSnapshotId: target.id,
+      snapshot: null,
+      indexStatus: 'valid',
+      steps: [],
+      warnings: [],
+      callCounts: {},
+      outputHashes: {},
+    }),
     advanceStage: async () =>
       ({
         outputs: { satisfied: true, checks: [] },

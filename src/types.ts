@@ -155,3 +155,99 @@ export interface AdvanceStageResult {
   status: ProjectMetadata['status'];
   completed: boolean;
 }
+
+export type IncrementalStepKind =
+  | 'image'
+  | 'voice'
+  | 'clip'
+  | 'captions'
+  | 'manifest'
+  | 'compose';
+
+export type IncrementalAction = 'reuse' | 'rebuild' | 'conditional';
+
+export type IncrementalIndexStatus = 'valid' | 'reconstructed' | 'untrusted';
+
+export interface IncrementalShotEdit {
+  id: string;
+  narration?: string;
+  visual?: string;
+  durationMs?: number;
+  assetId?: string;
+}
+
+export interface IncrementalMusicConfig {
+  path: string;
+  volume?: number;
+}
+
+export interface IncrementalEditRequest {
+  shots?: IncrementalShotEdit[];
+  shotOrder?: string[];
+  music?: IncrementalMusicConfig | null;
+  visualSettings?: Record<string, unknown>;
+  speechSettings?: Record<string, unknown>;
+  encoderSettings?: Record<string, unknown>;
+}
+
+export interface IncrementalNodeRecord {
+  id: string;
+  step: IncrementalStepKind;
+  shotId?: string;
+  status: 'completed';
+  generatorVersion: string;
+  dependencies: string[];
+  dependencyHashes: Record<string, CasDigest>;
+  inputs: Record<string, unknown>;
+  parameters: Record<string, unknown>;
+  outputs: StageOutputRecord[];
+}
+
+export interface DependencyIndex {
+  version: 1;
+  workflowId: string;
+  workflowCommit: string;
+  baseSnapshotId: string | null;
+  baseSourceDigest: CasDigest;
+  updatedAt: string;
+  nodes: IncrementalNodeRecord[];
+}
+
+export interface IncrementalPlannedStep {
+  nodeId: string;
+  step: IncrementalStepKind;
+  shotId?: string;
+  action: IncrementalAction;
+  reason: string;
+  dependencies: string[];
+  outputs: string[];
+}
+
+export interface IncrementalPreview {
+  digest: CasDigest;
+  baseSnapshotId: string | null;
+  indexStatus: IncrementalIndexStatus;
+  steps: IncrementalPlannedStep[];
+  warnings: string[];
+}
+
+export interface IncrementalExecutedStep {
+  nodeId: string;
+  step: IncrementalStepKind;
+  shotId?: string;
+  action: 'reuse' | 'rebuild';
+  reason: string;
+  attempts: number;
+  outputs: StageOutputRecord[];
+}
+
+export interface IncrementalExecuteResult {
+  digest: CasDigest;
+  baseSnapshotId: string | null;
+  snapshot: Snapshot | null;
+  indexStatus: IncrementalIndexStatus;
+  steps: IncrementalExecutedStep[];
+  warnings: string[];
+  callCounts: Record<string, number>;
+  outputHashes: Record<string, CasDigest>;
+}

@@ -71,10 +71,16 @@ export const RESEARCH_JSON_REL = 'metadata/research.json';
 export const PROPOSAL_JSON_REL = 'metadata/proposal.json';
 export const ASSET_MANIFEST_REL = 'metadata/asset_manifest.json';
 export const SUBTITLES_SRT_REL = 'assets/subtitles/captions.srt';
+export const CLIPS_DIR_REL = 'renders/clips';
 export const EXPLAINER_MIN_SCENES = 3;
 export const EXPLAINER_MAX_SCENES = 3;
 export const EXPLAINER_WIDTH = 640;
 export const EXPLAINER_HEIGHT = 360;
+export const DEFAULT_MUSIC_VOLUME = 0.2;
+
+export function clipRelPath(shotId: string): string {
+  return `${CLIPS_DIR_REL}/${shotId}.mp4`;
+}
 
 export interface SpeechSynthesizerInput {
   text: string;
@@ -223,11 +229,27 @@ export function writeResearchArtifacts(projectDir: string): void {
   );
 }
 
-export function writeIllustrationPpm(filePath: string, assetId: AllowedAssetId): void {
-  const w = EXPLAINER_WIDTH;
-  const h = EXPLAINER_HEIGHT;
+export function writeIllustrationPpm(
+  filePath: string,
+  assetId: AllowedAssetId,
+  visual?: string,
+  width = EXPLAINER_WIDTH,
+  height = EXPLAINER_HEIGHT,
+): void {
+  const w = width;
+  const h = height;
   const header = Buffer.from(`P6\n${w} ${h}\n255\n`);
   const pixels = Buffer.alloc(w * h * 3);
+
+  let visualDigest: Buffer | null = null;
+  if (visual !== undefined && visual.trim().length > 0) {
+    visualDigest = createHash('sha256').update(visual.trim()).digest();
+  }
+  const dr = visualDigest ? (visualDigest[0]! % 41) - 20 : 0;
+  const dg = visualDigest ? (visualDigest[1]! % 41) - 20 : 0;
+  const db = visualDigest ? (visualDigest[2]! % 41) - 20 : 0;
+  const bandX = visualDigest ? 16 + (visualDigest[3]! % Math.max(1, w - 64)) : -1;
+  const bandY = visualDigest ? 16 + (visualDigest[4]! % Math.max(1, h - 48)) : -1;
 
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
@@ -283,6 +305,17 @@ export function writeIllustrationPpm(filePath: string, assetId: AllowedAssetId):
           r = 85;
           g = 185;
           b = 245;
+        }
+      }
+
+      if (visualDigest) {
+        r += dr;
+        g += dg;
+        b += db;
+        if (x >= bandX && x < bandX + 32 && y >= bandY && y < bandY + 16) {
+          r = visualDigest[5]!;
+          g = visualDigest[6]!;
+          b = visualDigest[7]!;
         }
       }
 
@@ -392,7 +425,11 @@ export function buildSrtContent(shots: AssetManifestShot[]): string {
     .join('\n')}`;
 }
 
-function assertSafeProjectRelPath(projectDir: string, rel: string, stage: string): string {
+export function assertSafeProjectRelPathReadOnly(
+  projectDir: string,
+  rel: string,
+  stage: string,
+): string {
   if (
     rel.trim().length === 0 ||
     /^https?:\/\//i.test(rel) ||
@@ -452,8 +489,12 @@ function assertSafeProjectRelPath(projectDir: string, rel: string, stage: string
   return abs;
 }
 
-export function validateAssetManifest(projectDir: string, stage: string): AssetManifest {
-  const manifestAbs = assertSafeProjectRelPath(projectDir, ASSET_MANIFEST_REL, stage);
+export function validateAssetManifestReadOnly(
+  projectDir: string,
+  stage: string,
+  minScenes = EXPLAINER_MIN_SCENES,
+): AssetManifest {
+  const manifestAbs = assertSafeProjectRelPathReadOnly(projectDir, ASSET_MANIFEST_REL, stage);
   let parsed: unknown;
   try {
     parsed = JSON.parse(fs.readFileSync(manifestAbs, 'utf8')) as unknown;
@@ -470,14 +511,14 @@ export function validateAssetManifest(projectDir: string, stage: string): AssetM
     );
   }
   const manifest = parsed as Partial<AssetManifest>;
-  if (!manifest || !Array.isArray(manifest.shots) || manifest.shots.length < EXPLAINER_MIN_SCENES) {
+  if (!manifest || !Array.isArray(manifest.shots) || manifest.shots.length < minScenes) {
     throw new LocalExplainerFailure(
       buildSafeFailureDiagnostic(new SmokeMediaError('Asset manifest missing shots'), {
         stage,
         reasonCategory: 'media',
         path: ASSET_MANIFEST_REL,
         field: 'shots',
-        fix: `Ensure metadata/asset_manifest.json lists at least ${EXPLAINER_MIN_SCENES} shots.`,
+        fix: `Ensure metadata/asset_manifest.json lists at least ${minScenes} shots.`,
       }),
       23,
     );
@@ -495,7 +536,7 @@ export function validateAssetManifest(projectDir: string, stage: string): AssetM
     );
   }
 
-  const srtAbs = assertSafeProjectRelPath(projectDir, manifest.subtitles, stage);
+  const srtAbs = assertSafeProjectRelPathReadOnly(projectDir, manifest.subtitles, stage);
   const srtText = fs.readFileSync(srtAbs, 'utf8').trim();
   if (srtText.length === 0 || !srtText.includes('-->')) {
     throw new LocalExplainerFailure(
@@ -510,8 +551,8 @@ export function validateAssetManifest(projectDir: string, stage: string): AssetM
   }
 
   for (const shot of manifest.shots) {
-    assertSafeProjectRelPath(projectDir, shot.image, stage);
-    const audioAbs = assertSafeProjectRelPath(projectDir, shot.audio, stage);
+    assertSafeProjectRelPathReadOnly(projectDir, shot.image, stage);
+    const audioAbs = assertSafeProjectRelPathReadOnly(projectDir, shot.audio, stage);
     const wavInfo = inspectWavFile(audioAbs);
     if (wavInfo.peakAmplitude < 100 || wavInfo.durationMs <= 0) {
       throw new LocalExplainerFailure(
@@ -527,6 +568,10 @@ export function validateAssetManifest(projectDir: string, stage: string): AssetM
   }
 
   return manifest as AssetManifest;
+}
+
+export function validateAssetManifest(projectDir: string, stage: string): AssetManifest {
+  return validateAssetManifestReadOnly(projectDir, stage, EXPLAINER_MIN_SCENES);
 }
 
 export function resolveSubtitleFfmpeg(
@@ -558,6 +603,179 @@ function escapeSubtitlesFilterPath(filePath: string): string {
     .replaceAll(':', '\\:')
     .replaceAll("'", "\\'")
     .replaceAll(',', '\\,');
+}
+
+export interface GenerateShotImageInput {
+  outPath: string;
+  assetId: AllowedAssetId;
+  visual?: string;
+  width?: number;
+  height?: number;
+}
+
+export function generateShotImage(input: GenerateShotImageInput): void {
+  writeIllustrationPpm(
+    input.outPath,
+    input.assetId,
+    input.visual,
+    input.width ?? EXPLAINER_WIDTH,
+    input.height ?? EXPLAINER_HEIGHT,
+  );
+}
+
+export interface GenerateShotVoiceInput {
+  text: string;
+  outWavPath: string;
+  ffmpeg: string;
+  runCommand: RunCommand;
+  workDir: string;
+  synthesizeSpeech?: SpeechSynthesizer;
+}
+
+export function generateShotVoice(input: GenerateShotVoiceInput): {
+  durationMs: number;
+  peakAmplitude: number;
+} {
+  const synth = input.synthesizeSpeech ?? defaultSynthesizeSpeech;
+  synth({
+    text: input.text,
+    outWavPath: input.outWavPath,
+    ffmpeg: input.ffmpeg,
+    runCommand: input.runCommand,
+    workDir: input.workDir,
+  });
+  return inspectWavFile(input.outWavPath);
+}
+
+export interface RenderShotClipInput {
+  shotId: string;
+  imageAbs: string;
+  audioAbs: string;
+  clipAbs: string;
+  durationMs: number;
+  ffmpegBin: string;
+  runCommand: RunCommand;
+  width?: number;
+  height?: number;
+}
+
+export function renderShotClip(input: RenderShotClipInput): void {
+  fs.mkdirSync(path.dirname(input.clipAbs), { recursive: true });
+  const seconds = (input.durationMs / 1000).toFixed(3);
+  const w = input.width ?? EXPLAINER_WIDTH;
+  const h = input.height ?? EXPLAINER_HEIGHT;
+  const res = input.runCommand(input.ffmpegBin, [
+    '-y',
+    '-loop',
+    '1',
+    '-i',
+    input.imageAbs,
+    '-i',
+    input.audioAbs,
+    '-t',
+    seconds,
+    '-vf',
+    `scale=${w}:${h}`,
+    '-af',
+    'apad',
+    '-c:v',
+    'libx264',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-ar',
+    '44100',
+    '-ac',
+    '1',
+    '-movflags',
+    '+faststart',
+    input.clipAbs,
+  ]);
+  if (res.status !== 0) {
+    throw new SmokeMediaError(
+      `Stage render: FFmpeg failed composing ${input.shotId}.`,
+      res.error ? { cause: res.error } : undefined,
+    );
+  }
+}
+
+export interface ComposeFinalVideoInput {
+  clipPaths: string[];
+  srtAbs: string;
+  outAbs: string;
+  workDir: string;
+  ffmpegBin: string;
+  ffprobeBin: string;
+  runCommand: RunCommand;
+  musicAbs?: string;
+  musicVolume?: number;
+}
+
+export function composeFinalVideo(input: ComposeFinalVideoInput): ProbeSummary {
+  const listFile = path.join(input.workDir, 'concat.txt');
+  fs.writeFileSync(
+    listFile,
+    input.clipPaths.map((clip) => `file '${clip.replaceAll("'", "'\\''")}'`).join('\n'),
+    'utf8',
+  );
+  const escapedSrt = escapeSubtitlesFilterPath(input.srtAbs);
+  const subtitleFilter = `subtitles='${escapedSrt}':force_style='FontName=Hiragino Sans GB,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2'`;
+
+  const args: string[] = [
+    '-y',
+    '-f',
+    'concat',
+    '-safe',
+    '0',
+    '-i',
+    listFile,
+  ];
+
+  if (input.musicAbs) {
+    const vol = input.musicVolume ?? DEFAULT_MUSIC_VOLUME;
+    args.push(
+      '-stream_loop',
+      '-1',
+      '-i',
+      input.musicAbs,
+      '-filter_complex',
+      `[0:a]volume=1.0[voice];[1:a]volume=${vol.toFixed(3)}[bgm];[voice][bgm]amix=inputs=2:duration=first:dropout_transition=0[aout]`,
+      '-map',
+      '0:v',
+      '-map',
+      '[aout]',
+      '-vf',
+      subtitleFilter,
+    );
+  } else {
+    args.push('-vf', subtitleFilter);
+  }
+
+  args.push(
+    '-c:v',
+    'libx264',
+    '-pix_fmt',
+    'yuv420p',
+    '-c:a',
+    'aac',
+    '-movflags',
+    '+faststart',
+    input.outAbs,
+  );
+
+  const concatRes = input.runCommand(input.ffmpegBin, args);
+  if (concatRes.status !== 0) {
+    throw new SmokeMediaError(
+      'Stage render: FFmpeg subtitle burn-in/concat failed.',
+      concatRes.error ? { cause: concatRes.error } : undefined,
+    );
+  }
+
+  const probe: ProbeSummary = probeMediaFile(input.ffprobeBin, input.outAbs, input.runCommand);
+  assertPlayableProbe(probe, FINAL_MP4_REL);
+  decodeMediaFile(input.ffmpegBin, input.outAbs, input.runCommand);
+  return probe;
 }
 
 export function createLocalExplainerExecutor(options: {
@@ -788,87 +1006,31 @@ export function createLocalExplainerExecutor(options: {
           try {
             const clipPaths: string[] = [];
             for (const shot of manifest.shots) {
-              const imageAbs = assertSafeProjectRelPath(projectDir, shot.image, 'render');
-              const audioAbs = assertSafeProjectRelPath(projectDir, shot.audio, 'render');
-              const clipAbs = path.join(workDir, `${shot.id}.mp4`);
-              const seconds = (shot.duration_ms / 1000).toFixed(3);
-              const res = runCommand(ffmpegBin, [
-                '-y',
-                '-loop',
-                '1',
-                '-i',
+              const imageAbs = assertSafeProjectRelPathReadOnly(projectDir, shot.image, 'render');
+              const audioAbs = assertSafeProjectRelPathReadOnly(projectDir, shot.audio, 'render');
+              const clipAbs = path.join(projectDir, clipRelPath(shot.id));
+              renderShotClip({
+                shotId: shot.id,
                 imageAbs,
-                '-i',
                 audioAbs,
-                '-t',
-                seconds,
-                '-vf',
-                `scale=${EXPLAINER_WIDTH}:${EXPLAINER_HEIGHT}`,
-                '-af',
-                'apad',
-                '-c:v',
-                'libx264',
-                '-pix_fmt',
-                'yuv420p',
-                '-c:a',
-                'aac',
-                '-ar',
-                '44100',
-                '-ac',
-                '1',
-                '-movflags',
-                '+faststart',
                 clipAbs,
-              ]);
-              if (res.status !== 0) {
-                throw new SmokeMediaError(
-                  `Stage render: FFmpeg failed composing ${shot.id}.`,
-                  res.error ? { cause: res.error } : undefined,
-                );
-              }
+                durationMs: shot.duration_ms,
+                ffmpegBin,
+                runCommand,
+              });
               clipPaths.push(clipAbs);
             }
 
-            const listFile = path.join(workDir, 'concat.txt');
-            fs.writeFileSync(
-              listFile,
-              clipPaths.map((clip) => `file '${clip.replaceAll("'", "'\\''")}'`).join('\n'),
-              'utf8',
-            );
-            const srtAbs = assertSafeProjectRelPath(projectDir, manifest.subtitles, 'render');
-            const escapedSrt = escapeSubtitlesFilterPath(srtAbs);
-            const subtitleFilter = `subtitles='${escapedSrt}':force_style='FontName=Hiragino Sans GB,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2'`;
-
-            const concatRes = runCommand(ffmpegBin, [
-              '-y',
-              '-f',
-              'concat',
-              '-safe',
-              '0',
-              '-i',
-              listFile,
-              '-vf',
-              subtitleFilter,
-              '-c:v',
-              'libx264',
-              '-pix_fmt',
-              'yuv420p',
-              '-c:a',
-              'aac',
-              '-movflags',
-              '+faststart',
-              tmpFinalAbs,
-            ]);
-            if (concatRes.status !== 0) {
-              throw new SmokeMediaError(
-                'Stage render: FFmpeg subtitle burn-in/concat failed.',
-                concatRes.error ? { cause: concatRes.error } : undefined,
-              );
-            }
-
-            const probe: ProbeSummary = probeMediaFile(tools.ffprobe, tmpFinalAbs, runCommand);
-            assertPlayableProbe(probe, FINAL_MP4_REL);
-            decodeMediaFile(ffmpegBin, tmpFinalAbs, runCommand);
+            const srtAbs = assertSafeProjectRelPathReadOnly(projectDir, manifest.subtitles, 'render');
+            const probe = composeFinalVideo({
+              clipPaths,
+              srtAbs,
+              outAbs: tmpFinalAbs,
+              workDir,
+              ffmpegBin,
+              ffprobeBin: tools.ffprobe,
+              runCommand,
+            });
             fs.renameSync(tmpFinalAbs, finalAbs);
 
             options.onResult?.({
@@ -907,8 +1069,8 @@ export function createLocalExplainerExecutor(options: {
     validateStage(stageId: string, projectDir: string): void {
       try {
         if (stageId === 'research') {
-          const researchAbs = assertSafeProjectRelPath(projectDir, RESEARCH_JSON_REL, 'research');
-          const proposalAbs = assertSafeProjectRelPath(projectDir, PROPOSAL_JSON_REL, 'research');
+          const researchAbs = assertSafeProjectRelPathReadOnly(projectDir, RESEARCH_JSON_REL, 'research');
+          const proposalAbs = assertSafeProjectRelPathReadOnly(projectDir, PROPOSAL_JSON_REL, 'research');
           const research = JSON.parse(fs.readFileSync(researchAbs, 'utf8')) as { topic?: unknown };
           const proposal = JSON.parse(fs.readFileSync(proposalAbs, 'utf8')) as { topic?: unknown };
           if (typeof research.topic !== 'string' || research.topic.trim().length === 0) {
@@ -920,8 +1082,8 @@ export function createLocalExplainerExecutor(options: {
           return;
         }
         if (stageId === 'script') {
-          const scriptAbs = assertSafeProjectRelPath(projectDir, SCRIPT_JSON_REL, 'script');
-          const planAbs = assertSafeProjectRelPath(projectDir, SCENE_PLAN_JSON_REL, 'script');
+          const scriptAbs = assertSafeProjectRelPathReadOnly(projectDir, SCRIPT_JSON_REL, 'script');
+          const planAbs = assertSafeProjectRelPathReadOnly(projectDir, SCENE_PLAN_JSON_REL, 'script');
           const script = JSON.parse(fs.readFileSync(scriptAbs, 'utf8')) as { scenes?: unknown };
           const plan = JSON.parse(fs.readFileSync(planAbs, 'utf8')) as { scenes?: unknown };
           if (!Array.isArray(script.scenes) || script.scenes.length < EXPLAINER_MIN_SCENES) {
@@ -938,7 +1100,7 @@ export function createLocalExplainerExecutor(options: {
         }
         if (stageId === 'render') {
           const tools = getTools();
-          const finalAbs = assertSafeProjectRelPath(projectDir, FINAL_MP4_REL, 'render');
+          const finalAbs = assertSafeProjectRelPathReadOnly(projectDir, FINAL_MP4_REL, 'render');
           const probe = probeMediaFile(tools.ffprobe, finalAbs, runCommand);
           assertPlayableProbe(probe, FINAL_MP4_REL);
           decodeMediaFile(tools.ffmpeg, finalAbs, runCommand);
@@ -983,7 +1145,7 @@ export function createLocalExplainerExecutor(options: {
           inputs.push({ path: rel, missing: true });
           return;
         }
-        const safeAbs = assertSafeProjectRelPath(projectDir, rel, stageId);
+        const safeAbs = assertSafeProjectRelPathReadOnly(projectDir, rel, stageId);
         inputs.push({ path: rel, sha256: await hashFile(safeAbs) });
       };
 
@@ -997,7 +1159,7 @@ export function createLocalExplainerExecutor(options: {
         await hashInputRel(ASSET_MANIFEST_REL);
         const manifestAbs = path.join(projectDir, ASSET_MANIFEST_REL);
         if (fs.existsSync(manifestAbs)) {
-          const safeManifestAbs = assertSafeProjectRelPath(projectDir, ASSET_MANIFEST_REL, 'render');
+          const safeManifestAbs = assertSafeProjectRelPathReadOnly(projectDir, ASSET_MANIFEST_REL, 'render');
           try {
             const parsed = JSON.parse(fs.readFileSync(safeManifestAbs, 'utf8')) as Partial<AssetManifest>;
             const extraPaths = new Set<string>();
@@ -1068,7 +1230,7 @@ export function createLocalExplainerExecutor(options: {
       const sorted = [...relSet].sort();
       const records: StageOutputRecord[] = [];
       for (const rel of sorted) {
-        const safeAbs = assertSafeProjectRelPath(projectDir, rel, stageId);
+        const safeAbs = assertSafeProjectRelPathReadOnly(projectDir, rel, stageId);
         records.push({ path: rel, sha256: await hashFile(safeAbs) });
       }
       return records;

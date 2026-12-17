@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SmokeScriptError } from './errors.js';
+import type { IncrementalEditRequest, IncrementalMusicConfig } from './types.js';
 
 export const ALLOWED_ASSET_IDS = ['still_sky', 'still_sun', 'still_earth'] as const;
 export type AllowedAssetId = (typeof ALLOWED_ASSET_IDS)[number];
@@ -9,11 +10,14 @@ export const MIN_SCENE_DURATION_MS = 200;
 export const MAX_SCENE_DURATION_MS = 5_000;
 export const MIN_SCENE_COUNT = 2;
 export const MAX_SCENE_COUNT = 3;
+export const MAX_INCREMENTAL_SCENE_COUNT = 5;
 export const SCENE_ID_PATTERN = /^scene_[0-9]{2}$/;
 export const MAX_TEXT_CHARS = 200;
 
 export const SCRIPT_JSON_REL = 'metadata/script.json';
 export const SCENE_PLAN_JSON_REL = 'metadata/scene_plan.json';
+export const INCREMENTAL_EDITS_JSON_REL = 'metadata/incremental_edits.json';
+export const DEPENDENCY_INDEX_JSON_REL = 'metadata/dependency_index.json';
 
 export interface SmokeScene {
   id: string;
@@ -284,4 +288,158 @@ export function loadAgentOutputFile(outputFile: string): string {
       { cause },
     );
   }
+}
+
+export interface PersistedIncrementalEdits {
+  version: 1;
+  shots: Record<
+    string,
+    {
+      narration?: string;
+      visual?: string;
+      durationMs?: number;
+      assetId?: AllowedAssetId;
+    }
+  >;
+  shotOrder?: string[];
+  music: IncrementalMusicConfig | null;
+  visualSettings?: Record<string, unknown>;
+  speechSettings?: Record<string, unknown>;
+  encoderSettings?: Record<string, unknown>;
+}
+
+export function applyIncrementalEditsToScript(
+  baseScript: SmokeScript,
+  edit: IncrementalEditRequest,
+  priorEdits?: PersistedIncrementalEdits | null,
+): { script: SmokeScript; persisted: PersistedIncrementalEdits } {
+  const baseById = new Map<string, SmokeScene>();
+  for (const scene of baseScript.scenes) {
+    if (!SCENE_ID_PATTERN.test(scene.id)) {
+      throw new SmokeScriptError(`Invalid base scene id "${scene.id}".`);
+    }
+    if (baseById.has(scene.id)) {
+      throw new SmokeScriptError(`Duplicate base scene id "${scene.id}".`);
+    }
+    baseById.set(scene.id, { ...scene });
+  }
+
+  const mergedShotEdits: PersistedIncrementalEdits['shots'] = {};
+  if (priorEdits?.shots) {
+    for (const [id, patch] of Object.entries(priorEdits.shots)) {
+      if (!baseById.has(id)) {
+        throw new SmokeScriptError(`Unknown shot id "${id}" in persisted edits.`);
+      }
+      mergedShotEdits[id] = { ...patch };
+    }
+  }
+
+  if (edit.shots !== undefined) {
+    const seenEditIds = new Set<string>();
+    for (const patch of edit.shots) {
+      if (typeof patch.id !== 'string' || !SCENE_ID_PATTERN.test(patch.id)) {
+        throw new SmokeScriptError(`Invalid shot id "${String(patch.id)}" in edit request.`);
+      }
+      if (seenEditIds.has(patch.id)) {
+        throw new SmokeScriptError(`Duplicate shot id "${patch.id}" in edit request.`);
+      }
+      if (!baseById.has(patch.id)) {
+        throw new SmokeScriptError(`Unknown shot id "${patch.id}" in edit request.`);
+      }
+      seenEditIds.add(patch.id);
+      const nextPatch = { ...(mergedShotEdits[patch.id] ?? {}) };
+      if (patch.narration !== undefined) {
+        nextPatch.narration = requireNonEmptyString(patch.narration, `${patch.id}.narration`);
+      }
+      if (patch.visual !== undefined) {
+        nextPatch.visual = requireNonEmptyString(patch.visual, `${patch.id}.visual`);
+      }
+      if (patch.durationMs !== undefined) {
+        nextPatch.durationMs = requireDurationMs(patch.durationMs, patch.id);
+      }
+      if (patch.assetId !== undefined) {
+        nextPatch.assetId = requireAssetId(patch.assetId, patch.id);
+      }
+      mergedShotEdits[patch.id] = nextPatch;
+    }
+  }
+
+  let effectiveOrder = priorEdits?.shotOrder
+    ? [...priorEdits.shotOrder]
+    : baseScript.scenes.map((s) => s.id);
+
+  if (edit.shotOrder !== undefined) {
+    const seenOrder = new Set<string>();
+    for (const id of edit.shotOrder) {
+      if (typeof id !== 'string' || !SCENE_ID_PATTERN.test(id)) {
+        throw new SmokeScriptError(`Invalid shot id "${String(id)}" in shotOrder.`);
+      }
+      if (seenOrder.has(id)) {
+        throw new SmokeScriptError(`Duplicate shot id "${id}" in shotOrder.`);
+      }
+      if (!baseById.has(id)) {
+        throw new SmokeScriptError(`Unknown shot id "${id}" in shotOrder.`);
+      }
+      seenOrder.add(id);
+    }
+    if (seenOrder.size !== baseById.size) {
+      throw new SmokeScriptError(
+        `shotOrder must include all ${baseById.size} scenes (got ${seenOrder.size}).`,
+      );
+    }
+    effectiveOrder = [...edit.shotOrder];
+  } else if (priorEdits?.shotOrder) {
+    if (
+      effectiveOrder.length !== baseById.size ||
+      new Set(effectiveOrder).size !== baseById.size ||
+      effectiveOrder.some((id) => !baseById.has(id))
+    ) {
+      throw new SmokeScriptError('Persisted shotOrder does not match base script scenes.');
+    }
+  }
+
+  const effectiveScenes: SmokeScene[] = effectiveOrder.map((id) => {
+    const base = baseById.get(id)!;
+    const patch = mergedShotEdits[id];
+    return {
+      id: base.id,
+      narration: patch?.narration ?? base.narration,
+      visual: patch?.visual ?? base.visual,
+      durationMs: patch?.durationMs ?? base.durationMs,
+      assetId: patch?.assetId ?? base.assetId,
+    };
+  });
+
+  const music =
+    edit.music !== undefined
+      ? edit.music
+      : priorEdits?.music !== undefined
+        ? priorEdits.music
+        : null;
+
+  const persisted: PersistedIncrementalEdits = {
+    version: 1,
+    shots: mergedShotEdits,
+    ...(edit.shotOrder !== undefined || priorEdits?.shotOrder !== undefined
+      ? { shotOrder: effectiveOrder }
+      : {}),
+    music,
+    ...(edit.visualSettings !== undefined || priorEdits?.visualSettings !== undefined
+      ? { visualSettings: { ...(priorEdits?.visualSettings ?? {}), ...(edit.visualSettings ?? {}) } }
+      : {}),
+    ...(edit.speechSettings !== undefined || priorEdits?.speechSettings !== undefined
+      ? { speechSettings: { ...(priorEdits?.speechSettings ?? {}), ...(edit.speechSettings ?? {}) } }
+      : {}),
+    ...(edit.encoderSettings !== undefined || priorEdits?.encoderSettings !== undefined
+      ? { encoderSettings: { ...(priorEdits?.encoderSettings ?? {}), ...(edit.encoderSettings ?? {}) } }
+      : {}),
+  };
+
+  return {
+    script: {
+      topic: baseScript.topic,
+      scenes: effectiveScenes,
+    },
+    persisted,
+  };
 }
