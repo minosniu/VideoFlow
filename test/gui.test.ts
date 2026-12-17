@@ -362,6 +362,8 @@ describe('vf gui HTTP server', { concurrency: 1 }, () => {
     assert.match(String(js.headers['content-type']), /javascript/);
     assert.match(js.body.toString('utf8'), /textContent/);
     assert.doesNotMatch(js.body.toString('utf8'), /innerHTML\s*=/);
+    assert.match(js.body.toString('utf8'), /labeledPreview\([^,]+,\s*[^,]+,\s*'Current'\)/);
+    assert.match(js.body.toString('utf8'), /labeledPreview\([^,]+,\s*[^,]+,\s*'Snapshot'\)/);
 
     const css = await rawRequest(port, 'GET', '/styles.css');
     assert.equal(css.status, 200);
@@ -602,5 +604,114 @@ describe('vf gui HTTP server', { concurrency: 1 }, () => {
     const abortDone = abortEvents.find((event) => event.event === 'done');
     assert.ok(abortDone);
     assert.equal((abortDone.data as { aborted: boolean }).aborted, true);
+  });
+
+  it('rejects Host, Origin, and non-JSON POSTs without side effects', async () => {
+    const listedBefore = await jsonRequest(port, 'GET', '/api/projects/demo/snapshots');
+    assert.equal(listedBefore.status, 200);
+    const snapCountBefore = (
+      listedBefore.data as { snapshots: unknown[] }
+    ).snapshots.length;
+
+    const textPlainSnap = await rawRequest(port, 'POST', '/api/projects/demo/snap', {
+      headers: {
+        'content-type': 'text/plain',
+        'content-length': Buffer.byteLength('{"label":"pwn"}'),
+      },
+      body: '{"label":"pwn"}',
+    });
+    assert.equal(textPlainSnap.status, 415);
+
+    const badHost = await rawRequest(port, 'GET', '/api/projects/demo', {
+      headers: { host: 'evil.example' },
+    });
+    assert.equal(badHost.status, 403);
+    assert.doesNotMatch(badHost.body.toString('utf8'), /currentStage/);
+
+    const pwnBody = JSON.stringify({ instruction: 'pwn', agent: 'mock' });
+    const badOriginRun = await rawRequest(port, 'POST', '/api/projects/demo/runs', {
+      headers: {
+        origin: 'http://evil.example',
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(pwnBody),
+      },
+      body: pwnBody,
+    });
+    assert.equal(badOriginRun.status, 403);
+
+    const snapBody = JSON.stringify({ label: 'pwn-origin' });
+    const badOriginSnap = await rawRequest(port, 'POST', '/api/projects/demo/snap', {
+      headers: {
+        origin: 'http://evil.example',
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(snapBody),
+      },
+      body: snapBody,
+    });
+    assert.equal(badOriginSnap.status, 403);
+
+    const listedAfter = await jsonRequest(port, 'GET', '/api/projects/demo/snapshots');
+    assert.equal(listedAfter.status, 200);
+    assert.equal(
+      (listedAfter.data as { snapshots: unknown[] }).snapshots.length,
+      snapCountBefore,
+    );
+
+    const started = await jsonRequest(port, 'POST', '/api/projects/demo/runs', {
+      instruction: 'prove no leaked run lock',
+      agent: 'mock',
+    });
+    assert.equal(started.status, 202);
+    const runId = (started.data as { runId: string }).runId;
+    const events = await collectSse(
+      port,
+      `/api/projects/demo/runs/${runId}/events`,
+      (seen) => seen.some((event) => event.event === 'done' || event.event === 'error'),
+    );
+    assert.ok(events.some((event) => event.event === 'done'));
+  });
+
+  it('serves workspace and snapshot files whose names contain a percent sign', async () => {
+    writeRel(demoRoot, 'assets/images/100%.png', 'percent-png');
+    const workspace = await rawRequest(
+      port,
+      'GET',
+      '/api/projects/demo/files/assets/images/100%25.png',
+    );
+    assert.equal(workspace.status, 200);
+    assert.equal(workspace.body.toString('utf8'), 'percent-png');
+
+    const snap = await jsonRequest(port, 'POST', '/api/projects/demo/snap', {
+      label: 'percent-name',
+    });
+    assert.equal(snap.status, 201);
+    const snapId = (snap.data as { id: string }).id;
+    const historical = await rawRequest(
+      port,
+      'GET',
+      `/api/projects/demo/snapshots/${snapId}/asset?path=${encodeURIComponent('assets/images/100%.png')}`,
+    );
+    assert.equal(historical.status, 200);
+    assert.equal(historical.body.toString('utf8'), 'percent-png');
+  });
+
+  it('refuses workspace symlinks that resolve into .vf', async () => {
+    const linkDir = path.join(demoRoot, 'assets', 'images');
+    fs.mkdirSync(linkDir, { recursive: true });
+    const link = path.join(linkDir, 'link.json');
+    fs.symlinkSync('../../.vf/project.json', link);
+    try {
+      const leaked = await rawRequest(
+        port,
+        'GET',
+        '/api/projects/demo/files/assets/images/link.json',
+      );
+      assert.ok([400, 403].includes(leaked.status));
+      const body = leaked.body.toString('utf8');
+      assert.doesNotMatch(body, /workflowCommit/);
+      assert.doesNotMatch(body, /headSnapshotId/);
+    } finally {
+      fs.rmSync(link, { force: true });
+    }
   });
 });

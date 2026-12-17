@@ -19,6 +19,7 @@ import {
   assertPosixRelativePath,
   assertProjectId,
   resolvePathInsideDir,
+  resolveThroughExistingAncestor,
 } from '../paths.js';
 import {
   SNAPSHOT_ID_PATTERN,
@@ -146,6 +147,26 @@ function decodePath(pathname: string): string | null {
   }
 }
 
+function headerValue(value: string | string[] | undefined): string | undefined {
+  if (typeof value === 'string') {
+    return value;
+  }
+  return undefined;
+}
+
+function jsonContentType(req: IncomingMessage): boolean {
+  const raw = headerValue(req.headers['content-type']);
+  if (raw === undefined) {
+    return false;
+  }
+  const media = raw.split(';')[0]?.trim().toLowerCase();
+  return media === 'application/json';
+}
+
+function posixRelFromRoot(root: string, abs: string): string {
+  return path.relative(root, abs).split(path.sep).join('/');
+}
+
 function queryParam(search: string, name: string): string | null {
   const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   const value = params.get(name);
@@ -236,6 +257,8 @@ export class GuiApp {
   readonly engine: VideoFlowEngineImpl;
   readonly publicDir: string;
   readonly selectedProjectId: string | null;
+  host: string;
+  port: number;
   private readonly runs = new Map<string, RunSession>();
   private readonly runsByProject = new Map<string, string>();
 
@@ -243,9 +266,46 @@ export class GuiApp {
     this.engine = options.engine;
     this.publicDir = options.publicDir ?? defaultPublicDir();
     this.selectedProjectId = options.selectedProjectId ?? null;
+    this.host = options.host ?? DEFAULT_GUI_HOST;
+    this.port = options.port ?? DEFAULT_GUI_PORT;
+  }
+
+  private allowedHosts(): Set<string> {
+    const port = String(this.port);
+    const boundHost = this.host.includes(':') && !this.host.startsWith('[')
+      ? `[${this.host}]`
+      : this.host;
+    return new Set([
+      `${boundHost.toLowerCase()}:${port}`,
+      `localhost:${port}`,
+      `[::1]:${port}`,
+    ]);
+  }
+
+  private isAllowedHost(hostHeader: string): boolean {
+    return this.allowedHosts().has(hostHeader.trim().toLowerCase());
+  }
+
+  private allowHostAndOrigin(req: IncomingMessage, res: ServerResponse): boolean {
+    const host = headerValue(req.headers.host);
+    if (host === undefined || !this.isAllowedHost(host)) {
+      sendJson(res, 403, { error: 'Forbidden host.' });
+      return false;
+    }
+    const origin = headerValue(req.headers.origin);
+    if (origin !== undefined && origin !== `http://${host}`) {
+      sendJson(res, 403, { error: 'Forbidden origin.' });
+      return false;
+    }
+    return true;
   }
 
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.allowHostAndOrigin(req, res)) {
+      req.resume();
+      return;
+    }
+
     const method = req.method ?? 'GET';
     const { pathname: rawPath, search } = requestPath(req);
     const pathname = decodePath(rawPath);
@@ -290,6 +350,11 @@ export class GuiApp {
       }
 
       if (method === 'POST') {
+        if (!jsonContentType(req)) {
+          sendJson(res, 415, { error: 'Content-Type must be application/json.' });
+          req.resume();
+          return;
+        }
         const projectMatch = /^\/api\/projects\/([^/]+)\/(.+)$/.exec(pathname);
         if (!projectMatch) {
           sendJson(res, 404, { error: 'Not found.' });
@@ -334,11 +399,7 @@ export class GuiApp {
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
-    const projectId = decodePath(projectIdRaw);
-    if (projectId === null) {
-      sendJson(res, 400, { error: 'Invalid project id encoding.' });
-      return;
-    }
+    const projectId = projectIdRaw;
     assertProjectId(projectId);
 
     if (rest === '') {
@@ -415,11 +476,7 @@ export class GuiApp {
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
-    const projectId = decodePath(projectIdRaw);
-    if (projectId === null) {
-      sendJson(res, 400, { error: 'Invalid project id encoding.' });
-      return;
-    }
+    const projectId = projectIdRaw;
     assertProjectId(projectId);
     const body = await readJsonBody(req);
 
@@ -604,14 +661,9 @@ export class GuiApp {
     req: IncomingMessage,
     res: ServerResponse,
   ): void {
-    const relDecoded = decodePath(relRaw);
-    if (relDecoded === null) {
-      sendJson(res, 400, { error: 'Invalid file path encoding.' });
-      return;
-    }
     let rel: string;
     try {
-      rel = assertSafeWorkspaceRel(relDecoded);
+      rel = assertSafeWorkspaceRel(relRaw);
     } catch (err) {
       sendError(res, err);
       return;
@@ -625,6 +677,13 @@ export class GuiApp {
     let abs: string;
     try {
       abs = resolvePathInsideDir(dir, rel);
+      const realRoot = resolveThroughExistingAncestor(dir);
+      const resolvedRel = posixRelFromRoot(realRoot, abs);
+      if (classifyWorkspacePath(resolvedRel) === 'ignore') {
+        throw new InvalidPathError(
+          `Refusing to serve ignored path: ${rel} -> ${resolvedRel}`,
+        );
+      }
     } catch (err) {
       sendError(res, err);
       return;
@@ -639,8 +698,7 @@ export class GuiApp {
     req: IncomingMessage,
     res: ServerResponse,
   ): void {
-    const relDecoded = decodePath(relRaw) ?? relRaw;
-    const rel = assertSafeWorkspaceRel(relDecoded);
+    const rel = assertSafeWorkspaceRel(relRaw);
     const snaps = this.engine.listSnapshots(projectId);
     const snap = snaps.find((item) => item.id === snapId);
     if (!snap) {
@@ -752,6 +810,8 @@ export async function startGuiServer(
   const address = server.address();
   const boundPort =
     address && typeof address === 'object' ? address.port : port;
+  app.host = host;
+  app.port = boundPort;
 
   return {
     server,

@@ -340,6 +340,20 @@ function miniPreview(url, path) {
   return mediaEl(kind, url, path);
 }
 
+function labeledPreview(url, path, caption) {
+  const media = miniPreview(url, path);
+  if (!media) {
+    return null;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'diff-preview';
+  const label = document.createElement('div');
+  label.className = 'diff-preview-label';
+  setText(label, caption);
+  wrap.append(label, media);
+  return wrap;
+}
+
 function renderDiffs() {
   const checkout = state.checkout;
   clear(diffList);
@@ -354,8 +368,8 @@ function renderDiffs() {
     left.append(title);
     const previews = document.createElement('div');
     previews.className = 'diff-previews';
-    const current = miniPreview(row.currentPreviewUrl, row.path);
-    const target = miniPreview(row.targetPreviewUrl, row.path);
+    const current = labeledPreview(row.currentPreviewUrl, row.path, 'Current');
+    const target = labeledPreview(row.targetPreviewUrl, row.path, 'Snapshot');
     if (current) {
       previews.append(current);
     }

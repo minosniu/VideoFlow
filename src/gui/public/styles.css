@@ -370,6 +370,19 @@ textarea {
   margin-top: 0.4rem;
 }
 
+.diff-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.diff-preview-label {
+  font-size: 0.72rem;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .diff-previews img,
 .diff-previews audio,
 .diff-previews video {
