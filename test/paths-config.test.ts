@@ -387,13 +387,27 @@ describe('CLI home/repo guard', () => {
     assert.match(result.stdout, /VideoFlow CLI/);
   });
 
-  it('prints the version', async () => {
+  it('prints the version matching package.json (in-process and built CLI)', async () => {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.join(REPO_DIR, 'package.json'), 'utf8'),
+    ) as { version: string };
+    const homeDir = path.join(os.tmpdir(), 'vf-cli-outside-home');
+
     const result = await runCli(['--version'], {
-      homeDir: path.join(os.tmpdir(), 'vf-cli-outside-home'),
+      homeDir,
       repoDir: REPO_DIR,
     });
     assert.equal(result.exitCode, 0);
-    assert.match(result.stdout, /^0\.1\.0\n$/);
+    assert.equal(result.stdout, `${pkg.version}\n`);
+
+    const builtCli = path.join(REPO_DIR, 'dist', 'cli.js');
+    const proc = spawnSync(process.execPath, [builtCli, '--version'], {
+      cwd: os.tmpdir(),
+      env: { ...process.env, VIDEOFLOW_HOME: homeDir },
+      encoding: 'utf8',
+    });
+    assert.equal(proc.status, 0, proc.stderr);
+    assert.equal(proc.stdout, `${pkg.version}\n`);
   });
 
   it('refuses to start when VIDEOFLOW_HOME is inside the repo', async () => {
