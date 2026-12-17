@@ -318,16 +318,16 @@ function validateIndexRecordShape(
     return { ok: false, reason: 'index baseSourceDigest mismatch' };
   }
 
-  // Blocker 2 fix: always verify the on-disk index digest against the HEAD snapshot.
-  // A hand-edited index (even with baseSnapshotId === HEAD) must never be trusted.
+  // Only trust an index published by executeIncremental itself (auto:incremental snapshot),
+  // whose recorded digest matches the on-disk file and whose parent equals baseSnapshotId.
   let snapshotMatch = false;
   if (meta.headSnapshotId) {
     try {
       const headSnap = readSnapshot(projectDir, meta.headSnapshotId);
+      const isEngineIncrementalSnap = headSnap.label === 'auto:incremental';
       const digestMatchesHead = headSnap.stateFiles[DEPENDENCY_INDEX_JSON_REL] === indexSha256;
-      const lineageMatches =
-        raw.baseSnapshotId === meta.headSnapshotId || headSnap.parent === raw.baseSnapshotId;
-      if (digestMatchesHead && lineageMatches) {
+      const lineageMatches = headSnap.parent === raw.baseSnapshotId;
+      if (isEngineIncrementalSnap && digestMatchesHead && lineageMatches) {
         snapshotMatch = true;
       }
     } catch {
@@ -335,7 +335,7 @@ function validateIndexRecordShape(
     }
   }
   if (!snapshotMatch) {
-    return { ok: false, reason: 'index does not match HEAD snapshot digest or lineage' };
+    return { ok: false, reason: 'index was not published by engine for current HEAD snapshot' };
   }
 
   if (!Array.isArray(raw.nodes) || raw.nodes.length === 0) {
@@ -404,7 +404,8 @@ async function reconstructIndexFromVerifiedHistory(
 ): Promise<Map<string, IncrementalNodeRecord>> {
   const records = new Map<string, IncrementalNodeRecord>();
 
-  // Blocker 5 fix: prefer HEAD snapshot (most recent committed state) over older stageRecords.
+  // Walk snapshot ancestry from HEAD, trusting ONLY engine-published snapshots (auto:*)
+  // so manual snapshots can never launder tampered edits or outputs.
   const verifiedDigests = new Map<string, CasDigest>();
 
   if (meta.headSnapshotId) {
@@ -414,11 +415,13 @@ async function reconstructIndexFromVerifiedHistory(
       visited.add(cursor);
       try {
         const snap = readSnapshot(projectDir, cursor);
-        for (const [rel, dig] of Object.entries(snap.stateFiles)) {
-          if (!verifiedDigests.has(rel)) verifiedDigests.set(rel, dig);
-        }
-        for (const [rel, dig] of Object.entries(snap.assets)) {
-          if (!verifiedDigests.has(rel)) verifiedDigests.set(rel, dig);
+        if (snap.label === 'auto:incremental' || snap.label.startsWith('auto:')) {
+          for (const [rel, dig] of Object.entries(snap.stateFiles)) {
+            if (!verifiedDigests.has(rel)) verifiedDigests.set(rel, dig);
+          }
+          for (const [rel, dig] of Object.entries(snap.assets)) {
+            if (!verifiedDigests.has(rel)) verifiedDigests.set(rel, dig);
+          }
         }
         cursor = snap.parent;
       } catch {
@@ -1495,7 +1498,7 @@ export async function runIncrementalExecution(params: {
     const snap: Snapshot = await prepareWorkspaceSnapshot(
       projectDir,
       cas,
-      'incremental',
+      'auto:incremental',
       new Date(),
       {
         currentStage: currentStageId,

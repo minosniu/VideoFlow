@@ -825,4 +825,96 @@ describe('T10 incremental dependency index and execution', () => {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });
+
+  it('s8.mjs regression: manual snapshots cannot launder a tampered index (all 3 cases match clean build) while normal manual snapshot no-op has 0 calls', async () => {
+    const homeDir = makeTempDir('vf-t10-s8-');
+    try {
+      const deps = createDeterministicMediaDeps();
+      const nightVisual = '夜晚星空下的地球微光';
+
+      // Build clean reference for nightVisual
+      const cleanEngine = createEngine({ homeDir, repoDir: REPO_DIR });
+      await cleanEngine.initProject('s8-clean', 'animated-explainer');
+      const cleanDir = path.join(homeDir, 'projects', 's8-clean');
+      fs.writeFileSync(path.join(cleanDir, 'brief.txt'), '太阳系五镜头科普\n', 'utf8');
+      const cleanScript = parseSmokeScript(FIVE_SHOT_SCRIPT_JSON, { minScenes: 2, maxScenes: 5 });
+      cleanScript.scenes[2]!.visual = nightVisual;
+      writeScriptArtifacts(cleanDir, cleanScript, deriveScenePlan(cleanScript));
+      await cleanEngine.createSnapshot('s8-clean', 'base');
+      const pClean = await cleanEngine.previewIncremental('s8-clean', {});
+      const eClean = await cleanEngine.executeIncremental('s8-clean', {}, pClean.digest, { deps });
+      const cleanImg3 = eClean.outputHashes['assets/generated/scene_03_still_earth.ppm'];
+      const cleanFinal = eClean.outputHashes[FINAL_MP4_REL];
+
+      const runCase = async (
+        projectId: string,
+        tamperFn: (engine: ReturnType<typeof createEngine>, projectDir: string) => Promise<void>,
+      ) => {
+        const { engine, projectDir } = await setupFiveShotProject(homeDir, projectId);
+        await tamperFn(engine, projectDir);
+        const p = await engine.previewIncremental(projectId, {
+          shots: [{ id: 'scene_03', visual: nightVisual }],
+        });
+        assert.equal(p.indexStatus, 'reconstructed');
+        assert.equal(
+          p.steps.find((s) => s.nodeId === 'image:scene_03')?.action,
+          'rebuild',
+        );
+        const e = await engine.executeIncremental(
+          projectId,
+          { shots: [{ id: 'scene_03', visual: nightVisual }] },
+          p.digest,
+          { deps },
+        );
+        assert.equal(e.callCounts['image:scene_03'], 1);
+        assert.equal(e.outputHashes['assets/generated/scene_03_still_earth.ppm'], cleanImg3);
+        assert.equal(e.outputHashes[FINAL_MP4_REL], cleanFinal);
+      };
+
+      const tamperIndex = (projectDir: string, setBaseToHead: boolean) => {
+        const indexPath = path.join(projectDir, DEPENDENCY_INDEX_JSON_REL);
+        const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8')) as {
+          baseSnapshotId: string | null;
+          nodes: Array<{ id: string; inputs: Record<string, unknown> }>;
+        };
+        if (setBaseToHead) {
+          idx.baseSnapshotId = loadProjectMetadata(projectDir).headSnapshotId;
+        }
+        idx.nodes.find((n) => n.id === 'image:scene_03')!.inputs.visual = nightVisual;
+        fs.writeFileSync(indexPath, `${JSON.stringify(idx, null, 2)}\n`, 'utf8');
+      };
+
+      // Case 1: Tamper inputs.visual only -> manual snapshot
+      await runCase('s8-case1', async (engine, projectDir) => {
+        tamperIndex(projectDir, false);
+        await engine.createSnapshot('s8-case1', 'manual-1');
+      });
+
+      // Case 2: Tamper inputs.visual and set baseSnapshotId = HEAD -> manual snapshot
+      await runCase('s8-case2', async (engine, projectDir) => {
+        tamperIndex(projectDir, true);
+        await engine.createSnapshot('s8-case2', 'manual-2');
+      });
+
+      // Case 3: Manual snapshot -> set baseSnapshotId = HEAD and tamper -> manual snapshot again
+      await runCase('s8-case3', async (engine, projectDir) => {
+        await engine.createSnapshot('s8-case3', 'manual-3a');
+        tamperIndex(projectDir, true);
+        await engine.createSnapshot('s8-case3', 'manual-3b');
+      });
+
+      // Normal manual snapshot with no changes -> 0 calls
+      const { engine: normalEngine } = await setupFiveShotProject(homeDir, 's8-normal');
+      await normalEngine.createSnapshot('s8-normal', 'manual-clean');
+      const pNormal = await normalEngine.previewIncremental('s8-normal', {});
+      assert.equal(pNormal.indexStatus, 'reconstructed');
+      const eNormal = await normalEngine.executeIncremental('s8-normal', {}, pNormal.digest, {
+        deps,
+      });
+      const normalCalls = Object.values(eNormal.callCounts).reduce((a, b) => a + b, 0);
+      assert.equal(normalCalls, 0);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
 });
