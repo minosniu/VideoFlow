@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +32,30 @@ import type {
   Snapshot,
 } from './types.js';
 
-export const VERSION = '0.1.0';
+function readPackageVersion(): string {
+  const candidates = [
+    new URL('../package.json', import.meta.url),
+    new URL('../../package.json', import.meta.url),
+  ];
+  for (const url of candidates) {
+    try {
+      const raw = fs.readFileSync(url, 'utf8');
+      const parsed = JSON.parse(raw) as { name?: unknown; version?: unknown };
+      if (
+        parsed.name === 'videoflow' &&
+        typeof parsed.version === 'string' &&
+        parsed.version.length > 0
+      ) {
+        return parsed.version;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  throw new Error('Unable to resolve videoflow package.json version');
+}
+
+export const VERSION = readPackageVersion();
 
 export interface CliRunOptions {
   homeDir?: string;
