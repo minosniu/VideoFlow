@@ -5,6 +5,7 @@ import {
   createDefaultCostProviderAdapter,
   createReservationAttempt,
   evaluateBudgetSummary,
+  findPriorAttempts,
   loadBudgetPolicy,
   loadCostLedger,
   markAttemptDispatching,
@@ -1131,6 +1132,20 @@ export async function planIncrementalBuild(
     items: budgetQuoteItems,
   });
 
+  const priorSettledByNode = nodeSpecs.map((spec) => {
+    const inputHash = nodeInputHashes.get(spec.nodeId)!;
+    const priorSettledIds = findPriorAttempts(ledger, {
+      projectId: meta.id,
+      operation: `incremental:${spec.step}`,
+      nodeId: spec.nodeId,
+      inputHash,
+    })
+      .filter((a) => a.status === 'settled')
+      .map((a) => a.attemptId)
+      .sort();
+    return { nodeId: spec.nodeId, priorSettledIds };
+  });
+
   const digest = sha256String(
     canonicalJson({
       version: 2,
@@ -1157,6 +1172,7 @@ export async function planIncrementalBuild(
             }
           : null,
       })),
+      priorSettledByNode,
       budgetEstimate: budget.estimate,
     }),
   );
@@ -1226,6 +1242,8 @@ export async function runIncrementalExecution(params: {
   // Whole-plan reservation before the first billable call
   const ledger = loadCostLedger(projectDir);
   const reservedAttemptByNode = new Map<string, string>();
+  const runAttemptIds = new Set<string>();
+  const approvedEstimate = plan.preview.budget.estimate;
   let reservedCount = 0;
   for (const spec of plan.nodeSpecs) {
     const quote = plan.nodeQuotes.get(spec.nodeId) ?? null;
@@ -1240,6 +1258,7 @@ export async function runIncrementalExecution(params: {
       });
       ledger.attempts.push(attempt);
       reservedAttemptByNode.set(spec.nodeId, attempt.attemptId);
+      runAttemptIds.add(attempt.attemptId);
       reservedCount += 1;
     }
   }
@@ -1374,7 +1393,7 @@ export async function runIncrementalExecution(params: {
             currentAttemptId = reusableAttemptId;
             reusableAttemptId = undefined;
           } else {
-            // Distinct billable retry needs a new attempt ID and fresh budget admission check
+            // Distinct billable retry needs a new attempt ID, approved-spend check, and fresh budget admission check
             const retrySummary = evaluateBudgetSummary({
               policy,
               ledger,
@@ -1387,6 +1406,30 @@ export async function runIncrementalExecution(params: {
                 ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
               });
             }
+            const retryEstimate = nodeQuote.estimate === null ? null : Math.ceil(nodeQuote.estimate);
+            if (approvedEstimate !== null && retryEstimate !== null) {
+              let committedRunSpend = 0;
+              for (const a of ledger.attempts) {
+                if (!runAttemptIds.has(a.attemptId) || a.status === 'released') {
+                  continue;
+                }
+                const amt = a.status === 'settled' ? a.amount : a.estimatedAmount;
+                if (amt !== null) {
+                  committedRunSpend += amt;
+                }
+              }
+              if (committedRunSpend + retryEstimate > approvedEstimate) {
+                throw new StalePlanError(
+                  `Retry for node "${spec.nodeId}" would exceed confirmed plan estimate (${committedRunSpend + retryEstimate} > ${approvedEstimate}); reconfirmation required.`,
+                  {
+                    budget: retrySummary,
+                    nodeId: spec.nodeId,
+                    step: spec.step,
+                    ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
+                  },
+                );
+              }
+            }
             const retryAttempt = createReservationAttempt({
               projectId: plan.meta.id,
               operation: `incremental:${spec.step}`,
@@ -1396,6 +1439,7 @@ export async function runIncrementalExecution(params: {
               quote: nodeQuote,
             });
             ledger.attempts.push(retryAttempt);
+            runAttemptIds.add(retryAttempt.attemptId);
             saveCostLedger(projectDir, ledger);
             currentAttemptId = retryAttempt.attemptId;
           }
@@ -1534,42 +1578,45 @@ export async function runIncrementalExecution(params: {
           break;
         } catch (err) {
           if (currentAttemptId !== undefined) {
-            const errRec =
-              typeof err === 'object' && err !== null
-                ? (err as Record<string, unknown>)
-                : undefined;
-            const errCode = typeof errRec?.code === 'string' ? errRec.code : undefined;
-            if (errRec?.providerCharged === false) {
-              releaseAttempt(projectDir, ledger, currentAttemptId, errCode ?? 'unsent');
-            } else if (errRec?.providerCharged === true) {
-              settleAttempt(projectDir, ledger, currentAttemptId);
-            } else if (nodeQuote?.deduplicatable === true && attempt < maxAttempts && isTransientError(err)) {
-              reusableAttemptId = currentAttemptId;
-            } else {
-              // Ambiguous dispatch failure / timeout / crash: retain hold and block resubmission
-              markAttemptReconciliationRequired(
-                projectDir,
-                ledger,
-                currentAttemptId,
-                errCode ?? 'ambiguous_dispatch',
-              );
-              const blockedSummary = evaluateBudgetSummary({
-                policy,
-                ledger,
-                items: [{ nodeId: spec.nodeId, quote: nodeQuote }],
-                blockingReconciliation: true,
-              });
-              throw new ReconciliationRequiredError(
-                `Node "${spec.nodeId}" failed after dispatch; hold retained pending reconciliation (attempt ${currentAttemptId}).`,
-                {
-                  budget: blockedSummary,
-                  nodeId: spec.nodeId,
-                  step: spec.step,
-                  ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
-                  attemptId: currentAttemptId,
-                },
-                { cause: err },
-              );
+            const currentAttempt = ledger.attempts.find((a) => a.attemptId === currentAttemptId);
+            if (currentAttempt && currentAttempt.status === 'dispatching') {
+              const errRec =
+                typeof err === 'object' && err !== null
+                  ? (err as Record<string, unknown>)
+                  : undefined;
+              const errCode = typeof errRec?.code === 'string' ? errRec.code : undefined;
+              if (errRec?.providerCharged === false) {
+                releaseAttempt(projectDir, ledger, currentAttemptId, errCode ?? 'unsent');
+              } else if (errRec?.providerCharged === true) {
+                settleAttempt(projectDir, ledger, currentAttemptId);
+              } else if (nodeQuote?.deduplicatable === true && attempt < maxAttempts && isTransientError(err)) {
+                reusableAttemptId = currentAttemptId;
+              } else {
+                // Ambiguous dispatch failure / timeout / crash: retain hold and block resubmission
+                markAttemptReconciliationRequired(
+                  projectDir,
+                  ledger,
+                  currentAttemptId,
+                  errCode ?? 'ambiguous_dispatch',
+                );
+                const blockedSummary = evaluateBudgetSummary({
+                  policy,
+                  ledger,
+                  items: [{ nodeId: spec.nodeId, quote: nodeQuote }],
+                  blockingReconciliation: true,
+                });
+                throw new ReconciliationRequiredError(
+                  `Node "${spec.nodeId}" failed after dispatch; hold retained pending reconciliation (attempt ${currentAttemptId}).`,
+                  {
+                    budget: blockedSummary,
+                    nodeId: spec.nodeId,
+                    step: spec.step,
+                    ...(spec.shotId !== undefined ? { shotId: spec.shotId } : {}),
+                    attemptId: currentAttemptId,
+                  },
+                  { cause: err },
+                );
+              }
             }
           }
           if (attempt < maxAttempts && isTransientError(err)) {

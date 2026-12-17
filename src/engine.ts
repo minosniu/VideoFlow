@@ -849,6 +849,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         let completedOutputs: StageOutputRecord[] = [];
         let finalAttempt = 0;
         const maxAttempts = 1 + MAX_TRANSIENT_RETRIES;
+        let reusableStageAttemptId: string | undefined;
 
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
           finalAttempt = attempt;
@@ -893,25 +894,30 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
           let stageAttemptId: string | undefined;
 
           if (isBillableStage) {
-            const stageBudget = evaluateBudgetSummary({
-              policy,
-              ledger,
-              items: [{ nodeId: `stage:${stage.id}`, quote: stageQuote }],
-            });
-            if (!stageBudget.allowed) {
-              throwBudgetBlockedError(stageBudget, { step: stage.id });
+            if (reusableStageAttemptId !== undefined) {
+              stageAttemptId = reusableStageAttemptId;
+              reusableStageAttemptId = undefined;
+            } else {
+              const stageBudget = evaluateBudgetSummary({
+                policy,
+                ledger,
+                items: [{ nodeId: `stage:${stage.id}`, quote: stageQuote }],
+              });
+              if (!stageBudget.allowed) {
+                throwBudgetBlockedError(stageBudget, { step: stage.id });
+              }
+              const stageAttempt = createReservationAttempt({
+                projectId,
+                operation: `stage:${stage.id}`,
+                stage: stage.id,
+                inputHash: inputDigest,
+                quote: stageQuote,
+              });
+              ledger.attempts.push(stageAttempt);
+              saveCostLedger(dir, ledger);
+              stageAttemptId = stageAttempt.attemptId;
+              markAttemptDispatching(dir, ledger, stageAttemptId);
             }
-            const stageAttempt = createReservationAttempt({
-              projectId,
-              operation: `stage:${stage.id}`,
-              stage: stage.id,
-              inputHash: inputDigest,
-              quote: stageQuote,
-            });
-            ledger.attempts.push(stageAttempt);
-            saveCostLedger(dir, ledger);
-            stageAttemptId = stageAttempt.attemptId;
-            markAttemptDispatching(dir, ledger, stageAttemptId);
           }
 
           try {
@@ -944,7 +950,9 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
                   releaseAttempt(dir, ledger, stageAttemptId, errCode ?? 'unsent');
                 } else if (errRec?.providerCharged === true) {
                   settleAttempt(dir, ledger, stageAttemptId);
-                } else if (!(stageQuote.deduplicatable === true && attempt < maxAttempts && isTransientStageError(err))) {
+                } else if (stageQuote.deduplicatable === true && attempt < maxAttempts && isTransientStageError(err)) {
+                  reusableStageAttemptId = stageAttemptId;
+                } else {
                   markAttemptReconciliationRequired(
                     dir,
                     ledger,
