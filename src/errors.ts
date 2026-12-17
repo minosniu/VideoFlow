@@ -200,6 +200,27 @@ export class ConcurrentRunError extends VideoFlowError {
   }
 }
 
+export class StaleReclaimGuardError extends VideoFlowError {
+  readonly projectId: string;
+  readonly guardPath: string;
+
+  constructor(projectId: string, guardPath: string) {
+    super(
+      [
+        `Cannot take the run lock for project "${projectId}".`,
+        `A stale or empty reclaim guard is at:`,
+        `  ${guardPath}`,
+        `Confirm every VideoFlow Agent for this project has stopped.`,
+        `Then delete that file and retry.`,
+      ].join('\n'),
+      EXIT_CODE.CONCURRENT_RUN,
+      'STALE_RECLAIM_GUARD',
+    );
+    this.projectId = projectId;
+    this.guardPath = guardPath;
+  }
+}
+
 export class ProjectCompletedError extends VideoFlowError {
   readonly projectId: string;
 

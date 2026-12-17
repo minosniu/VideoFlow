@@ -10,6 +10,7 @@ import {
   ProjectCompletedError,
   ProjectExistsError,
   ProjectNotFoundError,
+  StaleReclaimGuardError,
   UnknownAgentError,
 } from './errors.js';
 import { assertHomeOutsideRepo, assertProjectId, assertWorkflowId } from './paths.js';
@@ -181,21 +182,34 @@ export function canonicalReclaimGuardPath(lockPath: string): string {
   return `${lockPath}.reclaim`;
 }
 
-function tryCreateRunLock(lockPath: string, payload: string): boolean {
+function publishLockFile(targetPath: string, payload: string): boolean {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(targetPath)}.${randomUUID()}.tmp`,
+  );
+  const fd = fs.openSync(tmpPath, 'wx');
   try {
-    const fd = fs.openSync(lockPath, 'wx');
-    try {
-      fs.writeFileSync(fd, payload);
-      fs.fsyncSync(fd);
-    } finally {
-      fs.closeSync(fd);
-    }
+    fs.writeFileSync(fd, payload);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.linkSync(tmpPath, targetPath);
     return true;
   } catch (err) {
     if (isErrnoCode(err, 'EEXIST')) {
       return false;
     }
     throw err;
+  } finally {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Temp inode is gone or already unlinked.
+    }
   }
 }
 
@@ -266,44 +280,18 @@ function unlinkIfTokenMatches(lockPath: string, token: string): void {
   }
 }
 
-function liveGuardOwner(guardPath: string): boolean {
-  const parsed = readLockPayload(guardPath);
-  if (!parsed) {
-    return true;
-  }
-  if (parsed.pid === process.pid) {
-    return false;
-  }
-  return pidAlive(parsed.pid);
-}
-
-function acquireReclaimGuard(lockPath: string): string | null {
+function acquireReclaimGuard(projectId: string, lockPath: string): string {
   const guardPath = canonicalReclaimGuardPath(lockPath);
   const token = randomUUID();
   const payload = `${JSON.stringify({ pid: process.pid, token })}\n`;
-  if (tryCreateRunLock(guardPath, payload)) {
+  if (publishLockFile(guardPath, payload)) {
     return token;
   }
-  if (liveGuardOwner(guardPath)) {
-    return null;
+  const parsed = readLockPayload(guardPath);
+  if (parsed && parsed.pid !== process.pid && pidAlive(parsed.pid)) {
+    throw new ConcurrentRunError(projectId);
   }
-  const deadName = `${guardPath}.dead.${token}`;
-  try {
-    fs.renameSync(guardPath, deadName);
-  } catch (err) {
-    if (!isErrnoCode(err, 'ENOENT')) {
-      throw err;
-    }
-  }
-  try {
-    fs.unlinkSync(deadName);
-  } catch {
-    // Best-effort cleanup of the renamed dead guard.
-  }
-  if (tryCreateRunLock(guardPath, payload)) {
-    return token;
-  }
-  return null;
+  throw new StaleReclaimGuardError(projectId, guardPath);
 }
 
 function releaseReclaimGuard(lockPath: string, token: string): void {
@@ -321,20 +309,17 @@ function acquireProjectRunLock(projectId: string, projectDir: string): () => voi
   const payload = `${JSON.stringify({ pid: process.pid, token })}\n`;
 
   try {
-    if (!tryCreateRunLock(lockPath, payload)) {
+    if (!publishLockFile(lockPath, payload)) {
       if (!isReclaimableLock(lockPath)) {
         throw new ConcurrentRunError(projectId);
       }
-      const guardToken = acquireReclaimGuard(lockPath);
-      if (guardToken === null) {
-        throw new ConcurrentRunError(projectId);
-      }
+      const guardToken = acquireReclaimGuard(projectId, lockPath);
       try {
         if (!isReclaimableLock(lockPath)) {
           throw new ConcurrentRunError(projectId);
         }
         unlinkIfReclaimable(lockPath);
-        if (!tryCreateRunLock(lockPath, payload)) {
+        if (!publishLockFile(lockPath, payload)) {
           throw new ConcurrentRunError(projectId);
         }
       } finally {

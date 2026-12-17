@@ -946,6 +946,86 @@ describe('per-project run lock', { concurrency: 1 }, () => {
     fs.rmSync(lockPath, { force: true });
   });
 
+  it('does not start an Agent when a dead or empty reclaim guard is left behind', async () => {
+    const marker = path.join(demo, '.vf', 'agent-starts.log');
+    writeMockConfig(homeDir, { startMarker: '.vf/agent-starts.log' });
+    const lockPath = writeStaleLock(demo, deadPid());
+    const guardPath = canonicalReclaimGuardPath(lockPath);
+
+    fs.writeFileSync(
+      guardPath,
+      `${JSON.stringify({ pid: deadPid(), token: 'dead-guard' })}\n`,
+    );
+    fs.rmSync(marker, { force: true });
+    const dead = await vf(homeDir, ['run', 'lockdemo', 'dead guard']);
+    assert.equal(dead.exitCode, EXIT_CODE.CONCURRENT_RUN, dead.stderr);
+    assert.match(dead.stderr, /stale or empty reclaim guard/i);
+    assert.match(dead.stderr, /run\.lock\.reclaim/);
+    assert.match(dead.stderr, /Confirm every VideoFlow Agent for this project has stopped/);
+    assert.match(dead.stderr, /delete that file and retry/i);
+    assert.equal(fs.existsSync(guardPath), true);
+    assert.equal(fs.existsSync(marker), false);
+
+    fs.writeFileSync(guardPath, '');
+    const empty = await vf(homeDir, ['run', 'lockdemo', 'empty guard']);
+    assert.equal(empty.exitCode, EXIT_CODE.CONCURRENT_RUN, empty.stderr);
+    assert.match(empty.stderr, /stale or empty reclaim guard/i);
+    assert.match(
+      empty.stderr,
+      new RegExp(guardPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+    );
+    assert.equal(fs.existsSync(marker), false);
+    fs.rmSync(guardPath, { force: true });
+    fs.rmSync(lockPath, { force: true });
+  });
+
+  it('after the leftover guard is removed, only one of two processes starts an Agent', async () => {
+    const marker = path.join(demo, '.vf', 'agent-starts.log');
+    fs.rmSync(marker, { force: true });
+    writeMockConfig(homeDir, { sleepMs: 500, startMarker: '.vf/agent-starts.log' });
+    const lockPath = writeStaleLock(demo, deadPid());
+    const guardPath = canonicalReclaimGuardPath(lockPath);
+    fs.writeFileSync(
+      guardPath,
+      `${JSON.stringify({ pid: deadPid(), token: 'leftover-guard' })}\n`,
+    );
+    const blocked = await vf(homeDir, ['run', 'lockdemo', 'still blocked']);
+    assert.equal(blocked.exitCode, EXIT_CODE.CONCURRENT_RUN, blocked.stderr);
+    assert.equal(fs.existsSync(marker), false);
+
+    fs.rmSync(guardPath, { force: true });
+    const waitFile = path.join(homeDir, 'go-after-guard-cleanup');
+    fs.rmSync(waitFile, { force: true });
+    const args = [
+      '--home',
+      homeDir,
+      '--repo',
+      REPO_DIR,
+      '--project',
+      'lockdemo',
+      '--instruction',
+      'after-cleanup',
+      '--wait-file',
+      waitFile,
+    ];
+    const first = spawnRunOnce(args);
+    const second = spawnRunOnce(args);
+    await delay(400);
+    fs.writeFileSync(waitFile, 'go\n');
+    const results = await Promise.all([waitChild(first), waitChild(second)]);
+    const statuses = results.map((item) => item.status).sort();
+    assert.deepEqual(
+      statuses,
+      [0, EXIT_CODE.CONCURRENT_RUN],
+      results.map((item) => `${item.status}: ${item.stderr}`).join(' | '),
+    );
+    const started = fs.existsSync(marker)
+      ? fs.readFileSync(marker, 'utf8').trim().split('\n').filter(Boolean)
+      : [];
+    assert.equal(started.length, 1, `expected one agent start, got ${started.join(',')}`);
+    fs.rmSync(lockPath, { force: true });
+  });
+
   async function runPausedReclaim(kind: 'stale-pid' | 'empty'): Promise<void> {
     const marker = path.join(demo, '.vf', 'agent-starts.log');
     fs.rmSync(marker, { force: true });
