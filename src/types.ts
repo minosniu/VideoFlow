@@ -1,5 +1,23 @@
 export type CasDigest = `sha256:${string}`;
 
+export type StageRecordStatus = 'running' | 'completed' | 'failed';
+
+export interface StageOutputRecord {
+  path: string;
+  sha256: CasDigest;
+}
+
+export interface StageExecutionRecord {
+  version: 1;
+  status: StageRecordStatus;
+  attempt: number;
+  inputDigest: CasDigest;
+  outputs: StageOutputRecord[];
+  snapshotId?: string | null;
+  updatedAt: string;
+  completedAt?: string;
+}
+
 export interface ProjectMetadata {
   id: string;
   workflowId: string;
@@ -10,6 +28,8 @@ export interface ProjectMetadata {
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
+  stageRecordsVersion?: 1;
+  stageRecords?: Record<string, StageExecutionRecord>;
 }
 
 export interface Snapshot {

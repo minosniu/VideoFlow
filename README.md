@@ -60,7 +60,14 @@ vf gc
 
 ```sh
 export PATH="/opt/homebrew/opt/ffmpeg-full/bin:$PATH"
-VIDEOFLOW_HOME=$(mktemp -d) node dist/cli.js create "为什么天空是蓝色的" --workflow animated-explainer
+export VIDEOFLOW_HOME="$HOME/.videoflow-explainer"
+node dist/cli.js create "为什么天空是蓝色的" --workflow animated-explainer --project sky-demo
+```
+
+由于 CLI 输出在进程退出前会缓冲，建议为可中断恢复的工程指定持久化的 `VIDEOFLOW_HOME` 和显式 `--project <id>`。若中途中断或删改了某个中间产物，可在同一 `VIDEOFLOW_HOME` 下执行断点续跑（仅重跑失效步骤与受影响后续步骤，已完成工程重复执行不会重新生成）：
+
+```sh
+VIDEOFLOW_HOME="$HOME/.videoflow-explainer" node dist/cli.js resume sky-demo
 ```
 
 完成后将输出工程 ID、锁定的工作流提交、各阶段产物路径、最终 `renders/final.mp4` 路径以及 `ffprobe` 与全片解码校验结果。若任一阶段失败，错误诊断会脱敏写入 `.vf/diagnostics/last-failure.json` 并以非零退出码返回，同时保留当前阶段为活动状态。
@@ -84,6 +91,8 @@ node dist/cli.js --help
 vf --help
 vf --version
 vf workflows
+vf create "<topic>" --workflow animated-explainer [--project <id>]
+vf resume <project-id>
 vf init <project-id> --workflow <workflow-id>
 vf run <project-id> "<instruction>" [--agent <name>]
 vf next <project-id>

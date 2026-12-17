@@ -1,6 +1,8 @@
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { hashFile } from './cas.js';
 import {
   buildSafeFailureDiagnostic,
   type DiagnosticDetail,
@@ -62,6 +64,8 @@ import {
   type AgentRunner,
 } from './local-smoke.js';
 import { runAgentCli } from './runner.js';
+import type { CasDigest, StageOutputRecord, WorkflowStage } from './types.js';
+import { checkStageOutputs } from './workflow.js';
 
 export const RESEARCH_JSON_REL = 'metadata/research.json';
 export const PROPOSAL_JSON_REL = 'metadata/proposal.json';
@@ -345,6 +349,7 @@ export function defaultSynthesizeSpeech(input: SpeechSynthesizerInput): void {
   if (sayResult.status !== 0 || !fs.existsSync(aiffPath)) {
     throw new SmokeMediaError(
       'Stage assets: macOS `say -v Tingting` failed to synthesize Mandarin speech.',
+      sayResult.error ? { cause: sayResult.error } : undefined,
     );
   }
   fs.mkdirSync(path.dirname(input.outWavPath), { recursive: true });
@@ -361,7 +366,10 @@ export function defaultSynthesizeSpeech(input: SpeechSynthesizerInput): void {
     input.outWavPath,
   ]);
   if (conv.status !== 0 || !fs.existsSync(input.outWavPath)) {
-    throw new SmokeMediaError('Stage assets: FFmpeg failed converting synthesized speech to WAV.');
+    throw new SmokeMediaError(
+      'Stage assets: FFmpeg failed converting synthesized speech to WAV.',
+      conv.error ? { cause: conv.error } : undefined,
+    );
   }
 }
 
@@ -560,6 +568,16 @@ export function createLocalExplainerExecutor(options: {
 }): {
   runStage: (stageId: string, projectDir: string) => Promise<void>;
   validateStage: (stageId: string, projectDir: string) => void;
+  computeStageInputDigest: (
+    stageId: string,
+    projectDir: string,
+    context: { workflowId: string; workflowCommit: string; stage: WorkflowStage },
+  ) => Promise<CasDigest>;
+  collectStageOutputs: (
+    stageId: string,
+    projectDir: string,
+    stage: WorkflowStage,
+  ) => Promise<StageOutputRecord[]>;
 } {
   const runCommand = options.deps?.runCommand ?? defaultRunCommand;
   let cachedTools: ToolPaths | undefined;
@@ -759,7 +777,11 @@ export function createLocalExplainerExecutor(options: {
           const manifest = validateAssetManifest(projectDir, 'render');
           const ffmpegBin = resolveSubtitleFfmpeg(tools.ffmpeg, runCommand, options.deps?.filters);
           const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `vf-create-render-${process.pid}-`));
-          const tmpFinalAbs = path.join(projectDir, 'renders', '.final.tmp.mp4');
+          const tmpFinalAbs = path.join(
+            projectDir,
+            'renders',
+            `.final.${process.pid}.${randomUUID()}.tmp.mp4`,
+          );
           const finalAbs = path.join(projectDir, FINAL_MP4_REL);
           fs.mkdirSync(path.dirname(finalAbs), { recursive: true });
 
@@ -799,7 +821,10 @@ export function createLocalExplainerExecutor(options: {
                 clipAbs,
               ]);
               if (res.status !== 0) {
-                throw new SmokeMediaError(`Stage render: FFmpeg failed composing ${shot.id}.`);
+                throw new SmokeMediaError(
+                  `Stage render: FFmpeg failed composing ${shot.id}.`,
+                  res.error ? { cause: res.error } : undefined,
+                );
               }
               clipPaths.push(clipAbs);
             }
@@ -835,7 +860,10 @@ export function createLocalExplainerExecutor(options: {
               tmpFinalAbs,
             ]);
             if (concatRes.status !== 0) {
-              throw new SmokeMediaError('Stage render: FFmpeg subtitle burn-in/concat failed.');
+              throw new SmokeMediaError(
+                'Stage render: FFmpeg subtitle burn-in/concat failed.',
+                concatRes.error ? { cause: concatRes.error } : undefined,
+              );
             }
 
             const probe: ProbeSummary = probeMediaFile(tools.ffprobe, tmpFinalAbs, runCommand);
@@ -878,12 +906,172 @@ export function createLocalExplainerExecutor(options: {
 
     validateStage(stageId: string, projectDir: string): void {
       try {
+        if (stageId === 'research') {
+          const researchAbs = assertSafeProjectRelPath(projectDir, RESEARCH_JSON_REL, 'research');
+          const proposalAbs = assertSafeProjectRelPath(projectDir, PROPOSAL_JSON_REL, 'research');
+          const research = JSON.parse(fs.readFileSync(researchAbs, 'utf8')) as { topic?: unknown };
+          const proposal = JSON.parse(fs.readFileSync(proposalAbs, 'utf8')) as { topic?: unknown };
+          if (typeof research.topic !== 'string' || research.topic.trim().length === 0) {
+            throw new SmokeMediaError('Stage research: research.json missing topic.');
+          }
+          if (typeof proposal.topic !== 'string' || proposal.topic.trim().length === 0) {
+            throw new SmokeMediaError('Stage research: proposal.json missing topic.');
+          }
+          return;
+        }
+        if (stageId === 'script') {
+          const scriptAbs = assertSafeProjectRelPath(projectDir, SCRIPT_JSON_REL, 'script');
+          const planAbs = assertSafeProjectRelPath(projectDir, SCENE_PLAN_JSON_REL, 'script');
+          const script = JSON.parse(fs.readFileSync(scriptAbs, 'utf8')) as { scenes?: unknown };
+          const plan = JSON.parse(fs.readFileSync(planAbs, 'utf8')) as { scenes?: unknown };
+          if (!Array.isArray(script.scenes) || script.scenes.length < EXPLAINER_MIN_SCENES) {
+            throw new SmokeScriptError('Stage script: script.json missing required scenes.');
+          }
+          if (!Array.isArray(plan.scenes) || plan.scenes.length < EXPLAINER_MIN_SCENES) {
+            throw new SmokeScriptError('Stage script: scene_plan.json missing required scenes.');
+          }
+          return;
+        }
         if (stageId === 'assets') {
           validateAssetManifest(projectDir, 'assets');
+          return;
+        }
+        if (stageId === 'render') {
+          const tools = getTools();
+          const finalAbs = assertSafeProjectRelPath(projectDir, FINAL_MP4_REL, 'render');
+          const probe = probeMediaFile(tools.ffprobe, finalAbs, runCommand);
+          assertPlayableProbe(probe, FINAL_MP4_REL);
+          decodeMediaFile(tools.ffmpeg, finalAbs, runCommand);
+          const manifest = validateAssetManifest(projectDir, 'render');
+          options.onResult?.({
+            finalVideoRel: FINAL_MP4_REL,
+            artifacts: [
+              'brief.txt',
+              RESEARCH_JSON_REL,
+              PROPOSAL_JSON_REL,
+              SCRIPT_JSON_REL,
+              SCENE_PLAN_JSON_REL,
+              ASSET_MANIFEST_REL,
+              manifest.subtitles,
+              ...manifest.shots.flatMap((s) => [s.image, s.audio]),
+              FINAL_MP4_REL,
+            ],
+            probe: {
+              hasVideo: probe.hasVideo,
+              hasAudio: probe.hasAudio,
+              durationSeconds: probe.durationSeconds,
+              videoCodec: probe.videoCodec,
+              audioCodec: probe.audioCodec,
+            },
+            decodeExitCode: 0,
+          });
         }
       } catch (err) {
         wrapFailure(stageId, projectDir, err);
       }
+    },
+
+    async computeStageInputDigest(
+      stageId: string,
+      projectDir: string,
+      context: { workflowId: string; workflowCommit: string; stage: WorkflowStage },
+    ): Promise<CasDigest> {
+      const inputs: Array<{ path: string; sha256?: CasDigest; missing?: boolean }> = [];
+      const hashInputRel = async (rel: string): Promise<void> => {
+        const abs = path.join(projectDir, rel);
+        if (!fs.existsSync(abs)) {
+          inputs.push({ path: rel, missing: true });
+          return;
+        }
+        const safeAbs = assertSafeProjectRelPath(projectDir, rel, stageId);
+        inputs.push({ path: rel, sha256: await hashFile(safeAbs) });
+      };
+
+      if (stageId === 'research') {
+        await hashInputRel('brief.txt');
+      } else if (stageId === 'script') {
+        await hashInputRel(PROPOSAL_JSON_REL);
+      } else if (stageId === 'assets') {
+        await hashInputRel(SCENE_PLAN_JSON_REL);
+      } else if (stageId === 'render') {
+        await hashInputRel(ASSET_MANIFEST_REL);
+        const manifestAbs = path.join(projectDir, ASSET_MANIFEST_REL);
+        if (fs.existsSync(manifestAbs)) {
+          const safeManifestAbs = assertSafeProjectRelPath(projectDir, ASSET_MANIFEST_REL, 'render');
+          try {
+            const parsed = JSON.parse(fs.readFileSync(safeManifestAbs, 'utf8')) as Partial<AssetManifest>;
+            const extraPaths = new Set<string>();
+            if (typeof parsed.subtitles === 'string') {
+              extraPaths.add(parsed.subtitles);
+            }
+            if (Array.isArray(parsed.shots)) {
+              for (const shot of parsed.shots) {
+                if (typeof shot?.image === 'string') {
+                  extraPaths.add(shot.image);
+                }
+                if (typeof shot?.audio === 'string') {
+                  extraPaths.add(shot.audio);
+                }
+              }
+            }
+            for (const rel of [...extraPaths].sort()) {
+              await hashInputRel(rel);
+            }
+          } catch {
+            // Invalid manifest JSON will be caught by validateStage/runStage.
+          }
+        }
+      }
+
+      const payload = JSON.stringify({
+        version: 1,
+        workflowId: context.workflowId,
+        workflowCommit: context.workflowCommit,
+        stageId,
+        contract: context.stage.contract,
+        settings: {
+          minScenes: EXPLAINER_MIN_SCENES,
+          maxScenes: EXPLAINER_MAX_SCENES,
+          width: EXPLAINER_WIDTH,
+          height: EXPLAINER_HEIGHT,
+        },
+        inputs,
+      });
+      const hex = createHash('sha256').update(payload).digest('hex');
+      return `sha256:${hex}`;
+    },
+
+    async collectStageOutputs(
+      stageId: string,
+      projectDir: string,
+      stage: WorkflowStage,
+    ): Promise<StageOutputRecord[]> {
+      const relSet = new Set<string>();
+      const check = checkStageOutputs(projectDir, stage);
+      for (const entry of check.checks) {
+        for (const matched of entry.matched) {
+          relSet.add(matched.replace(/\\/g, '/'));
+        }
+      }
+      if (stageId === 'assets') {
+        const manifest = validateAssetManifest(projectDir, 'assets');
+        relSet.add(ASSET_MANIFEST_REL);
+        relSet.add(manifest.subtitles);
+        for (const shot of manifest.shots) {
+          relSet.add(shot.image);
+          relSet.add(shot.audio);
+        }
+      } else if (stageId === 'render') {
+        relSet.add(FINAL_MP4_REL);
+      }
+
+      const sorted = [...relSet].sort();
+      const records: StageOutputRecord[] = [];
+      for (const rel of sorted) {
+        const safeAbs = assertSafeProjectRelPath(projectDir, rel, stageId);
+        records.push({ path: rel, sha256: await hashFile(safeAbs) });
+      }
+      return records;
     },
   };
 }
