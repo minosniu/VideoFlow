@@ -9,6 +9,7 @@ import {
   parseCurrencyAmountToMillionths,
 } from './budget.js';
 import { loadConfig, resolveStageTimeoutMs } from './config.js';
+import { loadProjectMetadata } from './snapshot.js';
 import { formatSafeFailureSummary } from './diagnostics.js';
 import { createEngine, type VideoFlowEngineImpl } from './engine.js';
 import { DirtyWorkspaceError, EXIT_CODE, VideoFlowError } from './errors.js';
@@ -909,16 +910,28 @@ async function dispatch(
 
     const startedAt = Date.now();
     let agentBytes = 0;
-    const hbIntervalMs = io.heartbeatIntervalMs ?? 60_000;
+    const rawEnvHb = process.env.VF_HEARTBEAT_INTERVAL_MS;
+    const hbIntervalMs =
+      io.heartbeatIntervalMs ??
+      (rawEnvHb && Number.isFinite(Number(rawEnvHb)) && Number(rawEnvHb) > 0
+        ? Number(rawEnvHb)
+        : 60_000);
     const hbTimer = setInterval(() => {
       const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
       const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
       const ss = String(elapsedSec % 60).padStart(2, '0');
-      const line = `[vf] stage ${state.metadata.currentStage} running ${mm}:${ss}, ${agentBytes} agent bytes\n`;
+      let curStage = state.metadata.currentStage;
+      try {
+        curStage = loadProjectMetadata(engine.projectDir(meta.id)).currentStage;
+      } catch {
+        // fallback to initial stage
+      }
+      const line = `[vf] stage ${curStage} running ${mm}:${ss}, ${agentBytes} agent bytes\n`;
       if (io.stderr) {
         io.stderr.write(line);
+      } else {
+        io.capture.stderr += line;
       }
-      io.capture.stderr += line;
     }, hbIntervalMs);
 
     let runResult: Awaited<ReturnType<typeof engine.runAllStages>>;
@@ -949,8 +962,9 @@ async function dispatch(
       const msg = `Agent CLI timed out after ${Math.round(timeoutMs / 1000)}s at stage ${runResult.currentStage}. Stage stays ${runResult.currentStage}; HEAD unchanged (${latest.metadata.headSnapshotId ?? 'none'}). Ledger attempt marked reconciliation_required.\n`;
       if (io.stderr) {
         io.stderr.write(msg);
+      } else {
+        io.capture.stderr += msg;
       }
-      io.capture.stderr += msg;
       return EXIT_CODE.AGENT_TIMEOUT;
     }
     if (runResult.aborted) {
@@ -1061,16 +1075,28 @@ async function dispatch(
 
     const startedAt = Date.now();
     let agentBytes = 0;
-    const hbIntervalMs = io.heartbeatIntervalMs ?? 60_000;
+    const rawEnvHb = process.env.VF_HEARTBEAT_INTERVAL_MS;
+    const hbIntervalMs =
+      io.heartbeatIntervalMs ??
+      (rawEnvHb && Number.isFinite(Number(rawEnvHb)) && Number(rawEnvHb) > 0
+        ? Number(rawEnvHb)
+        : 60_000);
     const hbTimer = setInterval(() => {
       const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
       const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
       const ss = String(elapsedSec % 60).padStart(2, '0');
-      const line = `[vf] stage ${initialState.metadata.currentStage} running ${mm}:${ss}, ${agentBytes} agent bytes\n`;
+      let curStage = initialState.metadata.currentStage;
+      try {
+        curStage = loadProjectMetadata(engine.projectDir(projectId)).currentStage;
+      } catch {
+        // fallback to initial stage
+      }
+      const line = `[vf] stage ${curStage} running ${mm}:${ss}, ${agentBytes} agent bytes\n`;
       if (io.stderr) {
         io.stderr.write(line);
+      } else {
+        io.capture.stderr += line;
       }
-      io.capture.stderr += line;
     }, hbIntervalMs);
 
     try {
@@ -1095,8 +1121,9 @@ async function dispatch(
           const msg = `Agent CLI timed out after ${Math.round(timeoutMs / 1000)}s at stage ${runResult.currentStage}. Stage stays ${runResult.currentStage}; HEAD unchanged (${latest.metadata.headSnapshotId ?? 'none'}). Ledger attempt marked reconciliation_required.\n`;
           if (io.stderr) {
             io.stderr.write(msg);
+          } else {
+            io.capture.stderr += msg;
           }
-          io.capture.stderr += msg;
           return EXIT_CODE.AGENT_TIMEOUT;
         }
         if (runResult.aborted) {
@@ -1151,8 +1178,9 @@ async function dispatch(
         const msg = `Agent CLI timed out after ${Math.round(timeoutMs / 1000)}s at stage ${result.currentStage}. Stage stays ${result.currentStage}; HEAD unchanged (${latest.metadata.headSnapshotId ?? 'none'}). Ledger attempt marked reconciliation_required.\n`;
         if (io.stderr) {
           io.stderr.write(msg);
+        } else {
+          io.capture.stderr += msg;
         }
-        io.capture.stderr += msg;
         return EXIT_CODE.AGENT_TIMEOUT;
       }
       if (result.aborted) {
@@ -1548,7 +1576,7 @@ export function isDirectRun(
 }
 
 if (isDirectRun()) {
-  const result = await runCli(process.argv.slice(2));
+  const result = await runCli(process.argv.slice(2), { stderr: process.stderr });
   if (result.stdout) {
     process.stdout.write(result.stdout);
   }

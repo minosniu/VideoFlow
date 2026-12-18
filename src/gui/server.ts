@@ -44,6 +44,7 @@ import {
   parseNaturalLanguageShotEdit,
   type ParsedShotVisualEdit,
 } from './edit-parser.js';
+import { loadConfig, resolveStageTimeoutMs } from '../config.js';
 import { mimeFromPath, streamFileRange } from './range.js';
 
 export const DEFAULT_GUI_HOST = '127.0.0.1';
@@ -801,8 +802,12 @@ export class GuiApp {
     agent: string | undefined,
   ): Promise<void> {
     try {
+      const cfg = loadConfig(this.engine.homeDir);
+      const profile = cfg.agents[agent ?? cfg.defaultAgent];
+      const timeoutMs = resolveStageTimeoutMs({ profile });
       const result = await this.engine.runStage(session.projectId, instruction, {
         agent,
+        timeoutMs,
         signal: session.abort.signal,
         onChunk: (chunk) => {
           session.chunks.push(chunk);

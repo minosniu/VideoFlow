@@ -1115,12 +1115,16 @@ runBtn.addEventListener('click', () => {
       source.addEventListener('done', (event) => {
         const payload = JSON.parse(event.data);
         appendLog(
-          `\n[done exit=${payload.exitCode} aborted=${payload.aborted} stage=${payload.currentStage} autoAdvanced=${payload.autoAdvanced}]\n`,
+          payload.timedOut
+            ? `\n[timed out stage=${payload.currentStage} exit=${payload.exitCode}]\n`
+            : `\n[done exit=${payload.exitCode} aborted=${payload.aborted} stage=${payload.currentStage} autoAdvanced=${payload.autoAdvanced}]\n`,
         );
         const missing = (payload.outputs?.checks ?? [])
           .filter((check) => check.missing)
           .map((check) => check.pattern);
-        if (missing.length > 0) {
+        if (payload.timedOut) {
+          showBanner(`Stage "${payload.currentStage}" timed out. Stage and HEAD remain unchanged.`);
+        } else if (missing.length > 0) {
           showBanner(
             `Stage "${payload.currentStage}" is missing outputs:\n${missing.map((item) => `- ${item}`).join('\n')}`,
           );

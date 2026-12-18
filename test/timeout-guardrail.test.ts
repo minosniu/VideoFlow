@@ -264,4 +264,120 @@ describe('Timeout guardrails (G1-G8)', () => {
     assert.throws(() => process.kill(agentPid, 0), /ESRCH/);
     assert.equal(fs.existsSync(path.join(homeDir, 'projects/p-sig/.vf/run.lock')), false);
   });
+
+  it('T1a & T1b. kills grandchild when direct child exits on SIGINT or grandchild inherits stdio', async () => {
+    const tmp = makeTempDir('vf-to-t1-');
+    const gcPidFile = path.join(tmp, 'gc.pid');
+    const parentScript = path.join(tmp, 'parent.mjs');
+    const gcScript = path.join(tmp, 'gc.mjs');
+    fs.writeFileSync(
+      gcScript,
+      [
+        'import fs from "node:fs";',
+        'process.on("SIGINT", () => {});',
+        'process.on("SIGTERM", () => {});',
+        `fs.writeFileSync(${JSON.stringify(gcPidFile)}, String(process.pid));`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+    // Parent exits on SIGINT, while grandchild ignores SIGINT/SIGTERM and inherits stdout/stderr!
+    fs.writeFileSync(
+      parentScript,
+      [
+        'import { spawn } from "node:child_process";',
+        `spawn(process.execPath, [${JSON.stringify(gcScript)}], { stdio: "inherit" });`,
+        'process.on("SIGINT", () => process.exit(0));',
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+    );
+
+    const started = Date.now();
+    const res = await runAgentCli({
+      profile: { cmd: process.execPath, args: [parentScript] },
+      projectDir: tmp,
+      prompt: 'hi',
+      timeoutMs: 500,
+      killTimeoutMs: 150,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(res.timedOut, true);
+    assert.ok(elapsed < 3000, `Should not hang on inherited stdio; took ${elapsed}ms`);
+
+    const gcPid = Number(fs.readFileSync(gcPidFile, 'utf8').trim());
+    await new Promise((r) => setTimeout(r, 100));
+    assert.throws(() => process.kill(gcPid, 0), /ESRCH/);
+  });
+
+  it('T2. spawned dist/cli.js streams stderr heartbeat live before exit without duplicating on exit', async () => {
+    const tmp = makeTempDir('vf-to-t2-');
+    const homeDir = path.join(tmp, 'home');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const realRepoDir = process.cwd();
+    const hangScript = path.join(tmp, 'hang-hb.mjs');
+    fs.writeFileSync(hangScript, 'setInterval(() => {}, 1000);\n');
+    fs.writeFileSync(
+      path.join(homeDir, 'config.json'),
+      JSON.stringify({ defaultAgent: 'hang', agents: { hang: { cmd: process.execPath, args: [hangScript] } } }),
+    );
+    await runCli(['init', 'p-hb', '--workflow', 'animated-explainer'], { homeDir, repoDir: realRepoDir });
+
+    const cliDist = path.resolve(realRepoDir, 'dist/cli.js');
+    const cliProc = spawn(process.execPath, [cliDist, 'run', 'p-hb', 'x', '--timeout', '1'], {
+      cwd: realRepoDir,
+      env: { ...process.env, VIDEOFLOW_HOME: homeDir, VF_HEARTBEAT_INTERVAL_MS: '150' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let sawLiveHeartbeat = false;
+    let stderrAll = '';
+    cliProc.stderr?.setEncoding('utf8');
+    cliProc.stderr?.on('data', (chunk: string) => {
+      stderrAll += chunk;
+      if (cliProc.exitCode === null && chunk.includes('[vf] stage research running')) {
+        sawLiveHeartbeat = true;
+      }
+    });
+
+    const code = await new Promise<number | null>((resolve) => {
+      cliProc.on('close', (c) => resolve(c));
+    });
+    assert.equal(code, 27);
+    assert.equal(sawLiveHeartbeat, true, `Expected live heartbeat before exit, got stderr: ${stderrAll}`);
+    assert.ok(stderrAll.includes('Agent CLI timed out after 1s at stage research'));
+    // Ensure timeout message is not printed twice
+    assert.equal(stderrAll.split('Agent CLI timed out after 1s').length - 1, 1);
+  });
+
+  it('run --all stops on timeout with exit 27, and invalid VF_AGENT_TIMEOUT_SEC does not strand ledger', async () => {
+    const tmp = makeTempDir('vf-to-all-');
+    const repoDir = path.join(tmp, 'repo');
+    const homeDir = path.join(tmp, 'home');
+    initGitRepo(repoDir);
+    fs.mkdirSync(homeDir, { recursive: true });
+
+    const hangScript = path.join(tmp, 'hang-all.mjs');
+    fs.writeFileSync(hangScript, '#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n', { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(homeDir, 'config.json'),
+      JSON.stringify({ defaultAgent: 'hang', agents: { hang: { cmd: process.execPath, args: [hangScript] } } }),
+    );
+    await runCli(['init', 'p-all', '--workflow', 'simple'], { homeDir, repoDir });
+
+    // Invalid env timeout throws ConfigError BEFORE reserving ledger attempt
+    const engine = createEngine({ homeDir, repoDir });
+    await assert.rejects(
+      () => engine.runStage('p-all', 'x', { env: { ...process.env, VF_AGENT_TIMEOUT_SEC: 'abc' } }),
+      (err: unknown) => err instanceof ConfigError && err.exitCode === EXIT_CODE.CONFIG,
+    );
+    assert.equal(loadCostLedger(engine.projectDir('p-all')).attempts.length, 0);
+
+    // run --all stops on timeout with exit 27
+    const res = await runCli(['run', 'p-all', 'x', '--all', '--timeout', '1'], {
+      homeDir,
+      repoDir,
+      heartbeatIntervalMs: 200,
+    });
+    assert.equal(res.exitCode, 27);
+    assert.equal(fs.existsSync(path.join(engine.projectDir('p-all'), '.vf/run.lock')), false);
+  });
 });

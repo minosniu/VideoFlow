@@ -263,8 +263,21 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
       return;
     }
 
-    const processAlive = (): boolean =>
-      !settled && child.exitCode === null && child.signalCode === null;
+    const groupAlive = (): boolean => {
+      const pid = child.pid;
+      if (pid === undefined) {
+        return false;
+      }
+      if (process.platform === 'win32') {
+        return !settled && child.exitCode === null && child.signalCode === null;
+      }
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
 
     const killGroup = (sig: NodeJS.Signals): void => {
       const pid = child.pid;
@@ -298,7 +311,7 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
     };
 
     const onProcessExit = (): void => {
-      if (processAlive()) {
+      if (groupAlive()) {
         killGroup('SIGKILL');
       }
     };
@@ -349,16 +362,23 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
         return;
       }
       aborted = true;
-      if (processAlive()) {
+      if (groupAlive()) {
         killGroup('SIGINT');
       }
       termTimer = setTimeout(() => {
-        if (processAlive()) {
+        if (groupAlive()) {
           killGroup('SIGTERM');
         }
         killTimer = setTimeout(() => {
-          if (processAlive()) {
+          if (groupAlive()) {
             killGroup('SIGKILL');
+          }
+          // After SIGKILL, destroy pipes so we never hang waiting for 'close'
+          // if a grandchild had inherited stdio.
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          if (!settled) {
+            finish(child.exitCode);
           }
         }, killTimeoutMs);
       }, killTimeoutMs);
@@ -406,7 +426,21 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
         ),
       );
     });
+    child.on('exit', (code) => {
+      // If aborted/timedOut and the process group is already dead, finish promptly
+      // without hanging on inherited stdio pipes.
+      if (aborted && !groupAlive()) {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(code);
+      }
+    });
     child.on('close', (code) => {
+      if (aborted && groupAlive()) {
+        // Direct child exited & closed stdio, but a grandchild in the group is still alive;
+        // let termTimer/killTimer finish escalating to SIGKILL before resolving.
+        return;
+      }
       finish(code);
     });
 

@@ -933,6 +933,9 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
       ...(preflight ? { openmontageDir: preflight.openmontageDir, projectDir: dir } : {}),
     });
 
+    const resolvedTimeoutMs =
+      opts.timeoutMs ?? resolveStageTimeoutMs({ env: opts.env, profile });
+
     const policy = loadBudgetPolicy(dir);
     const adapter = this.costAdapter ?? createDefaultCostProviderAdapter(policy.currency);
     await recoverLedgerAttempts(dir, adapter);
@@ -965,9 +968,6 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     ledger.attempts.push(attempt);
     saveCostLedger(dir, ledger);
     markAttemptDispatching(dir, ledger, attempt.attemptId);
-
-    const resolvedTimeoutMs =
-      opts.timeoutMs ?? resolveStageTimeoutMs({ env: opts.env, profile });
 
     let agentResult: Awaited<ReturnType<typeof runAgentCli>>;
     try {
