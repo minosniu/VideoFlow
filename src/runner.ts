@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AgentProfile, WorkflowSpec, WorkflowStage } from './types.js';
@@ -32,11 +32,13 @@ export interface RunAgentCliOptions {
   killTimeoutMs?: number;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
 }
 
 export interface RunAgentCliResult {
   exitCode: number | null;
   aborted: boolean;
+  timedOut?: boolean;
   durationMs: number;
 }
 
@@ -221,14 +223,12 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
   const started = Date.now();
   const killTimeoutMs = options.killTimeoutMs ?? DEFAULT_KILL_TIMEOUT_MS;
   const args = substitutePrompt(options.profile.args, options.prompt);
-  const combined = combineAbortSignals(options.signal, options.timeoutMs);
-  const signal = combined.signal;
 
-  if (signal?.aborted) {
-    combined.cleanup();
+  if (options.signal?.aborted) {
     return Promise.resolve({
       exitCode: null,
       aborted: true,
+      timedOut: false,
       durationMs: Date.now() - started,
     });
   }
@@ -236,19 +236,24 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
   return new Promise((resolve, reject) => {
     let settled = false;
     let aborted = false;
+    let timedOut = false;
+    let termTimer: ReturnType<typeof setTimeout> | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    let child;
+    let wallTimer: ReturnType<typeof setTimeout> | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let child: ReturnType<typeof spawn>;
 
+    const useDetached = process.platform !== 'win32';
     try {
       child = spawn(options.profile.cmd, args, {
         cwd: options.projectDir,
         shell: false,
+        detached: useDetached,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         ...(options.env !== undefined ? { env: options.env } : {}),
       });
     } catch (cause) {
-      combined.cleanup();
       reject(
         new AgentCliError(
           `Failed to spawn agent CLI "${options.profile.cmd}".`,
@@ -258,16 +263,62 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
       return;
     }
 
+    const processAlive = (): boolean =>
+      !settled && child.exitCode === null && child.signalCode === null;
+
+    const killGroup = (sig: NodeJS.Signals): void => {
+      const pid = child.pid;
+      if (pid === undefined) {
+        return;
+      }
+      if (process.platform === 'win32') {
+        if (sig === 'SIGKILL') {
+          try {
+            spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { windowsHide: true });
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          child.kill(sig);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      try {
+        process.kill(-pid, sig);
+      } catch {
+        try {
+          child.kill(sig);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const onProcessExit = (): void => {
+      if (processAlive()) {
+        killGroup('SIGKILL');
+      }
+    };
+    process.once('exit', onProcessExit);
+
+    const clearTimers = (): void => {
+      if (termTimer !== undefined) clearTimeout(termTimer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
+      if (wallTimer !== undefined) clearTimeout(wallTimer);
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+    };
+
     const finish = (exitCode: number | null, err?: unknown): void => {
       if (settled) {
         return;
       }
       settled = true;
-      combined.cleanup();
-      if (killTimer !== undefined) {
-        clearTimeout(killTimer);
-      }
-      signal?.removeEventListener('abort', onAbort);
+      clearTimers();
+      process.removeListener('exit', onProcessExit);
+      options.signal?.removeEventListener('abort', onUserAbort);
       if (err) {
         reject(
           err instanceof AgentCliError
@@ -282,41 +333,68 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
       resolve({
         exitCode,
         aborted,
+        timedOut,
         durationMs: Date.now() - started,
       });
     };
 
-    const processAlive = (): boolean =>
-      !settled && child.exitCode === null && child.signalCode === null;
-
-    const sendSignal = (signal: NodeJS.Signals): void => {
-      if (!processAlive()) {
+    const triggerStop = (isTimeout: boolean): void => {
+      if (settled) {
         return;
       }
-      try {
-        child.kill(signal);
-      } catch {
-        // The child exited between the liveness check and kill.
+      if (isTimeout) {
+        timedOut = true;
       }
-    };
-
-    const onAbort = (): void => {
-      if (settled || aborted) {
+      if (aborted) {
         return;
       }
       aborted = true;
-      sendSignal('SIGINT');
-      killTimer = setTimeout(() => {
-        sendSignal('SIGTERM');
+      if (processAlive()) {
+        killGroup('SIGINT');
+      }
+      termTimer = setTimeout(() => {
+        if (processAlive()) {
+          killGroup('SIGTERM');
+        }
+        killTimer = setTimeout(() => {
+          if (processAlive()) {
+            killGroup('SIGKILL');
+          }
+        }, killTimeoutMs);
       }, killTimeoutMs);
     };
+
+    const onUserAbort = (): void => {
+      triggerStop(false);
+    };
+
+    const resetIdleTimer = (): void => {
+      if (options.idleTimeoutMs === undefined || settled) {
+        return;
+      }
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer);
+      }
+      idleTimer = setTimeout(() => {
+        triggerStop(true);
+      }, options.idleTimeoutMs);
+    };
+
+    if (options.timeoutMs !== undefined) {
+      wallTimer = setTimeout(() => {
+        triggerStop(true);
+      }, options.timeoutMs);
+    }
+    resetIdleTimer();
 
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (text: string) => {
+      resetIdleTimer();
       options.onChunk?.({ stream: 'stdout', text });
     });
     child.stderr?.on('data', (text: string) => {
+      resetIdleTimer();
       options.onChunk?.({ stream: 'stderr', text });
     });
     child.on('error', (cause) => {
@@ -332,10 +410,10 @@ export function runAgentCli(options: RunAgentCliOptions): Promise<RunAgentCliRes
       finish(code);
     });
 
-    if (signal) {
-      signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted) {
-        onAbort();
+    if (options.signal) {
+      options.signal.addEventListener('abort', onUserAbort, { once: true });
+      if (options.signal.aborted) {
+        onUserAbort();
       }
     }
   });

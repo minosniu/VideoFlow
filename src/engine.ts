@@ -25,7 +25,7 @@ import {
   type ReconcileAttemptInput,
 } from './budget.js';
 import { createCasStore, hashFile, type CasStore } from './cas.js';
-import { loadConfig } from './config.js';
+import { loadConfig, resolveStageTimeoutMs } from './config.js';
 import {
   BudgetGuardError,
   ConcurrentRunError,
@@ -816,6 +816,19 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         if (result.snapshot) {
           snapshots.push(result.snapshot);
         }
+        if (result.timedOut) {
+          return {
+            currentStage: result.currentStage,
+            status: result.status,
+            completed: false,
+            stoppedAtHumanGate: false,
+            executedStages,
+            snapshots,
+            lastExitCode: result.exitCode,
+            aborted: true,
+            timedOut: true,
+          };
+        }
         if (result.aborted || result.exitCode !== 0 || !result.outputs.satisfied || result.validationError) {
           return {
             currentStage: result.currentStage,
@@ -953,6 +966,9 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     saveCostLedger(dir, ledger);
     markAttemptDispatching(dir, ledger, attempt.attemptId);
 
+    const resolvedTimeoutMs =
+      opts.timeoutMs ?? resolveStageTimeoutMs({ env: opts.env, profile });
+
     let agentResult: Awaited<ReturnType<typeof runAgentCli>>;
     try {
       agentResult = await runAgentCli({
@@ -961,11 +977,30 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         prompt,
         signal: opts.signal,
         onChunk: opts.onChunk,
+        timeoutMs: resolvedTimeoutMs,
+        ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs } : {}),
+        ...(opts.killTimeoutMs !== undefined ? { killTimeoutMs: opts.killTimeoutMs } : {}),
         ...(childEnv !== undefined ? { env: childEnv } : {}),
       });
     } catch (err) {
       markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_error');
       throw err;
+    }
+
+    if (agentResult.timedOut) {
+      markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_timeout');
+      const current = loadProjectMetadata(dir);
+      return {
+        exitCode: agentResult.exitCode,
+        aborted: true,
+        timedOut: true,
+        durationMs: agentResult.durationMs,
+        outputs: checkStageOutputs(dir, stage),
+        autoAdvanced: false,
+        snapshot: null,
+        currentStage: current.currentStage,
+        status: current.status,
+      };
     }
 
     if (agentResult.aborted) {

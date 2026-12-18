@@ -371,3 +371,8 @@ node --test dist-test/test/budget.test.js dist-test/test/t12-audit-regression.te
 | v0.1.0 · ISSUE-93 / [#6](https://github.com/minosniu/VideoFlow/pull/6) | `vf gui` 本机网页界面（HTTP Range / SSE） |
 | v0.2.0 · ISSUE-94–97 / [#11](https://github.com/minosniu/VideoFlow/pull/11) | T7 本地隔离冒烟、T8 一句话全自动生成（`vf create`）、T9 断点恢复与修复（`vf resume`） |
 | v0.3.0 · ISSUE-98–101 / [#15](https://github.com/minosniu/VideoFlow/pull/15) | T10 分镜增量重建、T11 网页分镜自然语言编辑与回滚、T12 预算上限与原子成本账本 |
+
+## Timeout Guardrails (v0.4.0)
+
+- Stage runs default to a 30-minute timeout (`1800s`), configurable via `--timeout <sec>`, `VF_AGENT_TIMEOUT_SEC`, or `agents.<name>.timeoutSec` (positive integers only; precedence: CLI flag > env > profile > default).
+- Timed-out runs escalate `SIGINT` → `SIGTERM` → `SIGKILL` to the child process group, release `.vf/run.lock`, mark the ledger attempt `reconciliation_required` (`agent_timeout`), leave stage and HEAD unchanged, and exit with code `27` (`AGENT_TIMEOUT`).

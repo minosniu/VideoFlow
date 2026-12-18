@@ -123,6 +123,7 @@ export interface CheckoutResult {
 export interface AgentProfile {
   cmd: string;
   args: string[];
+  timeoutSec?: number;
 }
 
 export interface OpenMontageConfig {
@@ -158,11 +159,15 @@ export interface RunStageOptions {
   yes?: boolean;
   env?: NodeJS.ProcessEnv;
   pathEnv?: string;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
+  killTimeoutMs?: number;
 }
 
 export interface RunStageResult {
   exitCode: number | null;
   aborted: boolean;
+  timedOut?: boolean;
   durationMs: number;
   outputs: StageOutputCheckResult;
   autoAdvanced: boolean;
@@ -187,6 +192,7 @@ export interface RunAllResult {
   snapshots: Snapshot[];
   lastExitCode: number | null;
   aborted: boolean;
+  timedOut?: boolean;
   validationError?: string;
   finalVideoRel?: string;
   exportBundlePath?: string;
