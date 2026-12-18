@@ -1,28 +1,94 @@
 # VideoFlow
 
-VideoFlow 在兼容 OpenMontage 的工程上加一层薄快照：被覆盖的媒体可以整段还原，也可以只保留当前选中的素材。工作流、CAS 与状态都在本机文件系统上，不依赖数据库。
+**用一句话做出带中文配音和字幕的短视频，像“存档/读档”一样放心修改每一个镜头。**
 
-下面的无密钥示例可在干净环境里直接跑通；真实成片需要已登录的 Agent CLI 和本机媒体工具。
+做 AI 视频最怕三件事：改一个镜头要整条片子重跑、改坏了找不回上一版、一不小心把 API 费用刷爆。VideoFlow 就是为了解决这三件事而做的本地视频创作工具：
 
-## 无密钥示例
+- **一句话出片**：输入一个主题（比如“为什么天空是蓝色的”），自动完成查资料、写脚本、分镜、配图、中文旁白配音、中文字幕和成品 MP4 合成，全程免费在你的电脑本地运行。
+- **只改一个镜头，不动其他部分**：打开浏览器就能看到每个镜头的画面和台词，说一句“第三镜头改为夜景”，只重做受影响的镜头，其他镜头的画面和配音完全不变。
+- **随时存档，随时反悔**：每次修改都会自动存档。觉得新版不好看？一键退回上一版原片；也可以“退回旧版，但只留住刚做好的某一段素材”。
+- **先看预估费用，超预算直接拦住**：可以给项目设一个预算上限（比如 10 元）。确认修改前会先告诉你影响哪些镜头、大概要花多少钱，超预算绝不会偷偷扣费。
 
-在**已构建**的仓库根目录执行。Mock 产物是文本占位，**不是合法 JSON，也不是可播放视频**。使用全新 Home，不要复用已有 `config.json`。
+> **阅读导航（按需跳读）**
+> - **我想安装并做视频 / 剪辑改镜头**：只需阅读前半部分的「下载与安装」「快速开始」「日常创作指南」和「常见问题」，**看到「开发者与技术参考」分隔线即可停下，后面全部可以跳过**。
+> - **我是开发者 / 运维 / 测试人员**：看完下载与安装后，可直接跳到后半部分的 [开发者与技术参考](#开发者与技术参考非技术用户可跳过)。
+
+---
+
+## 下载与安装 (Download & Install)
+
+官方发布页：[GitHub Releases](https://github.com/minosniu/VideoFlow/releases)。
+
+### 基础前置条件（所有平台）
+
+- [Git](https://git-scm.com/install/)
+- [Node.js ≥ 22（含 npm）](https://nodejs.org/en/download)
+
+### 第 1 步：克隆发布标签并构建
+
+请使用**完整克隆**并锁定到发布标签（如 `v0.3.0`），然后安装依赖、构建并验证基础命令：
+
+```sh
+git clone --branch v0.3.0 https://github.com/minosniu/VideoFlow.git VideoFlow-0.3.0
+cd VideoFlow-0.3.0
+npm ci --include=dev
+npm run build
+node dist/cli.js --version
+node dist/cli.js --help
+node dist/cli.js workflows
+```
+
+> **重要安装提示**：
+> - **不要**使用 GitHub 下载的 ZIP / tarball、浅克隆（`git clone --depth ...`）或全局 `npm install -g`。工程创建时会锁定当前 Git `HEAD` 并在后续按提交读取工作流定义，需要完整的 Git 仓库历史。
+> - 将 `VIDEOFLOW_HOME`（默认 `~/.videoflow`）保持在仓库目录**之外**。
+> - **升级前备份**：停止所有正在运行的任务，完整备份整个 `VIDEOFLOW_HOME` 目录（含 `cas/` 与 `.vf/cost-ledger.json`），并保留旧版本仓库目录以便回滚。
+
+### 第 2 步：按平台准备运行环境
+
+- **Apple 芯片 Mac（推荐，支持完整本地视频生成）**：
+  1. 安装完整版 FFmpeg 并将其加入 `PATH`（普通 `brew install ffmpeg` 不含字幕烧录滤镜，生成中文字幕会报错）：
+     ```sh
+     brew install ffmpeg-full
+     export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
+     ```
+  2. 安装 [Codex CLI](https://developers.openai.com/codex/cli/) 与 [Ollama](https://ollama.com/download/mac)。
+  3. 启动 Ollama，并在离线使用前[预拉取本地模型](https://docs.ollama.com/cli)：
+     ```sh
+     ollama pull gpt-oss:20b
+     ```
+  4. 确认本机具备中文语音 **Tingting**（`say -v Tingting`）、`sandbox-exec`、`lsof`、`ffprobe` 以及 `ffmpeg` 的 `subtitles`、`libx264`、`aac` 支持。
+- **Linux 或 Intel Mac**：
+  - 可在临时 `VIDEOFLOW_HOME` 中运行下方的 **无模型试玩（Mock 流程）**。Mock 产物仅为占位文本，不是合法 JSON 或可播放视频。
+  - 完整本地视频生成依赖 macOS 沙箱隔离（`sandbox-exec`）与系统语音（`say -v Tingting`）；Intel Mac 的真实渲染未经验证。
+- **Windows**：
+  - 可在 **WSL**（Linux 子系统）内安装 Git、Node.js ≥ 22 并克隆仓库，运行下方的 Linux 无模型试玩流程。
+  - 原生 Windows 路径未经验证。
+
+---
+
+## 快速开始 (Quickstart)
+
+完成上述安装后，可根据本机环境选择两条体验路径之一：
+
+### 路径 A：无模型试玩（跨平台 Mock 流程，约 1 分钟）
+
+如果你只想先体验 VideoFlow 的工作流推进、快照与精确回退，或在 Linux / Intel Mac / Windows WSL 上验证安装，可在仓库根目录运行免配置演示脚本（生成的只是占位文本文件，不是真正可播放的视频）：
 
 ```sh
 (
 set -eu
 VIDEOFLOW_HOME=$(mktemp -d)
 export VIDEOFLOW_HOME
-echo "Demo Home: $VIDEOFLOW_HOME"
 vf() { node dist/cli.js "$@"; }
+
 node --input-type=module <<'JS'
-import {writeFileSync} from 'node:fs'
-import {resolve} from 'node:path'
-const profile = (...args) => ({cmd:'node', args:[resolve('test/fixtures/mock-agent.mjs'), ...args]})
-const agents = {mock:profile('--prompt','{{prompt}}','--write-outputs-from-prompt'), slow:profile('--linger')}
-writeFileSync(resolve(process.env.VIDEOFLOW_HOME,'config.json'), JSON.stringify({defaultAgent:'mock',agents}), {flag:'wx'})
+import { writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+const profile = (...args) => ({ cmd: 'node', args: [resolve('test/fixtures/mock-agent.mjs'), ...args] });
+const agents = { mock: profile('--prompt', '{{prompt}}', '--write-outputs-from-prompt') };
+writeFileSync(resolve(process.env.VIDEOFLOW_HOME, 'config.json'), JSON.stringify({ defaultAgent: 'mock', agents }), { flag: 'wx' });
 JS
-vf workflows
+
 vf init demo --workflow animated-explainer
 start=$(vf snaps demo | awk '/\[HEAD\]/ {print $1}')
 vf run demo research
@@ -30,62 +96,157 @@ vf run demo script && vf next demo
 vf run demo assets && vf next demo
 vf run demo render && vf next demo
 vf snaps demo
-vf checkout demo "$start" --keep assets/audio/mock.bin
 vf checkout demo "$start" --exact
-vf gc
-# Uncomment one to try the restored project:
-# vf tui demo
-# vf gui --project demo --port 0
 )
 ```
 
-预期：
+### 路径 B：在 Apple 芯片 Mac 上用一句话生成真实视频
 
-- 第一次 `vf run demo research` 自动进入 `script`，**不**执行 Next，也**不**新建快照（`research` 的 `snapshot: false`）。
-- 之后每个 `vf next` 会在推进前保存当前阶段：`gate:script` → `gate:assets` → `gate:render`，最后 `completed`。
-- `--keep` 回到 `init` 的子快照，工程重新变为进行中的 `research`，并留下 `assets/audio/mock.bin`。
-- `--exact` 删掉该文件，HEAD 回到 `init`。
-- 工作区若 dirty，先 `vf snap demo -m save` 再 checkout；`--force` 可能丢失未保存改动。非 TTY 必须恰好指定 `--exact` 或 `--keep` 之一。
-
-安装步骤见下一节。TUI / GUI 行默认注释，需交互终端或浏览器时再打开。
-
-## 一句话生成本地科普视频（全自动免付费）
-
-使用内置的 `animated-explainer-local` 工作流（通过 `vf create "<主题>" --workflow animated-explainer` 自动选中，保留原 `animated-explainer` 的人工门禁语义），在离线环境下完成资料、脚本、分镜、本地插图、中文旁白、中文字幕与 MP4 合成，无需付费 API。
-
-前置条件：
-- Node.js ≥ 22，已克隆仓库并执行 `npm ci && npm run build`
-- 本地已安装 `codex`、`ollama`（已拉取本地权重 `gpt-oss:20b`）、`ffprobe` 与支持 `subtitles` 滤镜的 `ffmpeg`（macOS 建议安装 `ffmpeg-full` 并将 `/opt/homebrew/opt/ffmpeg-full/bin` 置于 `PATH` 最前）
-- macOS 内置 `say -v Tingting` 用于生成中文旁白
+确认已完成 Apple 芯片 Mac 的 `ffmpeg-full`、Codex CLI、Ollama 与 `gpt-oss:20b` 准备后，运行以下命令生成第一条中文科普短视频（以“为什么天空是蓝色的”为例）：
 
 ```sh
-export PATH="/opt/homebrew/opt/ffmpeg-full/bin:$PATH"
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 export VIDEOFLOW_HOME="$HOME/.videoflow-explainer"
+
 node dist/cli.js create "为什么天空是蓝色的" --workflow animated-explainer --project sky-demo
 ```
 
-由于 CLI 输出在进程退出前会缓冲，建议为可中断恢复的工程指定持久化的 `VIDEOFLOW_HOME` 和显式 `--project <id>`。若中途中断或删改了某个中间产物，可在同一 `VIDEOFLOW_HOME` 下执行断点续跑（仅重跑失效步骤与受影响后续步骤，已完成工程重复执行不会重新生成）：
+等待运行完成（期间终端可能暂时没有滚屏输出，耐心等待即可）。完成后播放成品视频：
 
 ```sh
-VIDEOFLOW_HOME="$HOME/.videoflow-explainer" node dist/cli.js resume sky-demo
+open "$VIDEOFLOW_HOME/projects/sky-demo/renders/final.mp4"
 ```
 
-完成后将输出工程 ID、锁定的工作流提交、各阶段产物路径、最终 `renders/final.mp4` 路径以及 `ffprobe` 与全片解码校验结果。若任一阶段失败，错误诊断会脱敏写入 `.vf/diagnostics/last-failure.json` 并以非零退出码返回，同时保留当前阶段为活动状态。
+你会看到一条包含 3 个不同镜头、配有中文女声旁白和同步中文字幕的科普短视频。
 
-## 安装与真实环境
+> **如果中途不小心关掉了电脑或中断了怎么办？**
+> 不用重来，直接在同一 `VIDEOFLOW_HOME` 下续跑，已经做好的部分会自动复用：
+> ```sh
+> VIDEOFLOW_HOME="$HOME/.videoflow-explainer" node dist/cli.js resume sky-demo
+> ```
 
-需要 Git、**Node.js ≥ 22** 和 npm。不假设全局安装 `vf`。
+#### 在浏览器里看分镜、改单个镜头、随时撤销
+
+视频做好后，用同一个 CLI 启动网页编辑器：
 
 ```sh
-git clone https://github.com/minosniu/VideoFlow.git
-cd VideoFlow
-npm ci && npm run build
-node dist/cli.js --help
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
+export VIDEOFLOW_HOME="$HOME/.videoflow-explainer"
+
+node dist/cli.js gui --project sky-demo --port 0
 ```
 
-`VIDEOFLOW_HOME` 默认 `~/.videoflow`，解析后必须落在仓库目录**之外**。Home 内是 `config.json`、共享 CAS（`cas/sha256/<ab>/<64-hex>`）以及 `projects/<id>/`。
+终端会打印一个本机网址（例如 `http://127.0.0.1:54321/`），用浏览器打开它：
 
-命令与 `node dist/cli.js --help` 一致：
+1. **查看分镜与定位**：顶部选择 `sky-demo`，你会看到成品播放器和 3 张镜头卡片（缩略图、时长、画面描述、旁白台词）。当该镜头已有独立片段文件时，卡片按钮显示为 **Play clip**（单独播放该镜头）；否则显示为 **Seek final**（跳转到成品视频中该镜头开始的位置）。
+2. **用大白话修改单个镜头**：在输入框里输入 `第三镜头改为夜景`，点击 **Preview edit（预览修改）**。
+   - 界面会先告诉你：要改哪个镜头、需要重做哪些步骤、会不会重录配音、预计花多少钱。
+   - 如果此时点 **Cancel（取消）**，原视频和文件不会有任何改动。
+3. **确认生成并单独试看**：确认没问题后点 **Confirm edit（确认修改）**，等日志出现 `[done]`，第 3 镜就会更新为新画面；点第 3 张卡片的 **Play clip** 可以单独播放这一个镜头，前两个镜头的画面和所有旁白配音都保持原样。
+4. **不满意？一键退回原版**：点击 **Rollback to previous snapshot → Exact align → Confirm checkout**，视频立刻完整还原成修改前的版本，同时费用账本如实保留。
+
+---
+
+## 日常创作指南（面向视频创作者）
+
+### 1. 用“存档”大胆尝试不同版本
+
+VideoFlow 会在关键节点自动帮你存好“快照”（相当于剪辑工程的存档点），你也可以随时手动存一个带名字的档：
+
+```sh
+# 手动存一个档
+node dist/cli.js snap sky-demo -m "初版成片"
+
+# 查看所有存档列表（带 [HEAD] 的是你当前所在的版本）
+node dist/cli.js snaps sky-demo
+
+# 完整退回到某个存档
+node dist/cli.js checkout sky-demo <存档ID> --exact
+
+# 退回旧版，但只保留当前刚做好的某个素材（例如某段配音）
+node dist/cli.js checkout sky-demo <存档ID> --keep assets/audio/scene_02.wav
+```
+
+- 在网页界面里也可以直接点按钮完成查看和回退，不需要记命令。
+- 如果你刚改了文件还没存档，系统会提醒你先存档再回退，防止误删刚做的改动。
+
+### 2. 在网页里安全地改镜头
+
+在浏览器修改镜头时，你可以用很自然的说法（比如 `第三镜头改为夜景`、`第一镜头改为雪山`），也可以先点某张镜头卡片上的 **Select** 再输入描述。系统会帮你兜底检查常见失误：
+- 没说清楚改哪一镜（如只输入 `改为夜景`）→ 会提示指令不明确，不会乱改。
+- 镜头编号超出范围（如 3 镜片子输入 `第九镜头改为夜景`）→ 会直接拦住。
+- 选中了第 1 镜却写 `第三镜头改为夜景` → 会提示目标冲突，等你点 **Clear selection** 确认后再改。
+- 目前网页自然语言编辑专门针对**单个镜头的画面描述**（改时长暂不支持，会明确提示）。
+
+### 3. 给项目设预算上限，心里有底再开工
+
+如果你后续接入了收费的图像、配音或大模型服务，可以先给项目设一道预算“红线”：
+
+```sh
+# 给 sky-demo 设置 10 元人民币预算上限
+node dist/cli.js budget sky-demo --set 10 --currency CNY
+
+# 随时查看还剩多少预算
+node dist/cli.js budget sky-demo
+
+# 查看每一笔花费的详细账单
+node dist/cli.js costs sky-demo --details
+```
+
+设置上限后：
+- 每次修改前，预览界面都会先显示**当前限额、已花金额、本次预估费用**。
+- 如果预估超预算，或遇到**没标明价格**的服务，系统会在发起调用前直接拦截，**一分钱都不会多花**。
+- 哪怕你之后回退了旧版视频，历史已经花掉的账单也会如实保留，不会凭空清零。
+
+---
+
+## 常见问题（FAQ）
+
+**Q：生成到最后报错，提示字幕或音视频合成失败？**  
+A：最常见的原因是本机只装了普通版 `ffmpeg`（不含字幕滤镜）。请安装 `brew install ffmpeg-full`，并在运行命令前加上 `export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"`。
+
+**Q：本地模型没有预先下载好，运行会怎样？**  
+A：离线隔离运行器不会偷偷联网拉取模型或切换云端付费服务。如果本机缺少 `gpt-oss:20b` 权重，预检会直接以退出码 `20` 停止在推理之前。请先执行 `ollama pull gpt-oss:20b`。
+
+**Q：重复运行 `create` 并用同一个项目名会覆盖原来的视频吗？**  
+A：不会。系统会直接提示工程已存在并保护原文件不被覆盖；想做新片请换一个 `--project` 名字，想接着做请用 `resume`。
+
+**Q：回退到很早以前用 0.2.0 做的旧版存档后，为什么预览提示要“全部重做”？**  
+A：这是为了防止画面和声音对不上号的安全提醒。确认前界面会明确列出全部需要重做的镜头、配音数量和潜在费用，你觉得划不来可以直接点 **Cancel**，不会产生任何修改或费用。
+
+**Q：我只想看懂怎么做视频，后面还要继续读吗？**  
+A：不用了！到这里你已经掌握了 VideoFlow 的全部创作功能。下面内容仅供开发者、自定义工作流作者和验收测试人员参考。
+
+---
+
+<br>
+
+## 开发者与技术参考（非技术用户可跳过）
+
+以下章节面向需要**自定义 Agent、编写工作流、排查退出码、运行自动化测试或理解底层一致性机制**的开发者与测试人员。
+
+### 一、目录布局与数据持久化
+
+`VIDEOFLOW_HOME` 默认为 `~/.videoflow`，解析路径**必须位于仓库目录之外**。所有内容均落在文件系统，无外部数据库依赖：
+
+```text
+$VIDEOFLOW_HOME/
+├── config.json                 # Agent CLI 配置（整份覆盖默认值）
+├── cas/sha256/<ab>/<64-hex>    # 只读 SHA-256 内容寻址对象存储（0o444）
+└── projects/<project-id>/
+    ├── brief.txt               # 主题/需求文本
+    ├── pipeline/
+    ├── metadata/               # research / proposal / script / scene_plan / asset_manifest / dependency_index / incremental_edits
+    ├── assets/                 # generated/、audio/、subtitles/captions.srt
+    ├── renders/                # final.mp4、clips/scene_NN.mp4
+    └── .vf/
+        ├── project.json        # 当前阶段、HEAD、锁定的 workflowCommit
+        ├── cost-ledger.json    # 原子写回的费用账本（跨 checkout 保留）
+        ├── snapshots/<id>.json # 不可变快照清单
+        └── diagnostics/last-failure.json
+```
+
+### 二、完整 CLI 命令与界面入口
 
 ```text
 vf --help
@@ -102,9 +263,19 @@ vf checkout <project-id> <snap-id> [--exact] [--force] [--keep <path>...]
 vf tui <project-id>
 vf gui [--port 3456] [--host 127.0.0.1] [--project <id>]
 vf gc [--apply]
+vf budget <project-id> [--set <amount> --currency <CODE> | --off]
+vf costs <project-id> [--details]
 ```
 
-Home 里的 `config.json` 会整份替换默认 Agent 配置。缺省为 `claude`、`codex`、`gemini`（`claude` 为默认）：
+> 说明：
+> - 当前 `vf --help` 尚未列出 `budget` 与 `costs`，但二者在 v0.3.0 中可直接调用（见 `src/cli.ts`）。
+> - `vf tui <project-id>` 需交互式 TTY，支持 `/help`、`/agent <name>`、`/next`、`/snap <label>`、`/snaps`、`/checkout <snap-id>`、`/quit` 及 `Ctrl+C` 中止运行。
+> - `vf gui` 默认仅绑定 `127.0.0.1`，无用户认证，拒绝跨源请求，素材与音视频走 HTTP Range / 206，运行日志走 SSE。
+> - `vf gc` 默认 dry-run，加 `--apply` 才真正回收未引用 CAS 对象；任一快照损坏时中止回收。
+
+### 三、自定义 Agent CLI（`config.json`）
+
+`$VIDEOFLOW_HOME/config.json` 会整份替换默认 Agent 配置。缺省配置为 `claude`、`codex`、`gemini`（默认 `claude`）：
 
 ```json
 {
@@ -117,168 +288,85 @@ Home 里的 `config.json` 会整份替换默认 Agent 配置。缺省为 `claude
 }
 ```
 
-Agent 的工作目录是工程目录，不是仓库根。因此 `cmd` / `args` 里的脚本路径必须写成**绝对路径**（无密钥示例用 `path.resolve` 正是这个原因）。
+- Agent 子进程的工作目录是**工程目录**而非仓库根，因此 `cmd`/`args` 中的脚本路径须写**绝对路径**。
+- 手动工作流运行前需先填写 `init` 生成的 `brief.txt`；同一工程同时只允许一个运行实例（并发争用 CLI 返回 `16`，GUI 返回 HTTP `409`）。
 
-真实跑通前请填写 `init` 生成的空文件 `brief.txt`（`research` 会读它）。本机还需已安装并完成登录的 Agent CLI，以及工作流声明的媒体工具。产物检查只核对路径/glob 是否存在，不解析 JSON，也不验证视频能否播放。
+### 四、声明式工作流（`.wf.md`）与门禁语义
 
-`vf run` 会缓冲日志，即使缺产物也可能以退出码 0 结束。需要实时输出或中途取消时用 TUI / GUI。同一工程同时只允许一个 Agent 运行。
+内置示例见 [workflows/animated-explainer.wf.md](workflows/animated-explainer.wf.md)。
 
-## 工作流
+- **格式约束**：YAML frontmatter 含 `name`、`description`、`defaults`（含 `snapshot`）；正文仅允许 `## Overview` 与顺序的 `## Stage: <id>`；每阶段恰好一个 `yaml contract` 块（`outputs`、`gate: auto | human`、可选 `snapshot`、`tools`），子标题仅允许 `### Instructions` 与 `### Constraints`。
+- **历史锁定**：`vf workflows` 读磁盘；`vf init` / `vf create` 将当前 Git `HEAD` 钉入 `workflowCommit`，之后始终从该提交读取工作流定义。自定义 `.wf.md` 必须先 `git commit`，且必须保留对应提交历史。
 
-内置示例：[workflows/animated-explainer.wf.md](workflows/animated-explainer.wf.md)。
+| 阶段 | `animated-explainer`（手动） | `animated-explainer-local`（自动） | 自动快照 | 产物契约 |
+| --- | --- | --- | --- | --- |
+| `research` | `auto` | `auto` | 否 | `metadata/research.json`、`metadata/proposal.json` |
+| `script` | `human` | `auto` | 是 | `metadata/script.json`、`metadata/scene_plan.json` |
+| `assets` | `human` | `auto` | 是 | `metadata/asset_manifest.json`、`assets/audio/*`、`assets/generated/*`（本地版含 `assets/subtitles/captions.srt`） |
+| `render` | `human` | `auto` | 是 | `renders/final.mp4` |
 
-规则：
+### 五、增量索引、0.2.0 兼容路径与预算账本机制（T10–T12）
 
-- YAML frontmatter：`name`、`description`、`defaults`（含 `snapshot`）。
-- 正文只有 `## Overview` 与按顺序的 `## Stage: <id>`。
-- 每个阶段恰好一个 `yaml contract` 代码块：`outputs`、`gate`（`auto` | `human`）、可选 `snapshot`、可选 `tools`。
-- 阶段正文只允许 `### Instructions` 与 `### Constraints`。
+- **依赖索引三种状态**：
+  - `valid`：已有可信 `metadata/dependency_index.json`，仅重建变更节点及其受影响下游（下游标记 `conditional`）。
+  - `reconstructed`（**0.2.0 可信历史**，即新建且从未经过 `checkout` 的 0.2.0 工程）：首次编辑安全补齐 `renders/clips/scene_NN.mp4` 而不重录配音（`Voice rebuilds: 0`），未编辑镜头图像与全部 WAV/字幕哈希保持不变。
+  - `untrusted`（**经 `checkout` 触发 L7** 或索引不可信）：预览前披露全量重建范围（全部图像、配音、片段、字幕、manifest、compose）与潜在费用，取消零写入。
+- **预算与账本保证**：
+  - 开启预算上限后，预估超额（`BUDGET_EXCEEDED`）、未知单价/币种不兼容（`PRICE_UNKNOWN`）、账本待对账（`RECONCILIATION_REQUIRED`）均在执行前拒绝（调用次数 `0`，`HEAD` 与账本不变）；`STALE_PLAN` 拦截过期确认。
+  - GUI 拒绝归因：仅当单一受影响节点匹配拒绝原因时返回 `shotId` / `nodeId`（如 `scene_03` / `image:scene_03`）；多原因或账本级拒绝时省略具体节点。
+  - 跨进程并发预留仅放行可负担方；瞬时错误可去重重试仅结算一次；发送前崩溃释放预留，已受理但扣费不明时保留预留并标记待对账。
 
-`vf workflows` 读磁盘上的 `workflows/*.wf.md`。`vf init` 把当前 Git `HEAD` 钉进工程的 `workflowCommit`；之后加载该提交里的副本。自定义工作流必须先提交，并保留被钉住的历史。
-
-`animated-explainer` 各阶段产物：
-
-| 阶段 | 门禁 | 自动快照 | 产物 |
-| --- | --- | --- | --- |
-| `research` | auto | 否 | `metadata/research.json`、`metadata/proposal.json` |
-| `script` | human | 是 | `metadata/script.json`、`metadata/scene_plan.json` |
-| `assets` | human | 是 | `metadata/asset_manifest.json`、`assets/audio/*`、`assets/generated/*` |
-| `render` | human | 是 | `renders/final.mp4` |
-
-`gate: auto` 且产物齐全时，`vf run` 会自动前进；`human` 门禁需要 `vf next`。自动快照仅在该阶段 `snapshot: true`（默认继承 frontmatter）时创建。最后一阶段 `next` 成功后状态为 `completed`；检出更早快照会恢复为 `active`。
-
-## 快照、检出与回收
-
-每个工程在 `$VIDEOFLOW_HOME/projects/<id>/`：OpenMontage 布局（`brief.txt`、`pipeline/`、`metadata/`、`assets/`、`renders/`）加上 `.vf/project.json` 与不可变快照 `.vf/snapshots/<snap-id>.json`。内容按 SHA-256 写入共享 CAS。
-
-检出时，状态文件始终跟随目标快照。只有 `assets/` 与 `renders/` 可以按文件选择保留当前版本还是目标版本。
-
-- `vf checkout <id> <snap> --exact`：HEAD 回到目标快照，丢弃未保留的当前素材。
-- `vf checkout <id> <snap> --keep <path>...`：派生子快照（`parent = 目标`），HEAD 指向派生快照，保留列出的当前素材。
-- TTY 且未给 `--exact` / `--keep` 时进入清单：方向键移动，空格切换保留/版本，`a` 精确对齐，Enter 确认，Esc / `q` 取消。
-
-`vf gc` 预览未被任何快照引用的 CAS 对象；`vf gc --apply` 才删除。某个快照 JSON 损坏时 GC 会中止，以免误删。
-
-## 终端界面
-
-先用 CLI `init`（或跑完上面的示例）。在 TTY 中：
+### 六、T7 本地隔离冒烟
 
 ```sh
-node dist/cli.js tui demo
-```
-
-非 TTY 会直接报错。输入普通文字并回车即运行当前阶段。斜杠命令：`/help`、`/agent <name>`、`/next`、`/snap <label>`、`/snaps`、`/checkout <snap-id>`、`/quit`。
-
-`/checkout` 打开与 CLI 相同的素材清单；TUI 中仅 Esc 取消（`q` 无效，清单里 Ctrl+C 会退出 TUI）。Ctrl+C：运行中则中止 Agent，空闲则退出。PgUp / PgDn 滚动日志。
-
-## 网页界面
-
-同样先用 CLI 初始化工程。默认只监听本机，**没有用户认证**；跨源请求会被拒绝。
-
-```sh
-node dist/cli.js gui --project demo
-```
-
-打开 `http://127.0.0.1:3456/`。端口冲突时用 `--port 0`，然后打开打印出的 URL。
-
-四个视图：阶段进度与门禁（Next / 批准）、SSE 运行与 Abort、`brief.txt` / `metadata/` / `assets/` / `renders/` 预览（图片、音视频走 HTTP Range / 206）、Current vs Snapshot 检出。同一工程第二个 Run 返回 409。检出后预览可能暂时过期，再点另一个文件即可刷新。Mock 占位文件不能当媒体预览；请用真实素材测 scrub。
-
-## 分镜局部编辑、预算预览与 0.2.0 工程兼容
-
-在 `vf gui --project <id>` 的分镜视图中，可以输入自然语言指令修改单个镜头（例如修改第三镜头画面）：
-
-- **预览影响范围与预算**：提交编辑后先生成预览，展示受影响的镜头与步骤（`reuse` / `rebuild`）以及本次预计费用和剩余预算；确认执行前不会产生付费调用。
-- **预算拦截与账本**：可通过 `vf budget` 设置工程预算上限、`vf costs` 查看累计支出。开启预算上限后，预计超预算（`BUDGET_EXCEEDED`）或存在未知价格（`PRICE_UNKNOWN`）会在调用付费服务前直接拒绝（零调用），账本与 `HEAD` 快照保持不变；每次增量合成都会创建快照，可用 `vf checkout <id> <snap> --exact` 精确回滚到旧版 `renders/final.mp4`。
-- **0.2.0 旧工程兼容与两条验收路径**：
-  - **历史可信路径（新建且从未执行过 `checkout` 的 0.2.0 工程）**：补建缺失的镜头片段无需重新生成已有旁白音频，所有未改动镜头的图像与 WAV 哈希保持不变。验证“未改镜头哈希不变”请务必使用此类全新且从未 `checkout` 过的 0.2.0 工程。
-  - **历史不可信路径（经过 `checkout` 等操作，触发 L7）**：确认执行前的预览会明确提示存在全量重建风险，全部图像和配音均可能重建，未编辑镜头的哈希也可能因当前图像生成器输出变化而改变。
-
-## 排错与测试
-
-```sh
-npm test          # 构建并跑完全部测试（本地夹具，不访问网络、不读密钥）
-npm run typecheck
-npm run smoke:local   # 可选：真实本地 Agent + FFmpeg 冒烟，见下一节
-```
-
-常见限制：
-
-- CLI `run` 缓冲日志；缺产物时仍可能退出 0。流式输出与取消用 TUI / GUI。
-- 工作区 dirty 时检出失败。先 `vf snap`；`--force` 会丢弃未快照的改动（`--keep` 列出的素材除外）。
-- 自定义 `.wf.md` 未提交则 `init` 无法钉住 Git 历史。
-- 真实生成依赖已登录 Agent 与本机工具；输出检查只看路径。
-- 同一工程一次只能跑一个 Agent。
-- `vf run` / `vf create` / 人工门禁 / 恢复语义不变。T7 冒烟是独立入口，不走 `vf run`。
-
-## T7 本地冒烟（真实 Agent，无云、无费用）
-
-`npm test` 只覆盖拒绝路径与夹具，**不会**启动模型。要验证 Codex → 本地 Ollama → 结构化脚本 → FFmpeg 成片，在已构建的仓库根目录执行：
-
-```sh
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 npm run smoke:local
 ```
 
-发送提示之前必须全部成立，否则直接非零退出、**不会**调用模型：
+本地隔离运行器固定使用本地模型 `gpt-oss:20b`（定义于 `src/local-smoke.ts` 与 `src/local-isolation.ts`），不读取 `config.json`。发送提示前必须全部通过四项 OS 级隔离预检（否则以退出码 `20` 终止、不调用模型）：
+1. **Seatbelt 网络隔离**：Codex 与 Ollama 两棵进程树均通过 `sandbox-exec` 拒绝非 loopback 出站；Codex 仅放行专用 Ollama 端口，Ollama 拒绝连 GUI `11434` 及系统代理端口。
+2. **专用监听归属**：专用 `ollama serve` 监听 `127.0.0.1:<fresh-port>`，经 `lsof` 证实归属该子进程 PID。
+3. **本地权重摘要**：核对 `$OLLAMA_MODELS` 磁盘 manifest 的完整 64 位 SHA-256 与 `/api/tags` 一致，`/api/show` 无远程模型；禁止 `pull` / 云登录。
+4. **白名单环境与禁云**：`OLLAMA_NO_CLOUD=1`、显式 `NO_PROXY=127.0.0.1,localhost,::1`、隔离 `HOME`/`CODEX_HOME`，不继承任何密钥或代理环境变量。
 
-1. Codex 与 Ollama 两棵进程树在操作系统层拒绝非 loopback 出站。Codex 的 seatbelt 只允许连那个 Ollama API 端口（不含 GUI `11434`、不含本机 HTTP 代理）。Ollama 的 seatbelt 允许 `localhost:*`，以便 runner/`llama-server` 绑定额外 loopback 端口，但仍拒绝非 loopback。
-2. 专用 `ollama serve` 监听 `127.0.0.1:<fresh-port>`，`lsof` 显示该 PID 拥有该地址（不是 `0.0.0.0`，也不是已有守护进程）。
-3. `OLLAMA_MODELS` 指向已有本地目录，`gpt-oss:20b` 的 manifest/blob SHA-256 与 `/api/tags` digest、`/api/show` 本地元数据一致。禁止 pull / login。
-4. 子进程环境是白名单：`OLLAMA_NO_CLOUD=1`、`CODEX_OSS_PORT=<port>`、`CODEX_OSS_BASE_URL=http://127.0.0.1:<port>/v1`、`NO_PROXY=127.0.0.1,localhost,::1`（Codex/reqwest 不会把 `*` 当 bypass，macOS 系统 HTTP 代理会把 loopback 探活打到别处）、全新 `HOME`/`CODEX_HOME`，无密钥、无 `HTTP(S)_PROXY`、无默认云 provider。
+### 七、退出码速查
 
-任一项无法证明时停止推理。不要改用托管模型或付费重试。
+| 退出码 | 阶段 / 含义 | 排查方向 |
+| --- | --- | --- |
+| `4` | 校验失败（含对人工门禁工作流调用 `vf resume`） | 检查参数或改用 `vf run` + `vf next` |
+| `13` | `vf create` 目标工程已存在 | 更换 `--project <id>` 或使用 `vf resume` |
+| `16` | 工程运行锁并发冲突 | 等待当前运行结束或清理已死进程锁 |
+| `17` | 增量编辑计划过期（`STALE_PLAN`） | 重新预览后再确认执行 |
+| `18` | 预估超预算拦截（`BUDGET_EXCEEDED`） | 检查 `vf budget` / `vf costs` 调整上限或取消操作 |
+| `19` | 未知单价或币种不兼容拦截（`PRICE_UNKNOWN`） | 检查计价配置与币种；仅在 mock 工程可用 `--off` |
+| `20` | `preflight` 失败（工具/滤镜/隔离/权重未证实） | 检查 `ffmpeg-full`（`subtitles`/`libx264`/`aac`）、`codex`、`ollama` 及本地 `gpt-oss:20b` 权重 |
+| `21` | 本地 Agent 非零退出或超时 | 检查专用 loopback 监听、本地 `gpt-oss:20b`、`CODEX_OSS_BASE_URL`/`NO_PROXY` |
+| `22` | 脚本缺失、JSON 损坏或 schema 校验失败 | 查看 `.vf/diagnostics/last-failure.json`（已脱敏） |
+| `23` | 媒体合成、缺素材、静音或解码失败 | 检查 `say -v Tingting`、`ffmpeg-full` 及 `.vf/diagnostics/last-failure.json` |
+| `24` | 账本待对账拦截（`RECONCILIATION_REQUIRED`） | 检查 `.vf/cost-ledger.json` 中待对账记录 |
 
-Agent 命令（由 `src/local-smoke.ts` 固定，不读 `config.json`）：
+### 八、自动化测试
 
-```text
-codex exec --oss --local-provider ollama -m gpt-oss:20b \
-  --ignore-user-config --ephemeral --skip-git-repo-check \
-  -s read-only -o <fresh-file> -- {{prompt}}
+```sh
+# 类型检查、构建与全量离线单测（不联网、不读密钥、不启动大模型）
+npm run typecheck && npm run build && npm test
+
+# 专项测试套件
+node --test dist-test/test/local-smoke.test.js dist-test/test/local-explainer.test.js
+T9_REAL_MEDIA=1 node --test dist-test/test/resume-retry.test.js
+node --test dist-test/test/incremental.test.js
+node --test dist-test/test/budget.test.js dist-test/test/t12-audit-regression.test.js dist-test/test/gui.test.js
 ```
 
-### 脚本 JSON（供 T8 复用）
+### 九、版本与交付对照
 
-模型只能输出一个对象。镜头顺序与时长由校验后的 JSON 推导，FFmpeg **只**使用仓库生成的本地静图/静音 WAV，忽略模型里的 URL 或命令。
-
-```json
-{
-  "topic": "Why does ice float on water?",
-  "scenes": [
-    {
-      "id": "scene_01",
-      "narration": "non-empty, <= 200 chars",
-      "visual": "non-empty, <= 200 chars",
-      "duration_ms": 800,
-      "asset_id": "still_sky"
-    }
-  ]
-}
-```
-
-- 2–3 个镜头；`id` 匹配 `scene_NN` 且唯一。
-- `duration_ms` 整数，200–5000。
-- `asset_id` 仅 `still_sky` | `still_sun` | `still_earth`。
-- 通过后写入 `metadata/script.json` 与带时间码的 `metadata/scene_plan.json`，再合成 `renders/final.mp4`。
-- 成片必须同时有视频流和音频流、有限正时长（`ffprobe -v error -show_streams -show_format`），且 `ffmpeg -v error -xerror -i renders/final.mp4 -map 0:v:0 -map 0:a:0 -f null -` 退出 0。
-
-### 退出码与修复（T8 诊断）
-
-| 码 | 阶段 | 含义 | 修复 |
-| --- | --- | --- | --- |
-| 20 | preflight | 缺工具、缺编码器、或隔离/本地权重/关云无法证明 | 安装 Codex、Ollama、FFmpeg/ffprobe（libx264+aac）；按上面四项证明后再跑。不要 pull、不要托管回退 |
-| 21 | agent | Codex 非零（含 exit 7）或超时 | 确认专用 loopback 监听、本地 `gpt-oss:20b`、`CODEX_OSS_BASE_URL`/`CODEX_OSS_PORT`、`NO_PROXY` 含 `127.0.0.1,localhost`；不要换默认 provider |
-| 22 | script | 缺输出文件、JSON 损坏、镜头不合法 | 要求模型只写 schema；检查 `-o` 文件 |
-| 23 | media | 合成失败或 ffprobe/decode 不合格 | 用本地夹具重合成；不要把模型 URL 传给 FFmpeg |
-
-成功时 stdout 只有脱敏报告（digest 前缀、PID、地址、流信息、字节数），不含 prompt、原始模型输出或密钥。
-
-## 交付对照
-
-| 议题 / 已合并 PR | 对应能力 |
+| 版本 / 议题 / PR | 对应能力 |
 | --- | --- |
-| ISSUE-88 / [#1](https://github.com/minosniu/VideoFlow/pull/1) | 仓库脚手架、Node ≥22、`npm ci && npm run build`、`node dist/cli.js`、Home 边界 |
-| ISSUE-89 / [#2](https://github.com/minosniu/VideoFlow/pull/2) | SHA-256 CAS、不可变快照、选择性保留 `assets/` 与 `renders/`、`gc` / `gc --apply` |
-| ISSUE-90 / [#3](https://github.com/minosniu/VideoFlow/pull/3) | `.wf.md` 解析、`workflows` 读磁盘、`init` 钉住 Git HEAD |
-| ISSUE-91 / [#4](https://github.com/minosniu/VideoFlow/pull/4) | 完整 CLI、空 `brief.txt`、Home `config.json`、按阶段产物检查 |
-| ISSUE-92 / [#5](https://github.com/minosniu/VideoFlow/pull/5) | `vf tui`：斜杠命令、检出清单、Ctrl+C 中止 |
-| ISSUE-93 / [#6](https://github.com/minosniu/VideoFlow/pull/6) | `vf gui`：本机 HTTP + SSE + Range 206、四视图、无登录 |
-| ISSUE-95 | `npm run smoke:local`：隔离预检 + 本地 Codex/Ollama + 脚本 schema + FFmpeg 成片；`npm test` 仍离线 |
+| v0.1.0 · ISSUE-88 / [#1](https://github.com/minosniu/VideoFlow/pull/1) | 仓库脚手架、Node ≥22、Home 边界 |
+| v0.1.0 · ISSUE-89 / [#2](https://github.com/minosniu/VideoFlow/pull/2) | SHA-256 CAS、不可变快照、选择性保留与 `gc` |
+| v0.1.0 · ISSUE-90 / [#3](https://github.com/minosniu/VideoFlow/pull/3) | `.wf.md` 解析、`workflows` 读磁盘、Git `HEAD` 锁定 |
+| v0.1.0 · ISSUE-91 / [#4](https://github.com/minosniu/VideoFlow/pull/4) | CLI 完整生命周期、`config.json`、阶段产物检查 |
+| v0.1.0 · ISSUE-92 / [#5](https://github.com/minosniu/VideoFlow/pull/5) | `vf tui` 终端界面与交互式检出 |
+| v0.1.0 · ISSUE-93 / [#6](https://github.com/minosniu/VideoFlow/pull/6) | `vf gui` 本机网页界面（HTTP Range / SSE） |
+| v0.2.0 · ISSUE-94–97 / [#11](https://github.com/minosniu/VideoFlow/pull/11) | T7 本地隔离冒烟、T8 一句话全自动生成（`vf create`）、T9 断点恢复与修复（`vf resume`） |
+| v0.3.0 · ISSUE-98–101 / [#15](https://github.com/minosniu/VideoFlow/pull/15) | T10 分镜增量重建、T11 网页分镜自然语言编辑与回滚、T12 预算上限与原子成本账本 |
