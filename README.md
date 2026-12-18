@@ -41,7 +41,7 @@ node dist/cli.js workflows
 > **重要安装提示**：
 > - **不要**使用 GitHub 下载的 ZIP / tarball、浅克隆（`git clone --depth ...`）或全局 `npm install -g`。工程创建时会锁定当前 Git `HEAD` 并在后续按提交读取工作流定义，需要完整的 Git 仓库历史。
 > - 将 `VIDEOFLOW_HOME`（默认 `~/.videoflow`）保持在仓库目录**之外**。
-> - **升级前备份**：停止所有正在运行的任务，完整备份整个 `VIDEOFLOW_HOME` 目录（含 `cas/` 与 `.vf/cost-ledger.json`），并保留旧版本仓库目录以便回滚。
+> - **升级前备份**：停止所有正在运行的任务，完整备份整个 `VIDEOFLOW_HOME` 目录（含 `cas/` 与 `projects/<id>/.vf/cost-ledger.json`），并保留旧版本仓库目录以便回滚。
 
 ### 第 2 步：按平台准备运行环境
 
@@ -51,18 +51,17 @@ node dist/cli.js workflows
      brew install ffmpeg-full
      export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
      ```
-  2. 安装 [Codex CLI](https://developers.openai.com/codex/cli/) 与 [Ollama](https://ollama.com/download/mac)。
-  3. 启动 Ollama，并在离线使用前[预拉取本地模型](https://docs.ollama.com/cli)：
+  2. 安装 [Codex CLI](https://developers.openai.com/codex/cli/)（`0.177+`）与 [Ollama](https://ollama.com/download/mac)（`0.40+`）。
+  3. 启动 Ollama，并在离线使用前[预拉取本地模型](https://docs.ollama.com/cli)到当前登录用户默认的 `~/.ollama/models` 目录（隔离运行器固定读取 `~/.ollama/models`，会忽略自定义 `OLLAMA_MODELS`）：
      ```sh
      ollama pull gpt-oss:20b
      ```
   4. 确认本机具备中文语音 **Tingting**（`say -v Tingting`）、`sandbox-exec`、`lsof`、`ffprobe` 以及 `ffmpeg` 的 `subtitles`、`libx264`、`aac` 支持。
-- **Linux 或 Intel Mac**：
-  - 可在临时 `VIDEOFLOW_HOME` 中运行下方的 **无模型试玩（Mock 流程）**。Mock 产物仅为占位文本，不是合法 JSON 或可播放视频。
+- **Linux 或 Intel Mac（待发布验证 / 未实测）**：
+  - 仅支持尝试下方的 **无模型试玩（Mock 流程）**（待实机验证；Mock 产物仅为占位文本，不是合法 JSON 或可播放视频）。
   - 完整本地视频生成依赖 macOS 沙箱隔离（`sandbox-exec`）与系统语音（`say -v Tingting`）；Intel Mac 的真实渲染未经验证。
-- **Windows**：
-  - 可在 **WSL**（Linux 子系统）内安装 Git、Node.js ≥ 22 并克隆仓库，运行下方的 Linux 无模型试玩流程。
-  - 原生 Windows 路径未经验证。
+- **Windows（待发布验证 / 未实测）**：
+  - 原生 Windows 路径未经验证；可在 **WSL**（Linux 子系统）内安装 Git、Node.js ≥ 22 并克隆仓库尝试 Linux 无模型试玩流程（待实机验证）。
 
 ---
 
@@ -70,7 +69,7 @@ node dist/cli.js workflows
 
 完成上述安装后，可根据本机环境选择两条体验路径之一：
 
-### 路径 A：无模型试玩（跨平台 Mock 流程，约 1 分钟）
+### 路径 A：无模型试玩（Mock 流程）
 
 如果你只想先体验 VideoFlow 的工作流推进、快照与精确回退，或在 Linux / Intel Mac / Windows WSL 上验证安装，可在仓库根目录运行免配置演示脚本（生成的只是占位文本文件，不是真正可播放的视频）：
 
@@ -265,6 +264,7 @@ vf gui [--port 3456] [--host 127.0.0.1] [--project <id>]
 vf gc [--apply]
 vf budget <project-id> [--set <amount> --currency <CODE> | --off]
 vf costs <project-id> [--details]
+vf costs <project-id> --reconcile <attemptId> --resolution charged|not-charged [--amount <n>] [--reason <text>]
 ```
 
 > 说明：
@@ -326,7 +326,7 @@ npm run smoke:local
 本地隔离运行器固定使用本地模型 `gpt-oss:20b`（定义于 `src/local-smoke.ts` 与 `src/local-isolation.ts`），不读取 `config.json`。发送提示前必须全部通过四项 OS 级隔离预检（否则以退出码 `20` 终止、不调用模型）：
 1. **Seatbelt 网络隔离**：Codex 与 Ollama 两棵进程树均通过 `sandbox-exec` 拒绝非 loopback 出站；Codex 仅放行专用 Ollama 端口，Ollama 拒绝连 GUI `11434` 及系统代理端口。
 2. **专用监听归属**：专用 `ollama serve` 监听 `127.0.0.1:<fresh-port>`，经 `lsof` 证实归属该子进程 PID。
-3. **本地权重摘要**：核对 `$OLLAMA_MODELS` 磁盘 manifest 的完整 64 位 SHA-256 与 `/api/tags` 一致，`/api/show` 无远程模型；禁止 `pull` / 云登录。
+3. **本地权重摘要**：核对当前登录用户默认 `~/.ollama/models` 磁盘 manifest 的完整 64 位 SHA-256 与 `/api/tags` 一致（忽略自定义 `OLLAMA_MODELS`），`/api/show` 无远程模型；禁止 `pull` / 云登录。
 4. **白名单环境与禁云**：`OLLAMA_NO_CLOUD=1`、显式 `NO_PROXY=127.0.0.1,localhost,::1`、隔离 `HOME`/`CODEX_HOME`，不继承任何密钥或代理环境变量。
 
 ### 七、退出码速查
@@ -338,12 +338,13 @@ npm run smoke:local
 | `16` | 工程运行锁并发冲突 | 等待当前运行结束或清理已死进程锁 |
 | `17` | 增量编辑计划过期（`STALE_PLAN`） | 重新预览后再确认执行 |
 | `18` | 预估超预算拦截（`BUDGET_EXCEEDED`） | 检查 `vf budget` / `vf costs` 调整上限或取消操作 |
-| `19` | 未知单价或币种不兼容拦截（`PRICE_UNKNOWN`） | 检查计价配置与币种；仅在 mock 工程可用 `--off` |
-| `20` | `preflight` 失败（工具/滤镜/隔离/权重未证实） | 检查 `ffmpeg-full`（`subtitles`/`libx264`/`aac`）、`codex`、`ollama` 及本地 `gpt-oss:20b` 权重 |
+| `19` | 未知单价或币种不兼容拦截（`PRICE_UNKNOWN`） | 确认计价配置与币种，或使用 `vf budget <project-id> --off` 关闭预算上限（关闭后不再拦截未知单价） |
+| `20` | `preflight` 失败（工具/滤镜/隔离/权重未证实） | 检查 `ffmpeg-full`（`subtitles`/`libx264`/`aac`）、`codex`（`0.177+`）、`ollama`（`0.40+`）及 `~/.ollama/models` 中的本地 `gpt-oss:20b` 权重 |
 | `21` | 本地 Agent 非零退出或超时 | 检查专用 loopback 监听、本地 `gpt-oss:20b`、`CODEX_OSS_BASE_URL`/`NO_PROXY` |
 | `22` | 脚本缺失、JSON 损坏或 schema 校验失败 | 查看 `.vf/diagnostics/last-failure.json`（已脱敏） |
 | `23` | 媒体合成、缺素材、静音或解码失败 | 检查 `say -v Tingting`、`ffmpeg-full` 及 `.vf/diagnostics/last-failure.json` |
-| `24` | 账本待对账拦截（`RECONCILIATION_REQUIRED`） | 检查 `.vf/cost-ledger.json` 中待对账记录 |
+| `24` | 账本待对账拦截（`RECONCILIATION_REQUIRED`） | 使用 `vf costs <project-id> --reconcile <attemptId> --resolution charged\|not-charged [--amount <n>] [--reason <text>]` 完成对账 |
+| `25` | 费用账本损坏（`LEDGER_CORRUPT`） | 检查或从备份恢复 `projects/<id>/.vf/cost-ledger.json` |
 
 ### 八、自动化测试
 
