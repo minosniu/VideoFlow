@@ -15,6 +15,7 @@ import {
 import type {
   StageContract,
   StageOutputCheckResult,
+  WorkflowRuntime,
   WorkflowSpec,
   WorkflowStage,
 } from './types.js';
@@ -113,6 +114,8 @@ function parseFrontmatter(
 ): {
   name: string;
   description: string;
+  runtime?: WorkflowRuntime;
+  openmontage_pipeline?: string;
   defaults: { snapshot?: boolean; budget_hint_usd?: number };
 } {
   const doc = parseDocument(yamlText);
@@ -171,9 +174,33 @@ function parseFrontmatter(
     }
   }
 
+  let runtime: WorkflowRuntime | undefined;
+  if (data.runtime !== undefined) {
+    if (data.runtime !== 'openmontage' && data.runtime !== 'local' && data.runtime !== 'manual') {
+      throw new WorkflowParseError(
+        'Frontmatter "runtime" must be "openmontage", "local", or "manual".',
+        1 + yamlLineOffset,
+      );
+    }
+    runtime = data.runtime;
+  }
+
+  let openmontage_pipeline: string | undefined;
+  if (data.openmontage_pipeline !== undefined) {
+    if (typeof data.openmontage_pipeline !== 'string' || data.openmontage_pipeline.trim().length === 0) {
+      throw new WorkflowParseError(
+        'Frontmatter "openmontage_pipeline" must be a non-empty string when present.',
+        1 + yamlLineOffset,
+      );
+    }
+    openmontage_pipeline = data.openmontage_pipeline.trim();
+  }
+
   return {
     name: data.name.trim(),
     description: data.description.trim(),
+    ...(runtime !== undefined ? { runtime } : {}),
+    ...(openmontage_pipeline !== undefined ? { openmontage_pipeline } : {}),
     defaults,
   };
 }
@@ -254,7 +281,44 @@ function parseContract(
     tools = data.tools.map((tool) => tool.trim()).filter((tool) => tool.length > 0);
   }
 
-  return { outputs, gate: data.gate, snapshot, tools };
+  let openmontage_stage: string | undefined;
+  if (data.openmontage_stage !== undefined) {
+    if (typeof data.openmontage_stage !== 'string' || data.openmontage_stage.trim().length === 0) {
+      throw new WorkflowParseError(
+        'yaml contract "openmontage_stage" must be a non-empty string when present.',
+        line,
+      );
+    }
+    openmontage_stage = data.openmontage_stage.trim();
+  }
+
+  let skill: string | undefined;
+  if (data.skill !== undefined) {
+    if (typeof data.skill !== 'string' || data.skill.trim().length === 0) {
+      throw new WorkflowParseError(
+        'yaml contract "skill" must be a non-empty string when present.',
+        line,
+      );
+    }
+    try {
+      skill = assertPosixRelativePath(data.skill.trim());
+    } catch (err) {
+      const reason = err instanceof InvalidPathError ? err.message : String(err);
+      throw new WorkflowParseError(
+        `yaml contract skill path is invalid: ${data.skill}. ${reason}`,
+        line,
+      );
+    }
+  }
+
+  return {
+    outputs,
+    gate: data.gate,
+    snapshot,
+    tools,
+    ...(openmontage_stage !== undefined ? { openmontage_stage } : {}),
+    ...(skill !== undefined ? { skill } : {}),
+  };
 }
 
 function sliceSection(body: string, nodes: MdNode[]): string {
@@ -462,6 +526,10 @@ export function parseWorkflow(workflowId: string, rawMarkdown: string): Workflow
     id: workflowId,
     name: frontmatter.name,
     description: frontmatter.description,
+    ...(frontmatter.runtime !== undefined ? { runtime: frontmatter.runtime } : {}),
+    ...(frontmatter.openmontage_pipeline !== undefined
+      ? { openmontage_pipeline: frontmatter.openmontage_pipeline }
+      : {}),
     defaults: frontmatter.defaults,
     overview,
     stages,
@@ -526,6 +594,31 @@ export function resolveWorkflowCommit(repoDir: string, workflowId: string): stri
   const rel = workflowRelPath(workflowId);
   const sha = gitExec(repoDir, ['rev-parse', 'HEAD']);
   gitExec(repoDir, ['cat-file', '-e', `${sha}:${rel}`]);
+  return sha;
+}
+
+export function assertWorkflowMatchesHead(repoDir: string, workflowId: string): string {
+  const rel = workflowRelPath(workflowId);
+  const abs = path.join(repoDir, rel);
+  if (!fs.existsSync(abs)) {
+    throw new GitError(`Workflow file ${rel} does not exist in workspace.`);
+  }
+  const sha = gitExec(repoDir, ['rev-parse', 'HEAD']);
+  let headRaw: string;
+  try {
+    headRaw = gitExec(repoDir, ['show', `${sha}:${rel}`]);
+  } catch (cause) {
+    throw new GitError(
+      `Workflow ${rel} is not committed in HEAD. Commit ${rel} before creating a project.`,
+      { cause },
+    );
+  }
+  const worktreeRaw = fs.readFileSync(abs, 'utf8').replace(/\n$/, '');
+  if (worktreeRaw !== headRaw) {
+    throw new GitError(
+      `Workflow ${rel} has uncommitted changes that differ from HEAD. Commit ${rel} before creating a project.`,
+    );
+  }
   return sha;
 }
 

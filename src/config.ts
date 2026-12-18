@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError } from './errors.js';
-import type { AgentProfile, VideoFlowConfig } from './types.js';
+import type { AgentProfile, OpenMontageConfig, VideoFlowConfig } from './types.js';
+
+export const DEFAULT_STAGE_TIMEOUT_MS = 1_800_000;
 
 export const DEFAULT_CONFIG: VideoFlowConfig = {
   defaultAgent: 'claude',
@@ -31,7 +33,47 @@ function parseAgentProfile(name: string, value: unknown): AgentProfile {
       `Agent profile "${name}" needs an "args" array of strings.`,
     );
   }
-  return { cmd: value.cmd, args };
+  let timeoutSec: number | undefined;
+  if (value.timeoutSec !== undefined) {
+    if (
+      typeof value.timeoutSec !== 'number' ||
+      !Number.isInteger(value.timeoutSec) ||
+      value.timeoutSec <= 0
+    ) {
+      throw new ConfigError(
+        `Agent profile "${name}" "timeoutSec" must be a positive integer.`,
+      );
+    }
+    timeoutSec = value.timeoutSec;
+  }
+  return { cmd: value.cmd, args, ...(timeoutSec !== undefined ? { timeoutSec } : {}) };
+}
+
+export function parsePositiveTimeoutSec(raw: string | number, source: string): number {
+  const num = typeof raw === 'number' ? raw : Number(raw.trim());
+  if (!Number.isInteger(num) || num <= 0) {
+    throw new ConfigError(`${source} must be a positive integer (seconds).`);
+  }
+  return num;
+}
+
+export function resolveStageTimeoutMs(options: {
+  flagSec?: string | number;
+  env?: NodeJS.ProcessEnv;
+  profile?: AgentProfile;
+}): number {
+  if (options.flagSec !== undefined) {
+    return parsePositiveTimeoutSec(options.flagSec, '--timeout') * 1_000;
+  }
+  const env = options.env ?? process.env;
+  const rawEnv = env.VF_AGENT_TIMEOUT_SEC;
+  if (typeof rawEnv === 'string' && rawEnv.trim().length > 0) {
+    return parsePositiveTimeoutSec(rawEnv, 'VF_AGENT_TIMEOUT_SEC') * 1_000;
+  }
+  if (options.profile?.timeoutSec !== undefined) {
+    return parsePositiveTimeoutSec(options.profile.timeoutSec, 'profile.timeoutSec') * 1_000;
+  }
+  return DEFAULT_STAGE_TIMEOUT_MS;
 }
 
 export function parseConfig(value: unknown, source = 'config'): VideoFlowConfig {
@@ -62,7 +104,26 @@ export function parseConfig(value: unknown, source = 'config'): VideoFlowConfig 
     );
   }
 
-  return { defaultAgent: value.defaultAgent, agents };
+  let openmontage: OpenMontageConfig | undefined;
+  if (value.openmontage !== undefined) {
+    if (!isRecord(value.openmontage)) {
+      throw new ConfigError(`${source} "openmontage" must be an object.`);
+    }
+    if (value.openmontage.dir !== undefined) {
+      if (typeof value.openmontage.dir !== 'string' || value.openmontage.dir.trim().length === 0) {
+        throw new ConfigError(`${source} "openmontage.dir" must be a non-empty string.`);
+      }
+      openmontage = { dir: value.openmontage.dir.trim() };
+    } else {
+      openmontage = {};
+    }
+  }
+
+  return {
+    defaultAgent: value.defaultAgent,
+    ...(openmontage !== undefined ? { openmontage } : {}),
+    agents,
+  };
 }
 
 export function loadConfig(homeDir: string): VideoFlowConfig {

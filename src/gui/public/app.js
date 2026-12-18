@@ -376,7 +376,17 @@ function playShot(shot) {
 function renderStoryboard(sb) {
   state.storyboard = sb;
   clear(storyboardShots);
-  if (!sb || !Array.isArray(sb.shots) || sb.shots.length === 0) {
+  if (!sb) {
+    setText(storyboardMeta, 'No storyboard script available for this project.');
+    storyboardPlayer.removeAttribute('src');
+    storyboardPlayer.removeAttribute('data-final-url');
+    setText(storyboardPlayerStatus, '');
+    updateSelectedShotLabel();
+    return;
+  }
+  const hasShots = Array.isArray(sb.shots) && sb.shots.length > 0;
+  const hasArtifacts = Array.isArray(sb.artifacts) && sb.artifacts.length > 0;
+  if (!hasShots && !sb.finalVideoUrl && !hasArtifacts) {
     setText(storyboardMeta, 'No storyboard script available for this project.');
     storyboardPlayer.removeAttribute('src');
     storyboardPlayer.removeAttribute('data-final-url');
@@ -386,7 +396,7 @@ function renderStoryboard(sb) {
   }
   setText(
     storyboardMeta,
-    `${sb.shots.length} shots · HEAD ${sb.headSnapshotId ?? '(none)'}${sb.dirty ? ' · dirty' : ''}`,
+    `${hasShots ? `${sb.shots.length} shots` : `${hasArtifacts ? `${sb.artifacts.length} artifacts` : 'OpenMontage'}`} · HEAD ${sb.headSnapshotId ?? '(none)'}${sb.dirty ? ' · dirty' : ''}`,
   );
   if (sb.finalVideoUrl) {
     storyboardPlayer.setAttribute('data-final-url', sb.finalVideoUrl);
@@ -396,6 +406,11 @@ function renderStoryboard(sb) {
     storyboardPlayer.removeAttribute('src');
     storyboardPlayer.removeAttribute('data-final-url');
     setText(storyboardPlayerStatus, 'Final video not rendered yet.');
+  }
+
+  if (!hasShots) {
+    updateSelectedShotLabel();
+    return;
   }
 
   for (const shot of sb.shots) {
@@ -1100,12 +1115,16 @@ runBtn.addEventListener('click', () => {
       source.addEventListener('done', (event) => {
         const payload = JSON.parse(event.data);
         appendLog(
-          `\n[done exit=${payload.exitCode} aborted=${payload.aborted} stage=${payload.currentStage} autoAdvanced=${payload.autoAdvanced}]\n`,
+          payload.timedOut
+            ? `\n[timed out stage=${payload.currentStage} exit=${payload.exitCode}]\n`
+            : `\n[done exit=${payload.exitCode} aborted=${payload.aborted} stage=${payload.currentStage} autoAdvanced=${payload.autoAdvanced}]\n`,
         );
         const missing = (payload.outputs?.checks ?? [])
           .filter((check) => check.missing)
           .map((check) => check.pattern);
-        if (missing.length > 0) {
+        if (payload.timedOut) {
+          showBanner(`Stage "${payload.currentStage}" timed out. Stage and HEAD remain unchanged.`);
+        } else if (missing.length > 0) {
           showBanner(
             `Stage "${payload.currentStage}" is missing outputs:\n${missing.map((item) => `- ${item}`).join('\n')}`,
           );

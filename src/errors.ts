@@ -24,6 +24,8 @@ export const EXIT_CODE = {
   SMOKE_MEDIA: 23,
   RECONCILIATION_REQUIRED: 24,
   LEDGER_CORRUPT: 25,
+  OPENMONTAGE_PREFLIGHT: 26,
+  AGENT_TIMEOUT: 27,
 } as const;
 
 export class VideoFlowError extends Error {
@@ -354,5 +356,23 @@ export class LedgerCorruptError extends VideoFlowError {
       options,
     );
     this.source = source;
+  }
+}
+
+export class OpenMontagePreflightError extends VideoFlowError {
+  readonly details: string[];
+
+  constructor(message: string, details: string[] = [], options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.OPENMONTAGE_PREFLIGHT, 'OPENMONTAGE_PREFLIGHT', options);
+    this.details = details;
+  }
+}
+
+export class AgentTimeoutError extends VideoFlowError {
+  readonly timeoutMs: number;
+
+  constructor(message: string, timeoutMs: number, options?: { cause?: unknown }) {
+    super(message, EXIT_CODE.AGENT_TIMEOUT, 'AGENT_TIMEOUT', options);
+    this.timeoutMs = timeoutMs;
   }
 }

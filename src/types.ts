@@ -18,6 +18,12 @@ export interface StageExecutionRecord {
   completedAt?: string;
 }
 
+export interface PendingApprovalRecord {
+  stageId: string;
+  outputsDigest: CasDigest;
+  updatedAt: string;
+}
+
 export interface ProjectMetadata {
   id: string;
   workflowId: string;
@@ -30,6 +36,7 @@ export interface ProjectMetadata {
   completedAt?: string;
   stageRecordsVersion?: 1;
   stageRecords?: Record<string, StageExecutionRecord>;
+  pendingApproval?: PendingApprovalRecord;
 }
 
 export type SnapshotProvenance = 'engine-incremental' | 'engine-stage';
@@ -60,11 +67,15 @@ export interface AssetDiffEntry {
   targetDigest?: CasDigest;
 }
 
+export type WorkflowRuntime = 'openmontage' | 'local' | 'manual';
+
 export interface StageContract {
   outputs: string[];
   gate: 'auto' | 'human';
   snapshot: boolean;
   tools: string[];
+  openmontage_stage?: string;
+  skill?: string;
 }
 
 export interface WorkflowStage {
@@ -78,6 +89,8 @@ export interface WorkflowSpec {
   id: string;
   name: string;
   description: string;
+  runtime?: WorkflowRuntime;
+  openmontage_pipeline?: string;
   defaults: { snapshot?: boolean; budget_hint_usd?: number };
   overview: string;
   stages: WorkflowStage[];
@@ -110,10 +123,16 @@ export interface CheckoutResult {
 export interface AgentProfile {
   cmd: string;
   args: string[];
+  timeoutSec?: number;
+}
+
+export interface OpenMontageConfig {
+  dir?: string;
 }
 
 export interface VideoFlowConfig {
   defaultAgent: string;
+  openmontage?: OpenMontageConfig;
   agents: Record<string, AgentProfile>;
 }
 
@@ -137,17 +156,53 @@ export interface RunStageOptions {
   agent?: string;
   signal?: AbortSignal;
   onChunk?: (chunk: { stream: 'stdout' | 'stderr'; text: string }) => void;
+  yes?: boolean;
+  env?: NodeJS.ProcessEnv;
+  pathEnv?: string;
+  timeoutMs?: number;
+  idleTimeoutMs?: number;
+  killTimeoutMs?: number;
 }
 
 export interface RunStageResult {
   exitCode: number | null;
   aborted: boolean;
+  timedOut?: boolean;
   durationMs: number;
   outputs: StageOutputCheckResult;
   autoAdvanced: boolean;
   snapshot: Snapshot | null;
   currentStage: string;
   status: ProjectMetadata['status'];
+  pendingApproval?: boolean;
+  validationError?: string;
+}
+
+export interface RunAllOptions extends RunStageOptions {
+  yes?: boolean;
+}
+
+export interface RunAllResult {
+  currentStage: string;
+  status: ProjectMetadata['status'];
+  completed: boolean;
+  stoppedAtHumanGate: boolean;
+  pendingStage?: string;
+  executedStages: string[];
+  snapshots: Snapshot[];
+  lastExitCode: number | null;
+  aborted: boolean;
+  timedOut?: boolean;
+  validationError?: string;
+  finalVideoRel?: string;
+  exportBundlePath?: string;
+}
+
+export interface AdvanceStageOptions {
+  source?: 'vf_next' | 'vf_yes';
+  approveBudgetUsd?: number;
+  env?: NodeJS.ProcessEnv;
+  pathEnv?: string;
 }
 
 export interface AdvanceStageResult {

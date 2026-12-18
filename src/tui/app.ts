@@ -236,7 +236,9 @@ export class TuiSession {
           this.appendChunk(chunk.text);
         },
       });
-      if (result.aborted) {
+      if (result.timedOut) {
+        this.setState(pushNotice(this.state, 'Run timed out.'));
+      } else if (result.aborted) {
         this.setState(pushNotice(this.state, 'Run aborted.'));
       } else if (result.exitCode !== 0) {
         this.setState(

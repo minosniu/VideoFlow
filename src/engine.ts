@@ -25,7 +25,7 @@ import {
   type ReconcileAttemptInput,
 } from './budget.js';
 import { createCasStore, hashFile, type CasStore } from './cas.js';
-import { loadConfig } from './config.js';
+import { loadConfig, resolveStageTimeoutMs } from './config.js';
 import {
   BudgetGuardError,
   ConcurrentRunError,
@@ -42,6 +42,7 @@ import {
   SmokeScriptError,
   StaleReclaimGuardError,
   UnknownAgentError,
+  VideoFlowError,
 } from './errors.js';
 import { assertHomeOutsideRepo, assertProjectId, assertWorkflowId } from './paths.js';
 import {
@@ -62,11 +63,27 @@ import {
   runAgentCli,
 } from './runner.js';
 import {
+  assertWorkflowMatchesHead,
   checkStageOutputs,
   listWorkflows as listRepoWorkflows,
   loadWorkflowAtCommit,
   resolveWorkflowCommit,
 } from './workflow.js';
+import {
+  OPENMONTAGE_FINAL_MP4_REL,
+  buildOpenMontageEnv,
+  computeFilesDigest,
+  detectSelectedRenderer,
+  ensureResearchCheckpoint,
+  importOpenMontagePipeline,
+  readNativeCheckpoint,
+  runOpenMontagePreflight,
+  synchronizeProposalApproval,
+  validateOpenMontageStageOutputs,
+  writeNativeCheckpoint,
+  type ImportOpenMontageResult,
+  type OpenMontagePreflightResult,
+} from './openmontage.js';
 import {
   planIncrementalBuild,
   recoverIncrementalJournal,
@@ -74,6 +91,7 @@ import {
   type IncrementalOptions,
 } from './incremental.js';
 import type {
+  AdvanceStageOptions,
   AdvanceStageResult,
   AgentProfile,
   CasDigest,
@@ -85,6 +103,8 @@ import type {
   IncrementalPreview,
   ProjectMetadata,
   ProjectStateView,
+  RunAllOptions,
+  RunAllResult,
   RunStageOptions,
   RunStageResult,
   Snapshot,
@@ -576,7 +596,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
   async initProject(
     projectId: string,
     workflowId: string,
-    opts?: { brief?: string },
+    opts?: { brief?: string; requireCleanHead?: boolean },
   ): Promise<ProjectMetadata> {
     assertProjectId(projectId);
     assertWorkflowId(workflowId);
@@ -594,7 +614,9 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
       }
     }
 
-    const workflowCommit = resolveWorkflowCommit(this.repoDir, workflowId);
+    const workflowCommit = opts?.requireCleanHead
+      ? assertWorkflowMatchesHead(this.repoDir, workflowId)
+      : resolveWorkflowCommit(this.repoDir, workflowId);
     const workflow = loadWorkflowAtCommit(this.repoDir, workflowId, workflowCommit);
     const first = workflow.stages[0];
     if (!first) {
@@ -664,12 +686,210 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     return applySnapshotCheckout(dir, this.cas, targetSnapId, targetAssets, opts);
   }
 
+  checkOpenMontage(opts?: {
+    agent?: string;
+    pipelineName?: string;
+    renderer?: 'remotion' | 'hyperframes';
+    env?: NodeJS.ProcessEnv;
+    pathEnv?: string;
+  }): OpenMontagePreflightResult {
+    return runOpenMontagePreflight({
+      config: loadConfig(this.homeDir),
+      agentName: opts?.agent,
+      pipelineName: opts?.pipelineName,
+      renderer: opts?.renderer,
+      env: opts?.env,
+      pathEnv: opts?.pathEnv,
+    });
+  }
+
+  importOpenMontage(
+    pipelineName: string,
+    opts?: { outWorkflowId?: string; env?: NodeJS.ProcessEnv },
+  ): ImportOpenMontageResult {
+    const preflight = runOpenMontagePreflight({
+      config: loadConfig(this.homeDir),
+      pipelineName,
+      env: opts?.env,
+    });
+    return importOpenMontagePipeline({
+      openmontageDir: preflight.openmontageDir,
+      repoDir: this.repoDir,
+      pipelineName,
+      outWorkflowId: opts?.outWorkflowId,
+    });
+  }
+
   async runStage(
     projectId: string,
     instruction: string,
     opts: RunStageOptions = {},
   ): Promise<RunStageResult> {
     const dir = this.requireProjectDir(projectId);
+    const release = this.acquireRunLock(projectId, dir);
+    try {
+      return await this.runStageLocked(projectId, dir, instruction, opts);
+    } finally {
+      release();
+    }
+  }
+
+  async runAllStages(
+    projectId: string,
+    instruction: string,
+    opts: RunAllOptions = {},
+  ): Promise<RunAllResult> {
+    const dir = this.requireProjectDir(projectId);
+    const release = this.acquireRunLock(projectId, dir);
+    const executedStages: string[] = [];
+    const snapshots: Snapshot[] = [];
+    let lastExitCode: number | null = 0;
+    let aborted = false;
+    let finalVideoRel: string | undefined;
+    let exportBundlePath: string | undefined;
+
+    try {
+      while (true) {
+        const metadata = loadProjectMetadata(dir);
+        if (metadata.status === 'completed') {
+          return {
+            currentStage: metadata.currentStage,
+            status: metadata.status,
+            completed: true,
+            stoppedAtHumanGate: false,
+            executedStages,
+            snapshots,
+            lastExitCode,
+            aborted,
+            ...(finalVideoRel ? { finalVideoRel } : {}),
+            ...(exportBundlePath ? { exportBundlePath } : {}),
+          };
+        }
+
+        // If this stage is already pending human approval, do not re-run the agent
+        if (
+          metadata.pendingApproval &&
+          metadata.pendingApproval.stageId === metadata.currentStage
+        ) {
+          if (opts.yes) {
+            const adv = await this.advanceStageLocked(projectId, dir, {
+              source: 'vf_yes',
+              env: opts.env,
+              pathEnv: opts.pathEnv,
+            });
+            if (adv.snapshot) {
+              snapshots.push(adv.snapshot);
+            }
+            if (adv.completed) {
+              return {
+                currentStage: adv.currentStage,
+                status: adv.status,
+                completed: true,
+                stoppedAtHumanGate: false,
+                executedStages,
+                snapshots,
+                lastExitCode,
+                aborted,
+                ...(finalVideoRel ? { finalVideoRel } : {}),
+                ...(exportBundlePath ? { exportBundlePath } : {}),
+              };
+            }
+            continue;
+          }
+          return {
+            currentStage: metadata.currentStage,
+            status: metadata.status,
+            completed: false,
+            stoppedAtHumanGate: true,
+            pendingStage: metadata.currentStage,
+            executedStages,
+            snapshots,
+            lastExitCode: 0,
+            aborted: false,
+          };
+        }
+
+        const stageBefore = metadata.currentStage;
+        const result = await this.runStageLocked(projectId, dir, instruction, opts);
+        lastExitCode = result.exitCode;
+        aborted = result.aborted;
+        if (result.snapshot) {
+          snapshots.push(result.snapshot);
+        }
+        if (result.timedOut) {
+          return {
+            currentStage: result.currentStage,
+            status: result.status,
+            completed: false,
+            stoppedAtHumanGate: false,
+            executedStages,
+            snapshots,
+            lastExitCode: result.exitCode,
+            aborted: true,
+            timedOut: true,
+          };
+        }
+        if (result.aborted || result.exitCode !== 0 || !result.outputs.satisfied || result.validationError) {
+          return {
+            currentStage: result.currentStage,
+            status: result.status,
+            completed: false,
+            stoppedAtHumanGate: false,
+            executedStages,
+            snapshots,
+            lastExitCode: result.exitCode,
+            aborted: result.aborted,
+            ...(result.validationError ? { validationError: result.validationError } : {}),
+          };
+        }
+        executedStages.push(stageBefore);
+
+        const mp4Path = path.join(dir, OPENMONTAGE_FINAL_MP4_REL);
+        if (fs.existsSync(mp4Path)) {
+          finalVideoRel = OPENMONTAGE_FINAL_MP4_REL;
+        }
+
+        if (result.pendingApproval) {
+          return {
+            currentStage: result.currentStage,
+            status: result.status,
+            completed: false,
+            stoppedAtHumanGate: true,
+            pendingStage: result.currentStage,
+            executedStages,
+            snapshots,
+            lastExitCode: result.exitCode,
+            aborted: false,
+            ...(finalVideoRel ? { finalVideoRel } : {}),
+          };
+        }
+
+        if (result.status === 'completed') {
+          return {
+            currentStage: result.currentStage,
+            status: result.status,
+            completed: true,
+            stoppedAtHumanGate: false,
+            executedStages,
+            snapshots,
+            lastExitCode: result.exitCode,
+            aborted: false,
+            ...(finalVideoRel ? { finalVideoRel } : {}),
+            ...(exportBundlePath ? { exportBundlePath } : {}),
+          };
+        }
+      }
+    } finally {
+      release();
+    }
+  }
+
+  private async runStageLocked(
+    projectId: string,
+    dir: string,
+    instruction: string,
+    opts: RunStageOptions = {},
+  ): Promise<RunStageResult> {
     const metadata = loadProjectMetadata(dir);
     if (metadata.status === 'completed') {
       throw new ProjectCompletedError(projectId);
@@ -678,102 +898,258 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     const workflow = this.loadProjectWorkflow(metadata);
     const stage = this.requireStage(workflow, metadata.currentStage);
     const profile = this.resolveAgentProfile(opts.agent);
+    const isOpenMontage = workflow.runtime === 'openmontage';
+
+    let preflight: OpenMontagePreflightResult | undefined;
+    let childEnv: NodeJS.ProcessEnv | undefined = opts.env;
+    let preRunMtimes: Map<string, number> | undefined;
+
+    if (isOpenMontage) {
+      const cfg = loadConfig(this.homeDir);
+      const selectedRenderer = detectSelectedRenderer(dir);
+      preflight = runOpenMontagePreflight({
+        config: cfg,
+        agentName: opts.agent ?? cfg.defaultAgent,
+        pipelineName: workflow.openmontage_pipeline,
+        ...(selectedRenderer ? { renderer: selectedRenderer } : {}),
+        env: opts.env,
+        pathEnv: opts.pathEnv,
+      });
+      childEnv = buildOpenMontageEnv(preflight.openmontageDir, dir, opts.env);
+      preRunMtimes = new Map<string, number>();
+      for (const rel of stage.contract.outputs) {
+        const abs = path.join(dir, rel);
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+          preRunMtimes.set(rel, fs.statSync(abs).mtimeMs);
+        }
+      }
+    }
+
     const prompt = buildStagePrompt({
       workflow,
       stage,
       existingAssets: listExistingAssets(dir),
       userInstruction: instruction,
+      ...(preflight ? { openmontageDir: preflight.openmontageDir, projectDir: dir } : {}),
     });
 
-    const release = this.acquireRunLock(projectId, dir);
+    const resolvedTimeoutMs =
+      opts.timeoutMs ?? resolveStageTimeoutMs({ env: opts.env, profile });
+
+    const policy = loadBudgetPolicy(dir);
+    const adapter = this.costAdapter ?? createDefaultCostProviderAdapter(policy.currency);
+    await recoverLedgerAttempts(dir, adapter);
+    const ledger = loadCostLedger(dir);
+    const inputHash: CasDigest = `sha256:${createHash('sha256')
+      .update(JSON.stringify({ stageId: stage.id, agentCmd: profile.cmd, promptLength: prompt.length }))
+      .digest('hex')}`;
+    const quote = adapter.quote({
+      projectId,
+      operation: `agent:${stage.id}`,
+      stage: stage.id,
+      inputHash,
+      metadata: { agentCmd: profile.cmd },
+    });
+    const budgetSummary = evaluateBudgetSummary({
+      policy,
+      ledger,
+      items: [{ nodeId: `agent:${stage.id}`, quote }],
+    });
+    if (!budgetSummary.allowed) {
+      throwBudgetBlockedError(budgetSummary, { step: stage.id });
+    }
+    const attempt = createReservationAttempt({
+      projectId,
+      operation: `agent:${stage.id}`,
+      stage: stage.id,
+      inputHash,
+      quote,
+    });
+    ledger.attempts.push(attempt);
+    saveCostLedger(dir, ledger);
+    markAttemptDispatching(dir, ledger, attempt.attemptId);
+
+    let agentResult: Awaited<ReturnType<typeof runAgentCli>>;
     try {
-      const policy = loadBudgetPolicy(dir);
-      const adapter = this.costAdapter ?? createDefaultCostProviderAdapter(policy.currency);
-      await recoverLedgerAttempts(dir, adapter);
-      const ledger = loadCostLedger(dir);
-      const inputHash: CasDigest = `sha256:${createHash('sha256')
-        .update(JSON.stringify({ stageId: stage.id, agentCmd: profile.cmd, promptLength: prompt.length }))
-        .digest('hex')}`;
-      const quote = adapter.quote({
-        projectId,
-        operation: `agent:${stage.id}`,
-        stage: stage.id,
-        inputHash,
-        metadata: { agentCmd: profile.cmd },
+      agentResult = await runAgentCli({
+        profile,
+        projectDir: dir,
+        prompt,
+        signal: opts.signal,
+        onChunk: opts.onChunk,
+        timeoutMs: resolvedTimeoutMs,
+        ...(opts.idleTimeoutMs !== undefined ? { idleTimeoutMs: opts.idleTimeoutMs } : {}),
+        ...(opts.killTimeoutMs !== undefined ? { killTimeoutMs: opts.killTimeoutMs } : {}),
+        ...(childEnv !== undefined ? { env: childEnv } : {}),
       });
-      const budgetSummary = evaluateBudgetSummary({
-        policy,
-        ledger,
-        items: [{ nodeId: `agent:${stage.id}`, quote }],
-      });
-      if (!budgetSummary.allowed) {
-        throwBudgetBlockedError(budgetSummary, { step: stage.id });
-      }
-      const attempt = createReservationAttempt({
-        projectId,
-        operation: `agent:${stage.id}`,
-        stage: stage.id,
-        inputHash,
-        quote,
-      });
-      ledger.attempts.push(attempt);
-      saveCostLedger(dir, ledger);
-      markAttemptDispatching(dir, ledger, attempt.attemptId);
+    } catch (err) {
+      markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_error');
+      throw err;
+    }
 
-      let agentResult: Awaited<ReturnType<typeof runAgentCli>>;
-      try {
-        agentResult = await runAgentCli({
-          profile,
+    if (agentResult.timedOut) {
+      markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_timeout');
+      const current = loadProjectMetadata(dir);
+      return {
+        exitCode: agentResult.exitCode,
+        aborted: true,
+        timedOut: true,
+        durationMs: agentResult.durationMs,
+        outputs: checkStageOutputs(dir, stage),
+        autoAdvanced: false,
+        snapshot: null,
+        currentStage: current.currentStage,
+        status: current.status,
+      };
+    }
+
+    if (agentResult.aborted) {
+      markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_aborted');
+    } else {
+      settleAttempt(dir, ledger, attempt.attemptId, {
+        actualAmount: quote.estimate,
+        pricingStatus: quote.estimate === null ? 'unknown' : 'estimated',
+      });
+    }
+
+    const outputs = checkStageOutputs(dir, stage);
+    let snapshot: Snapshot | null = null;
+    let autoAdvanced = false;
+    let pendingApproval = false;
+    let validationError: string | undefined;
+    let current = loadProjectMetadata(dir);
+
+    if (!agentResult.aborted && agentResult.exitCode === 0 && outputs.satisfied) {
+      if (isOpenMontage && preflight && childEnv) {
+        const projectsDir = path.dirname(dir);
+        const validation = validateOpenMontageStageOutputs({
+          openmontageDir: preflight.openmontageDir,
+          pythonBin: preflight.pythonBin,
+          ffprobeBin: preflight.ffprobeBin,
+          projectsDir,
+          projectId,
           projectDir: dir,
-          prompt,
-          signal: opts.signal,
-          onChunk: opts.onChunk,
+          stage,
+          env: childEnv,
+          preRunMtimes,
         });
-      } catch (err) {
-        markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_error');
-        throw err;
+        if (!validation.valid) {
+          validationError = validation.error ?? 'OpenMontage stage validation failed.';
+          return {
+            exitCode: agentResult.exitCode,
+            aborted: agentResult.aborted,
+            durationMs: agentResult.durationMs,
+            outputs,
+            autoAdvanced: false,
+            snapshot: null,
+            currentStage: current.currentStage,
+            status: current.status,
+            validationError,
+          };
+        }
+
+        const nativeStage = stage.contract.openmontage_stage ?? stage.id.replace(/-/g, '_');
+        if (nativeStage === 'research') {
+          const cpRes = ensureResearchCheckpoint({
+            openmontageDir: preflight.openmontageDir,
+            pythonBin: preflight.pythonBin,
+            projectsDir,
+            projectId,
+            projectDir: dir,
+            env: childEnv,
+          });
+          if (!cpRes.ok) {
+            return {
+              exitCode: agentResult.exitCode,
+              aborted: agentResult.aborted,
+              durationMs: agentResult.durationMs,
+              outputs,
+              autoAdvanced: false,
+              snapshot: null,
+              currentStage: current.currentStage,
+              status: current.status,
+              validationError: cpRes.error ?? 'Failed to write research checkpoint.',
+            };
+          }
+        } else if (stage.contract.gate === 'auto') {
+          const existingCp = readNativeCheckpoint(dir, nativeStage);
+          if (!existingCp || existingCp.status !== 'completed') {
+            const cpRes = writeNativeCheckpoint({
+              openmontageDir: preflight.openmontageDir,
+              pythonBin: preflight.pythonBin,
+              projectsDir,
+              projectId,
+              projectDir: dir,
+              nativeStage,
+              status: 'completed',
+              humanApproved: false,
+              review: { status: 'pass', passed: true },
+              env: childEnv,
+            });
+            if (!cpRes.ok) {
+              return {
+                exitCode: agentResult.exitCode,
+                aborted: agentResult.aborted,
+                durationMs: agentResult.durationMs,
+                outputs,
+                autoAdvanced: false,
+                snapshot: null,
+                currentStage: current.currentStage,
+                status: current.status,
+                validationError: cpRes.error ?? `Failed to write ${nativeStage} checkpoint.`,
+              };
+            }
+          }
+        }
       }
 
-      if (agentResult.aborted) {
-        markAttemptReconciliationRequired(dir, ledger, attempt.attemptId, 'agent_aborted');
-      } else {
-        settleAttempt(dir, ledger, attempt.attemptId, {
-          actualAmount: quote.estimate,
-          pricingStatus: quote.estimate === null ? 'unknown' : 'estimated',
-        });
-      }
-
-      const outputs = checkStageOutputs(dir, stage);
-      let snapshot: Snapshot | null = null;
-      let autoAdvanced = false;
-      let current = loadProjectMetadata(dir);
-
-      if (
-        !agentResult.aborted &&
-        agentResult.exitCode === 0 &&
-        outputs.satisfied &&
-        stage.contract.gate === 'auto'
-      ) {
+      if (stage.contract.gate === 'auto') {
         if (stage.contract.snapshot) {
           snapshot = await createWorkspaceSnapshot(dir, this.cas, `auto:${stage.id}`);
         }
         current = this.writeAdvancedMetadata(dir, workflow);
         autoAdvanced = true;
-      }
+      } else if (isOpenMontage) {
+        // Human gate: persist pendingApproval without taking a success snapshot
+        const updatedMeta: ProjectMetadata = {
+          ...current,
+          pendingApproval: {
+            stageId: stage.id,
+            outputsDigest: computeFilesDigest(dir, stage.contract.outputs),
+            updatedAt: new Date().toISOString(),
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        writeProjectMetadata(dir, updatedMeta);
+        current = updatedMeta;
 
-      return {
-        exitCode: agentResult.exitCode,
-        aborted: agentResult.aborted,
-        durationMs: agentResult.durationMs,
-        outputs,
-        autoAdvanced,
-        snapshot,
-        currentStage: current.currentStage,
-        status: current.status,
-      };
-    } finally {
-      release();
+        if (opts.yes) {
+          const adv = await this.advanceStageLocked(projectId, dir, {
+            source: 'vf_yes',
+            env: opts.env,
+            pathEnv: opts.pathEnv,
+          });
+          snapshot = adv.snapshot;
+          autoAdvanced = true;
+          current = loadProjectMetadata(dir);
+        } else {
+          pendingApproval = true;
+        }
+      }
     }
+
+    return {
+      exitCode: agentResult.exitCode,
+      aborted: agentResult.aborted,
+      durationMs: agentResult.durationMs,
+      outputs,
+      autoAdvanced,
+      snapshot,
+      currentStage: current.currentStage,
+      status: current.status,
+      ...(pendingApproval ? { pendingApproval } : {}),
+      ...(validationError ? { validationError } : {}),
+    };
   }
 
   async runLocalWorkflow(
@@ -1127,46 +1503,174 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     }
   }
 
-  async advanceStage(projectId: string): Promise<AdvanceStageResult> {
+  async advanceStage(
+    projectId: string,
+    opts?: AdvanceStageOptions,
+  ): Promise<AdvanceStageResult> {
     const dir = this.requireProjectDir(projectId);
     const release = this.acquireRunLock(projectId, dir);
     try {
-      const metadata = loadProjectMetadata(dir);
-      if (metadata.status === 'completed') {
-        throw new ProjectCompletedError(projectId);
-      }
-
-      const workflow = this.loadProjectWorkflow(metadata);
-      const stage = this.requireStage(workflow, metadata.currentStage);
-      const outputs = checkStageOutputs(dir, stage);
-      if (!outputs.satisfied) {
-        throw new MissingOutputsError(
-          stage.id,
-          outputs.checks.filter((check) => check.missing).map((check) => check.pattern),
-        );
-      }
-
-      let snapshot: Snapshot | null = null;
-      if (stage.contract.snapshot) {
-        snapshot = await prepareWorkspaceSnapshot(dir, this.cas, `gate:${stage.id}`, new Date(), {
-          currentStage: stage.id,
-          parent: metadata.headSnapshotId,
-        });
-      }
-
-      const previousStage = stage.id;
-      const current = this.writeAdvancedMetadata(dir, workflow, snapshot);
-      return {
-        outputs,
-        snapshot,
-        previousStage,
-        currentStage: current.currentStage,
-        status: current.status,
-        completed: current.status === 'completed',
-      };
+      return await this.advanceStageLocked(projectId, dir, opts);
     } finally {
       release();
     }
+  }
+
+  private async advanceStageLocked(
+    projectId: string,
+    dir: string,
+    opts?: AdvanceStageOptions,
+  ): Promise<AdvanceStageResult> {
+    const metadata = loadProjectMetadata(dir);
+    if (metadata.status === 'completed') {
+      throw new ProjectCompletedError(projectId);
+    }
+
+    const workflow = this.loadProjectWorkflow(metadata);
+    const stage = this.requireStage(workflow, metadata.currentStage);
+    const outputs = checkStageOutputs(dir, stage);
+    if (!outputs.satisfied) {
+      throw new MissingOutputsError(
+        stage.id,
+        outputs.checks.filter((check) => check.missing).map((check) => check.pattern),
+      );
+    }
+
+    if (workflow.runtime === 'openmontage') {
+      if (
+        !metadata.pendingApproval ||
+        metadata.pendingApproval.stageId !== stage.id
+      ) {
+        throw new VideoFlowError(
+          `Stage "${stage.id}" has no pending approval record. Run the stage first before advancing.`,
+          4,
+          'VALIDATION',
+        );
+      }
+      const currentDigest = computeFilesDigest(dir, stage.contract.outputs);
+      if (currentDigest !== metadata.pendingApproval.outputsDigest) {
+        throw new VideoFlowError(
+          `Stage "${stage.id}" outputs were modified after pausing (pending digest mismatch). Re-run the stage to validate fresh outputs.`,
+          4,
+          'VALIDATION',
+        );
+      }
+
+      const selectedRenderer = detectSelectedRenderer(dir);
+      const preflight = runOpenMontagePreflight({
+        config: loadConfig(this.homeDir),
+        pipelineName: workflow.openmontage_pipeline,
+        ...(selectedRenderer ? { renderer: selectedRenderer } : {}),
+        env: opts?.env,
+        pathEnv: opts?.pathEnv,
+      });
+      const childEnv = buildOpenMontageEnv(preflight.openmontageDir, dir, opts?.env);
+      const projectsDir = path.dirname(dir);
+      const nativeStage = stage.contract.openmontage_stage ?? stage.id.replace(/-/g, '_');
+
+      if (nativeStage === 'proposal') {
+        const sync = synchronizeProposalApproval({
+          openmontageDir: preflight.openmontageDir,
+          pythonBin: preflight.pythonBin,
+          projectsDir,
+          projectId,
+          projectDir: dir,
+          source: opts?.source ?? 'vf_next',
+          ...(opts?.approveBudgetUsd !== undefined
+            ? { approveBudgetUsd: opts.approveBudgetUsd }
+            : {}),
+          env: childEnv,
+        });
+        if (!sync.ok) {
+          throw new VideoFlowError(
+            sync.error ?? 'Proposal approval synchronization failed.',
+            4,
+            'VALIDATION',
+          );
+        }
+      } else {
+        // Revalidate outputs before writing completed + human_approved=True checkpoint
+        const preValidation = validateOpenMontageStageOutputs({
+          openmontageDir: preflight.openmontageDir,
+          pythonBin: preflight.pythonBin,
+          ffprobeBin: preflight.ffprobeBin,
+          projectsDir,
+          projectId,
+          projectDir: dir,
+          stage,
+          env: childEnv,
+        });
+        if (!preValidation.valid) {
+          throw new VideoFlowError(
+            preValidation.error ?? `Stage "${stage.id}" failed OpenMontage validation.`,
+            4,
+            'VALIDATION',
+          );
+        }
+        const existingCp = readNativeCheckpoint(dir, nativeStage);
+        const cpRes = writeNativeCheckpoint({
+          openmontageDir: preflight.openmontageDir,
+          pythonBin: preflight.pythonBin,
+          projectsDir,
+          projectId,
+          projectDir: dir,
+          nativeStage,
+          status: 'completed',
+          humanApproved: true,
+          review:
+            existingCp && typeof existingCp.review === 'object' && existingCp.review !== null
+              ? (existingCp.review as Record<string, unknown>)
+              : { status: 'pass', passed: true },
+          metadata: { approval_source: opts?.source ?? 'vf_next' },
+          env: childEnv,
+        });
+        if (!cpRes.ok) {
+          throw new VideoFlowError(
+            cpRes.error ?? `Failed to write approved checkpoint for stage "${nativeStage}".`,
+            4,
+            'VALIDATION',
+          );
+        }
+      }
+
+      const validation = validateOpenMontageStageOutputs({
+        openmontageDir: preflight.openmontageDir,
+        pythonBin: preflight.pythonBin,
+        ffprobeBin: preflight.ffprobeBin,
+        projectsDir,
+        projectId,
+        projectDir: dir,
+        stage,
+        env: childEnv,
+        postApproval: true,
+      });
+      if (!validation.valid) {
+        throw new VideoFlowError(
+          validation.error ?? `Stage "${stage.id}" failed OpenMontage validation.`,
+          4,
+          'VALIDATION',
+        );
+      }
+    }
+
+    let snapshot: Snapshot | null = null;
+    if (stage.contract.snapshot) {
+      snapshot = await prepareWorkspaceSnapshot(dir, this.cas, `gate:${stage.id}`, new Date(), {
+        currentStage: stage.id,
+        parent: metadata.headSnapshotId,
+      });
+    }
+
+    const previousStage = stage.id;
+    const current = this.writeAdvancedMetadata(dir, workflow, snapshot);
+    return {
+      outputs,
+      snapshot,
+      previousStage,
+      currentStage: current.currentStage,
+      status: current.status,
+      completed: current.status === 'completed',
+    };
   }
 
   async previewIncremental(

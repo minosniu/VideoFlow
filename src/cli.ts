@@ -8,9 +8,11 @@ import {
   formatMillionths,
   parseCurrencyAmountToMillionths,
 } from './budget.js';
+import { loadConfig, resolveStageTimeoutMs } from './config.js';
+import { loadProjectMetadata } from './snapshot.js';
 import { formatSafeFailureSummary } from './diagnostics.js';
 import { createEngine, type VideoFlowEngineImpl } from './engine.js';
-import { DirtyWorkspaceError, VideoFlowError } from './errors.js';
+import { DirtyWorkspaceError, EXIT_CODE, VideoFlowError } from './errors.js';
 import {
   createLocalExplainerExecutor,
   LocalExplainerFailure,
@@ -70,6 +72,7 @@ export interface CliRunOptions {
   isTTY?: boolean;
   pathEnv?: string;
   explainerDeps?: LocalExplainerDeps;
+  heartbeatIntervalMs?: number;
 }
 
 export interface CliResult {
@@ -102,6 +105,11 @@ export interface ParsedArgs {
     resolution?: string;
     amount?: string;
     reason?: string;
+    all: boolean;
+    yes: boolean;
+    out?: string;
+    approveBudget?: string;
+    timeout?: string;
   };
 }
 
@@ -142,11 +150,13 @@ Usage:
   vf --help
   vf --version
   vf workflows
-  vf create "<topic>" --workflow animated-explainer [--project <id>]
+  vf openmontage check
+  vf import-openmontage <pipeline-name> [--out <workflow-id>]
+  vf create "<topic>" --workflow <wf-id> [--project <id>] [--agent <name>] [--yes] [--timeout <sec>]
   vf resume <project-id>
   vf init <project-id> --workflow <workflow-id>
-  vf run <project-id> "<instruction>" [--agent <name>]
-  vf next <project-id>
+  vf run <project-id> "<instruction>" [--agent <name>] [--all] [--yes] [--timeout <sec>]
+  vf next <project-id> [--approve-budget <usd>]
   vf snap <project-id> -m "<label>"
   vf snaps <project-id>
   vf checkout <project-id> <snap-id> [--exact] [--force] [--keep <path>...]
@@ -168,6 +178,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
     apply: false,
     off: false,
     details: false,
+    all: false,
+    yes: false,
     keep: [],
   };
   const positional: string[] = [];
@@ -202,6 +214,16 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.off = true;
     } else if (arg === '--details') {
       flags.details = true;
+    } else if (arg === '--all') {
+      flags.all = true;
+    } else if (arg === '--yes') {
+      flags.yes = true;
+    } else if (arg === '--out') {
+      flags.out = takeValue(arg);
+    } else if (arg === '--approve-budget') {
+      flags.approveBudget = takeValue(arg);
+    } else if (arg === '--timeout') {
+      flags.timeout = takeValue(arg);
     } else if (arg === '--set') {
       flags.set = takeValue(arg);
     } else if (arg === '--currency') {
@@ -699,12 +721,15 @@ async function dispatch(
   engine: VideoFlowEngineImpl,
   parsed: ParsedArgs,
   io: {
+    homeDir: string;
     stdin: NodeJS.ReadStream;
     stdout: NodeJS.WritableStream;
+    stderr?: NodeJS.WritableStream;
     capture: { stdout: string; stderr: string };
     isTTY: boolean;
     pathEnv: string;
     explainerDeps?: LocalExplainerDeps;
+    heartbeatIntervalMs?: number;
   },
 ): Promise<number> {
   const writeOut = (text: string): void => {
@@ -731,10 +756,54 @@ async function dispatch(
     return 0;
   }
 
+  if (command === 'openmontage') {
+    const sub = parsed.positional[0];
+    if (sub !== 'check') {
+      throw new VideoFlowError('Usage: vf openmontage check', 4, 'VALIDATION');
+    }
+    const result = engine.checkOpenMontage({
+      agent: parsed.flags.agent,
+      pathEnv: io.pathEnv,
+    });
+    writeOut(
+      [
+        'OpenMontage preflight OK',
+        `dir: ${result.openmontageDir}`,
+        `pipeline: ${result.pipelineName}`,
+        `python: ${result.pythonBin}`,
+        `ffmpeg: ${result.ffmpegBin}`,
+        `ffprobe: ${result.ffprobeBin}`,
+        `agent: ${result.agentName} (${result.agentBin})`,
+        ...(result.deferredChecks.length > 0
+          ? [`deferred: ${result.deferredChecks.join(', ')}`]
+          : []),
+        '',
+      ].join('\n'),
+    );
+    return 0;
+  }
+
+  if (command === 'import-openmontage') {
+    const pipelineName = requirePositional(parsed.positional, 0, 'pipeline-name');
+    const result = engine.importOpenMontage(pipelineName, {
+      outWorkflowId: parsed.flags.out,
+    });
+    writeOut(
+      [
+        `Imported OpenMontage pipeline "${pipelineName}" -> ${result.relPath}`,
+        `workflow: ${result.workflowId}`,
+        `stages: ${result.spec.stages.map((s) => s.id).join(', ')}`,
+        `Next: review and commit ${result.relPath} before running vf create --workflow ${result.workflowId}`,
+        '',
+      ].join('\n'),
+    );
+    return 0;
+  }
+
   if (command === 'create') {
     if (parsed.positional.length !== 1) {
       throw new VideoFlowError(
-        'Pass exactly one non-blank topic: vf create "<topic>" --workflow animated-explainer',
+        'Pass exactly one non-blank topic: vf create "<topic>" --workflow <wf-id>',
         4,
         'VALIDATION',
       );
@@ -742,51 +811,188 @@ async function dispatch(
     const topic = parsed.positional[0]?.trim() ?? '';
     if (topic.length === 0) {
       throw new VideoFlowError(
-        'Topic must be a non-blank string: vf create "<topic>" --workflow animated-explainer',
+        'Topic must be a non-blank string: vf create "<topic>" --workflow <wf-id>',
         4,
         'VALIDATION',
       );
     }
     const requestedWorkflow = parsed.flags.workflow;
-    if (requestedWorkflow !== 'animated-explainer') {
+    if (!requestedWorkflow) {
       throw new VideoFlowError(
-        'Pass --workflow animated-explainer for vf create.',
+        'Pass --workflow <wf-id> for vf create.',
         4,
         'VALIDATION',
       );
     }
-    const effectiveWorkflowId = 'animated-explainer-local';
+
+    if (requestedWorkflow === 'animated-explainer') {
+      const effectiveWorkflowId = 'animated-explainer-local';
+      const projectId = parsed.flags.project ?? generateCreateProjectId();
+      const meta = await engine.initProject(projectId, effectiveWorkflowId, {
+        brief: `${topic}\n`,
+      });
+      writeOut(
+        `Project: ${meta.id}\nworkflow: ${meta.workflowId}\ncommit: ${meta.workflowCommit}\n`,
+      );
+
+      let explainerResult: LocalExplainerResult | undefined;
+      const executor = createLocalExplainerExecutor({
+        pathEnv: io.pathEnv,
+        deps: io.explainerDeps,
+        onResult: (res) => {
+          explainerResult = res;
+        },
+      });
+      const runResult = await engine.runLocalWorkflow(meta.id, executor);
+      if (runResult.stoppedAtHumanGate) {
+        writeOut(
+          `Stage ${runResult.currentStage} outputs are ready. Gate is human. Run vf next ${meta.id} to advance.\n`,
+        );
+        return 0;
+      }
+      if (explainerResult) {
+        writeOut(`final: ${explainerResult.finalVideoRel}\n`);
+        writeOut(
+          `probe: video=${explainerResult.probe.hasVideo} audio=${explainerResult.probe.hasAudio} duration=${explainerResult.probe.durationSeconds}s decode_exit=${explainerResult.decodeExitCode}\n`,
+        );
+        writeOut(`artifacts:\n${explainerResult.artifacts.map((a) => `  - ${a}`).join('\n')}\n`);
+      }
+      writeOut(`Project ${meta.id} completed.\n`);
+      return 0;
+    }
+
+    // Check if requestedWorkflow exists in workspace before initProject
+    const availableWorkflows = engine.listWorkflows();
+    if (!availableWorkflows.some((w) => w.id === requestedWorkflow)) {
+      throw new VideoFlowError(
+        `Unknown workflow "${requestedWorkflow}". Pass --workflow animated-explainer or a runtime: openmontage workflow.`,
+        4,
+        'VALIDATION',
+      );
+    }
+
+    // Check if requestedWorkflow is an OpenMontage runtime workflow
     const projectId = parsed.flags.project ?? generateCreateProjectId();
-    const meta = await engine.initProject(projectId, effectiveWorkflowId, {
+    const meta = await engine.initProject(projectId, requestedWorkflow, {
       brief: `${topic}\n`,
+      requireCleanHead: true,
     });
+    const state = await engine.getProjectState(meta.id);
+    if (state.workflow.runtime !== 'openmontage') {
+      throw new VideoFlowError(
+        `Workflow "${requestedWorkflow}" is not supported by vf create. Use --workflow animated-explainer or a runtime: openmontage workflow.`,
+        4,
+        'VALIDATION',
+      );
+    }
     writeOut(
       `Project: ${meta.id}\nworkflow: ${meta.workflowId}\ncommit: ${meta.workflowCommit}\n`,
     );
-
-    let explainerResult: LocalExplainerResult | undefined;
-    const executor = createLocalExplainerExecutor({
-      pathEnv: io.pathEnv,
-      deps: io.explainerDeps,
-      onResult: (res) => {
-        explainerResult = res;
-      },
+    const cfg = loadConfig(io.homeDir);
+    const profile = cfg.agents[parsed.flags.agent ?? cfg.defaultAgent];
+    const timeoutMs = resolveStageTimeoutMs({
+      flagSec: parsed.flags.timeout,
+      profile,
     });
-    const runResult = await engine.runLocalWorkflow(meta.id, executor);
+    const ac = new AbortController();
+    let signalCount = 0;
+    const onSignal = (): void => {
+      signalCount += 1;
+      if (signalCount === 1) {
+        ac.abort();
+      } else {
+        process.exit(130);
+      }
+    };
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
+    process.on('SIGHUP', onSignal);
+
+    const startedAt = Date.now();
+    let agentBytes = 0;
+    const rawEnvHb = process.env.VF_HEARTBEAT_INTERVAL_MS;
+    const hbIntervalMs =
+      io.heartbeatIntervalMs ??
+      (rawEnvHb && Number.isFinite(Number(rawEnvHb)) && Number(rawEnvHb) > 0
+        ? Number(rawEnvHb)
+        : 60_000);
+    const hbTimer = setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+      const ss = String(elapsedSec % 60).padStart(2, '0');
+      let curStage = state.metadata.currentStage;
+      try {
+        curStage = loadProjectMetadata(engine.projectDir(meta.id)).currentStage;
+      } catch {
+        // fallback to initial stage
+      }
+      const line = `[vf] stage ${curStage} running ${mm}:${ss}, ${agentBytes} agent bytes\n`;
+      if (io.stderr) {
+        io.stderr.write(line);
+      } else {
+        io.capture.stderr += line;
+      }
+    }, hbIntervalMs);
+
+    let runResult: Awaited<ReturnType<typeof engine.runAllStages>>;
+    try {
+      runResult = await engine.runAllStages(meta.id, topic, {
+        agent: parsed.flags.agent,
+        yes: parsed.flags.yes,
+        pathEnv: io.pathEnv,
+        timeoutMs,
+        signal: ac.signal,
+        onChunk: (chunk) => {
+          agentBytes += Buffer.byteLength(chunk.text, 'utf8');
+          if (chunk.stream === 'stdout') {
+            io.capture.stdout += chunk.text;
+          } else {
+            io.capture.stderr += chunk.text;
+          }
+        },
+      });
+    } finally {
+      clearInterval(hbTimer);
+      process.removeListener('SIGINT', onSignal);
+      process.removeListener('SIGTERM', onSignal);
+      process.removeListener('SIGHUP', onSignal);
+    }
+    if (runResult.timedOut) {
+      const latest = await engine.getProjectState(meta.id);
+      const msg = `Agent CLI timed out after ${Math.round(timeoutMs / 1000)}s at stage ${runResult.currentStage}. Stage stays ${runResult.currentStage}; HEAD unchanged (${latest.metadata.headSnapshotId ?? 'none'}). Ledger attempt marked reconciliation_required.\n`;
+      if (io.stderr) {
+        io.stderr.write(msg);
+      } else {
+        io.capture.stderr += msg;
+      }
+      return EXIT_CODE.AGENT_TIMEOUT;
+    }
+    if (runResult.aborted) {
+      writeOut('Run aborted.\n');
+      return 1;
+    }
+    if (runResult.validationError) {
+      writeOut(`Validation failed at stage ${runResult.currentStage}: ${runResult.validationError}\n`);
+      return 4;
+    }
+    if (runResult.lastExitCode !== null && runResult.lastExitCode !== 0) {
+      writeOut(
+        `Agent CLI exited ${runResult.lastExitCode}. Stage stays ${runResult.currentStage}.\n`,
+      );
+      return runResult.lastExitCode;
+    }
     if (runResult.stoppedAtHumanGate) {
       writeOut(
-        `Stage ${runResult.currentStage} outputs are ready. Gate is human. Run vf next ${meta.id} to advance.\n`,
+        `Stage ${runResult.pendingStage ?? runResult.currentStage} outputs are ready. Gate is human. Run vf next ${meta.id} to advance.\n`,
       );
       return 0;
     }
-    if (explainerResult) {
-      writeOut(`final: ${explainerResult.finalVideoRel}\n`);
-      writeOut(
-        `probe: video=${explainerResult.probe.hasVideo} audio=${explainerResult.probe.hasAudio} duration=${explainerResult.probe.durationSeconds}s decode_exit=${explainerResult.decodeExitCode}\n`,
-      );
-      writeOut(`artifacts:\n${explainerResult.artifacts.map((a) => `  - ${a}`).join('\n')}\n`);
+    if (runResult.finalVideoRel) {
+      writeOut(`final: ${runResult.finalVideoRel}\n`);
     }
-    writeOut(`Project ${meta.id} completed.\n`);
+    if (runResult.completed) {
+      writeOut(`Project ${meta.id} completed.\n`);
+    }
     return 0;
   }
 
@@ -846,55 +1052,202 @@ async function dispatch(
   if (command === 'run') {
     const projectId = requirePositional(parsed.positional, 0, 'project-id');
     const instruction = requirePositional(parsed.positional, 1, 'instruction');
-    const result = await engine.runStage(projectId, instruction, {
-      agent: parsed.flags.agent,
-      onChunk: (chunk) => {
-        if (chunk.stream === 'stdout') {
-          io.capture.stdout += chunk.text;
-        } else {
-          io.capture.stderr += chunk.text;
-        }
-      },
+    const cfg = loadConfig(io.homeDir);
+    const profile = cfg.agents[parsed.flags.agent ?? cfg.defaultAgent];
+    const timeoutMs = resolveStageTimeoutMs({
+      flagSec: parsed.flags.timeout,
+      profile,
     });
-    if (result.aborted) {
-      writeOut('Run aborted.\n');
-      return 1;
-    }
-    if (result.exitCode !== 0) {
-      writeOut(
-        `Agent CLI exited ${result.exitCode ?? 'null'}. Stage stays ${result.currentStage}.\n`,
-      );
-      return result.exitCode ?? 1;
-    }
-    const missing = result.outputs.checks
-      .filter((check) => check.missing)
-      .map((check) => check.pattern);
-    if (missing.length > 0) {
-      writeOut(
-        `Stage ${result.currentStage} is missing outputs:\n${missing.map((item) => `- ${item}`).join('\n')}\n`,
-      );
-      return 0;
-    }
-    if (result.autoAdvanced) {
-      if (result.snapshot) {
-        writeOut(`Snapshot ${result.snapshot.id} (${result.snapshot.label})\n`);
-      }
-      if (result.status === 'completed') {
-        writeOut(`Project completed at stage ${result.currentStage}.\n`);
+    const initialState = await engine.getProjectState(projectId);
+    const ac = new AbortController();
+    let signalCount = 0;
+    const onSignal = (): void => {
+      signalCount += 1;
+      if (signalCount === 1) {
+        ac.abort();
       } else {
-        writeOut(`Advanced to ${result.currentStage}.\n`);
+        process.exit(130);
       }
-    } else {
-      writeOut(
-        `Stage ${result.currentStage} outputs are ready. Gate is human. Run vf next to advance.\n`,
-      );
+    };
+    process.on('SIGINT', onSignal);
+    process.on('SIGTERM', onSignal);
+    process.on('SIGHUP', onSignal);
+
+    const startedAt = Date.now();
+    let agentBytes = 0;
+    const rawEnvHb = process.env.VF_HEARTBEAT_INTERVAL_MS;
+    const hbIntervalMs =
+      io.heartbeatIntervalMs ??
+      (rawEnvHb && Number.isFinite(Number(rawEnvHb)) && Number(rawEnvHb) > 0
+        ? Number(rawEnvHb)
+        : 60_000);
+    const hbTimer = setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+      const ss = String(elapsedSec % 60).padStart(2, '0');
+      let curStage = initialState.metadata.currentStage;
+      try {
+        curStage = loadProjectMetadata(engine.projectDir(projectId)).currentStage;
+      } catch {
+        // fallback to initial stage
+      }
+      const line = `[vf] stage ${curStage} running ${mm}:${ss}, ${agentBytes} agent bytes\n`;
+      if (io.stderr) {
+        io.stderr.write(line);
+      } else {
+        io.capture.stderr += line;
+      }
+    }, hbIntervalMs);
+
+    try {
+      if (parsed.flags.all) {
+        const runResult = await engine.runAllStages(projectId, instruction, {
+          agent: parsed.flags.agent,
+          yes: parsed.flags.yes,
+          pathEnv: io.pathEnv,
+          timeoutMs,
+          signal: ac.signal,
+          onChunk: (chunk) => {
+            agentBytes += Buffer.byteLength(chunk.text, 'utf8');
+            if (chunk.stream === 'stdout') {
+              io.capture.stdout += chunk.text;
+            } else {
+              io.capture.stderr += chunk.text;
+            }
+          },
+        });
+        if (runResult.timedOut) {
+          const latest = await engine.getProjectState(projectId);
+          const msg = `Agent CLI timed out after ${Math.round(timeoutMs / 1000)}s at stage ${runResult.currentStage}. Stage stays ${runResult.currentStage}; HEAD unchanged (${latest.metadata.headSnapshotId ?? 'none'}). Ledger attempt marked reconciliation_required.\n`;
+          if (io.stderr) {
+            io.stderr.write(msg);
+          } else {
+            io.capture.stderr += msg;
+          }
+          return EXIT_CODE.AGENT_TIMEOUT;
+        }
+        if (runResult.aborted) {
+          writeOut('Run aborted.\n');
+          return 1;
+        }
+        if (runResult.validationError) {
+          writeOut(`Validation failed at stage ${runResult.currentStage}: ${runResult.validationError}\n`);
+          return 4;
+        }
+        if (runResult.lastExitCode !== null && runResult.lastExitCode !== 0) {
+          writeOut(
+            `Agent CLI exited ${runResult.lastExitCode}. Stage stays ${runResult.currentStage}.\n`,
+          );
+          return runResult.lastExitCode;
+        }
+        for (const snap of runResult.snapshots) {
+          writeOut(`Snapshot ${snap.id} (${snap.label})\n`);
+        }
+        if (runResult.stoppedAtHumanGate) {
+          writeOut(
+            `Stage ${runResult.pendingStage ?? runResult.currentStage} outputs are ready. Gate is human. Run vf next ${projectId} to advance.\n`,
+          );
+          return 0;
+        }
+        if (runResult.finalVideoRel) {
+          writeOut(`final: ${runResult.finalVideoRel}\n`);
+        }
+        if (runResult.completed) {
+          writeOut(`Project completed at stage ${runResult.currentStage}.\n`);
+        }
+        return 0;
+      }
+
+      const result = await engine.runStage(projectId, instruction, {
+        agent: parsed.flags.agent,
+        yes: parsed.flags.yes,
+        pathEnv: io.pathEnv,
+        timeoutMs,
+        signal: ac.signal,
+        onChunk: (chunk) => {
+          agentBytes += Buffer.byteLength(chunk.text, 'utf8');
+          if (chunk.stream === 'stdout') {
+            io.capture.stdout += chunk.text;
+          } else {
+            io.capture.stderr += chunk.text;
+          }
+        },
+      });
+      if (result.timedOut) {
+        const latest = await engine.getProjectState(projectId);
+        const msg = `Agent CLI timed out after ${Math.round(timeoutMs / 1000)}s at stage ${result.currentStage}. Stage stays ${result.currentStage}; HEAD unchanged (${latest.metadata.headSnapshotId ?? 'none'}). Ledger attempt marked reconciliation_required.\n`;
+        if (io.stderr) {
+          io.stderr.write(msg);
+        } else {
+          io.capture.stderr += msg;
+        }
+        return EXIT_CODE.AGENT_TIMEOUT;
+      }
+      if (result.aborted) {
+        writeOut('Run aborted.\n');
+        return 1;
+      }
+      if (result.validationError) {
+        writeOut(`Validation failed at stage ${result.currentStage}: ${result.validationError}\n`);
+        return 4;
+      }
+      if (result.exitCode !== 0) {
+        writeOut(
+          `Agent CLI exited ${result.exitCode ?? 'null'}. Stage stays ${result.currentStage}.\n`,
+        );
+        return result.exitCode ?? 1;
+      }
+      const missing = result.outputs.checks
+        .filter((check) => check.missing)
+        .map((check) => check.pattern);
+      if (missing.length > 0) {
+        writeOut(
+          `Stage ${result.currentStage} is missing outputs:\n${missing.map((item) => `- ${item}`).join('\n')}\n`,
+        );
+        return 0;
+      }
+      if (result.autoAdvanced) {
+        if (result.snapshot) {
+          writeOut(`Snapshot ${result.snapshot.id} (${result.snapshot.label})\n`);
+        }
+        if (result.status === 'completed') {
+          writeOut(`Project completed at stage ${result.currentStage}.\n`);
+        } else {
+          writeOut(`Advanced to ${result.currentStage}.\n`);
+        }
+      } else {
+        writeOut(
+          `Stage ${result.currentStage} outputs are ready. Gate is human. Run vf next to advance.\n`,
+        );
+      }
+      return 0;
+    } finally {
+      clearInterval(hbTimer);
+      process.removeListener('SIGINT', onSignal);
+      process.removeListener('SIGTERM', onSignal);
+      process.removeListener('SIGHUP', onSignal);
     }
-    return 0;
   }
 
   if (command === 'next') {
     const projectId = requirePositional(parsed.positional, 0, 'project-id');
-    const result = await engine.advanceStage(projectId);
+    let approveBudgetUsd: number | undefined;
+    if (parsed.flags.approveBudget !== undefined) {
+      const n = Number(parsed.flags.approveBudget);
+      if (!Number.isFinite(n) || n < 0) {
+        throw new VideoFlowError(
+          `Invalid --approve-budget value "${parsed.flags.approveBudget}". Expected a non-negative number.`,
+          4,
+          'VALIDATION',
+        );
+      }
+      approveBudgetUsd = n;
+    }
+    const result = await engine.advanceStage(projectId, {
+      source: 'vf_next',
+      ...(approveBudgetUsd !== undefined ? { approveBudgetUsd } : {}),
+      pathEnv: io.pathEnv,
+    });
     if (result.snapshot) {
       writeOut(`Snapshot ${result.snapshot.id} (${result.snapshot.label})\n`);
     }
@@ -1174,12 +1527,15 @@ export async function runCli(
     }
     const engine = createEngine({ homeDir, repoDir });
     const exitCode = await dispatch(engine, parsed, {
+      homeDir,
       stdin,
       stdout: stdoutStream,
+      stderr: options?.stderr,
       capture,
       isTTY,
       pathEnv: options?.pathEnv ?? process.env.PATH ?? '',
       explainerDeps: options?.explainerDeps,
+      heartbeatIntervalMs: options?.heartbeatIntervalMs,
     });
     return { exitCode, stdout: capture.stdout, stderr: capture.stderr };
   } catch (err) {
@@ -1220,7 +1576,7 @@ export function isDirectRun(
 }
 
 if (isDirectRun()) {
-  const result = await runCli(process.argv.slice(2));
+  const result = await runCli(process.argv.slice(2), { stderr: process.stderr });
   if (result.stdout) {
     process.stdout.write(result.stdout);
   }

@@ -44,13 +44,14 @@ import {
   parseNaturalLanguageShotEdit,
   type ParsedShotVisualEdit,
 } from './edit-parser.js';
+import { loadConfig, resolveStageTimeoutMs } from '../config.js';
 import { mimeFromPath, streamFileRange } from './range.js';
 
 export const DEFAULT_GUI_HOST = '127.0.0.1';
 export const DEFAULT_GUI_PORT = 3456;
 const JSON_BODY_LIMIT = 1_048_576;
 const PREVIEW_TTL_MS = 10 * 60 * 1000;
-const PREVIEW_PREFIXES = ['metadata/', 'assets/', 'renders/'] as const;
+const PREVIEW_PREFIXES = ['metadata/', 'assets/', 'renders/', 'artifacts/'] as const;
 
 export interface GuiBudgetEvaluatorContext {
   projectId: string;
@@ -801,8 +802,12 @@ export class GuiApp {
     agent: string | undefined,
   ): Promise<void> {
     try {
+      const cfg = loadConfig(this.engine.homeDir);
+      const profile = cfg.agents[agent ?? cfg.defaultAgent];
+      const timeoutMs = resolveStageTimeoutMs({ profile });
       const result = await this.engine.runStage(session.projectId, instruction, {
         agent,
+        timeoutMs,
         signal: session.abort.signal,
         onChunk: (chunk) => {
           session.chunks.push(chunk);
@@ -920,6 +925,41 @@ export class GuiApp {
     return map;
   }
 
+  private listOpenMontageArtifacts(
+    projectId: string,
+    dir: string,
+    headSnap: Snapshot | null,
+  ): Array<{ path: string; url: string }> {
+    const found = new Set<string>();
+    const artifactsDir = path.join(dir, 'artifacts');
+    if (fs.existsSync(artifactsDir)) {
+      try {
+        for (const ent of fs.readdirSync(artifactsDir, { withFileTypes: true })) {
+          if (ent.isFile()) {
+            found.add(`artifacts/${ent.name}`);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (headSnap) {
+      for (const rel of Object.keys(headSnap.stateFiles)) {
+        if (rel.startsWith('artifacts/')) {
+          found.add(rel);
+        }
+      }
+    }
+    const items: Array<{ path: string; url: string }> = [];
+    for (const rel of Array.from(found).sort()) {
+      const url = this.resolveMediaUrl(projectId, dir, headSnap, rel);
+      if (url) {
+        items.push({ path: rel, url });
+      }
+    }
+    return items;
+  }
+
   private async buildStoryboard(projectId: string): Promise<{
     projectId: string;
     title: string;
@@ -927,61 +967,76 @@ export class GuiApp {
     dirty: boolean;
     finalVideoUrl: string | null;
     shots: StoryboardShotView[];
+    artifacts?: Array<{ path: string; url: string }>;
   }> {
     const state = await this.engine.getProjectState(projectId);
     const dir = this.engine.projectDir(projectId);
     const headSnap = state.head;
-    const { script } = await loadEffectiveScriptReadOnly(dir);
-    const manifestTimings = this.readManifestTimings(dir);
+    const isOpenMontage = state.workflow.runtime === 'openmontage';
+    const finalRel = isOpenMontage ? 'renders/output.mp4' : 'renders/final.mp4';
+    const finalVideoUrl = this.resolveMediaUrl(projectId, dir, headSnap, finalRel);
+    const artifacts = isOpenMontage
+      ? this.listOpenMontageArtifacts(projectId, dir, headSnap)
+      : undefined;
 
-    let cursorMs = 0;
-    const shots: StoryboardShotView[] = script.scenes.map((scene, idx) => {
-      const timing = manifestTimings.get(scene.id);
-      const durationMs = timing && timing.durationMs > 0 ? timing.durationMs : scene.durationMs;
-      const startMs = timing ? timing.startMs : cursorMs;
-      const endMs = timing ? timing.endMs : startMs + durationMs;
-      cursorMs = endMs;
+    let shots: StoryboardShotView[] = [];
+    try {
+      const { script } = await loadEffectiveScriptReadOnly(dir);
+      const manifestTimings = this.readManifestTimings(dir);
 
-      const imageCandidates = [
-        `assets/generated/${scene.id}_${scene.assetId}.ppm`,
-        `assets/images/${scene.id}.ppm`,
-        `assets/images/${scene.id}.png`,
-        `assets/images/${scene.id}.jpg`,
-        `assets/images/${scene.id}.jpeg`,
-        `assets/images/${scene.id}.webp`,
-      ];
-      let thumbnailUrl: string | null = null;
-      let thumbnailMime: string | null = null;
-      for (const candidate of imageCandidates) {
-        const url = this.resolveMediaUrl(projectId, dir, headSnap, candidate);
-        if (url) {
-          thumbnailUrl = url;
-          thumbnailMime = mimeFromPath(candidate);
-          break;
+      let cursorMs = 0;
+      shots = script.scenes.map((scene, idx) => {
+        const timing = manifestTimings.get(scene.id);
+        const durationMs = timing && timing.durationMs > 0 ? timing.durationMs : scene.durationMs;
+        const startMs = timing ? timing.startMs : cursorMs;
+        const endMs = timing ? timing.endMs : startMs + durationMs;
+        cursorMs = endMs;
+
+        const imageCandidates = [
+          `assets/generated/${scene.id}_${scene.assetId}.ppm`,
+          `assets/images/${scene.id}.ppm`,
+          `assets/images/${scene.id}.png`,
+          `assets/images/${scene.id}.jpg`,
+          `assets/images/${scene.id}.jpeg`,
+          `assets/images/${scene.id}.webp`,
+        ];
+        let thumbnailUrl: string | null = null;
+        let thumbnailMime: string | null = null;
+        for (const candidate of imageCandidates) {
+          const url = this.resolveMediaUrl(projectId, dir, headSnap, candidate);
+          if (url) {
+            thumbnailUrl = url;
+            thumbnailMime = mimeFromPath(candidate);
+            break;
+          }
         }
+
+        const clipUrl =
+          this.resolveMediaUrl(projectId, dir, headSnap, `renders/clips/${scene.id}.mp4`) ??
+          this.resolveMediaUrl(projectId, dir, headSnap, `assets/clips/${scene.id}.mp4`);
+        const audioUrl = this.resolveMediaUrl(projectId, dir, headSnap, `assets/audio/${scene.id}.wav`);
+
+        return {
+          index: idx + 1,
+          id: scene.id,
+          narration: scene.narration,
+          visual: scene.visual,
+          durationMs,
+          startMs,
+          endMs,
+          thumbnailUrl,
+          thumbnailMime,
+          clipUrl,
+          audioUrl,
+        };
+      });
+    } catch (err) {
+      if (!isOpenMontage) {
+        throw err;
       }
+      shots = [];
+    }
 
-      const clipUrl =
-        this.resolveMediaUrl(projectId, dir, headSnap, `renders/clips/${scene.id}.mp4`) ??
-        this.resolveMediaUrl(projectId, dir, headSnap, `assets/clips/${scene.id}.mp4`);
-      const audioUrl = this.resolveMediaUrl(projectId, dir, headSnap, `assets/audio/${scene.id}.wav`);
-
-      return {
-        index: idx + 1,
-        id: scene.id,
-        narration: scene.narration,
-        visual: scene.visual,
-        durationMs,
-        startMs,
-        endMs,
-        thumbnailUrl,
-        thumbnailMime,
-        clipUrl,
-        audioUrl,
-      };
-    });
-
-    const finalVideoUrl = this.resolveMediaUrl(projectId, dir, headSnap, 'renders/final.mp4');
     return {
       projectId,
       title: state.workflow.name,
@@ -989,6 +1044,7 @@ export class GuiApp {
       dirty: state.dirty,
       finalVideoUrl,
       shots,
+      ...(artifacts !== undefined ? { artifacts } : {}),
     };
   }
 
