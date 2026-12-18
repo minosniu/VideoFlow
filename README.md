@@ -26,11 +26,11 @@
 
 ### 第 1 步：克隆发布标签并构建
 
-请使用**完整克隆**并锁定到发布标签（如 `v0.3.0`），然后安装依赖、构建并验证基础命令：
+请使用**完整克隆**并锁定到发布标签（如 `v0.4.0`），然后安装依赖、构建并验证基础命令：
 
 ```sh
-git clone --branch v0.3.0 https://github.com/minosniu/VideoFlow.git VideoFlow-0.3.0
-cd VideoFlow-0.3.0
+git clone --branch v0.4.0 https://github.com/minosniu/VideoFlow.git VideoFlow-0.4.0
+cd VideoFlow-0.4.0
 npm ci --include=dev
 npm run build
 node dist/cli.js --version
@@ -371,6 +371,7 @@ node --test dist-test/test/budget.test.js dist-test/test/t12-audit-regression.te
 | v0.1.0 · ISSUE-93 / [#6](https://github.com/minosniu/VideoFlow/pull/6) | `vf gui` 本机网页界面（HTTP Range / SSE） |
 | v0.2.0 · ISSUE-94–97 / [#11](https://github.com/minosniu/VideoFlow/pull/11) | T7 本地隔离冒烟、T8 一句话全自动生成（`vf create`）、T9 断点恢复与修复（`vf resume`） |
 | v0.3.0 · ISSUE-98–101 / [#15](https://github.com/minosniu/VideoFlow/pull/15) | T10 分镜增量重建、T11 网页分镜自然语言编辑与回滚、T12 预算上限与原子成本账本 |
+| v0.4.0 · ISSUE-102–106 / [#17](https://github.com/minosniu/VideoFlow/pull/17), [#18](https://github.com/minosniu/VideoFlow/pull/18), [#19](https://github.com/minosniu/VideoFlow/pull/19) | OpenMontage animated-explainer v2.0 集成（原生 Schema 校验、提案检查点、审核与费用护栏）、Agent 30 分钟超时与进度心跳、本地 Ollama 迁移至 `qwen3.5:9b` |
 
 ## Timeout Guardrails (v0.4.0)
 

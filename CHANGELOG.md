@@ -4,6 +4,12 @@ All notable changes to VideoFlow are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-18
+
+### Added
+- **OpenMontage `animated-explainer` v2.0 Integration**: Added OpenMontage `animated-explainer` v2.0 runtime support with native schema validation, proposal checkpoints, review enforcement, and spending checks. Configure `OPENMONTAGE_DIR` and Python `jsonschema` for this integration.
+- **Agent Timeout Guardrails & Live Progress Heartbeat**: Agent runs now report progress on `stderr` and default to a 30-minute timeout (`1800s`), configurable via `--timeout`, `VF_AGENT_TIMEOUT_SEC`, or `agents.<name>.timeoutSec`. On timeout, VideoFlow escalates termination to the child process group, releases `.vf/run.lock`, marks the ledger attempt for reconciliation, and exits with code `27` without advancing the stage or `HEAD`.
+
 ### Changed
 - **Local Isolated Runner Model**: Migrated the default local Ollama model from `gpt-oss:20b` to `qwen3.5:9b` (`LOCAL_MODEL` / `LOCAL_CODEX_MODEL`). Machines that only have `gpt-oss:20b` cached will fail preflight with exit code `20` until `ollama pull qwen3.5:9b` is run.
 
