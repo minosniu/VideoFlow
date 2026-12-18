@@ -600,7 +600,16 @@ async function loadConfigAndProjects(seq) {
     new URLSearchParams(window.location.search).get('project') ||
     projects[0].id;
   const exists = projects.some((project) => project.id === preferred);
-  state.projectId = exists ? preferred : projects[0].id;
+  const nextProjectId = exists ? preferred : projects[0].id;
+  if (previous && previous !== nextProjectId) {
+    state.selectedShotId = null;
+    state.lastBaseSnapshotId = null;
+    editRollbackRow.hidden = true;
+    setText(editRollbackLabel, '');
+    clearEditPreview();
+    closeCheckout();
+  }
+  state.projectId = nextProjectId;
   projectSelect.value = state.projectId;
   return { empty: false };
 }

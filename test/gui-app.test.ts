@@ -480,4 +480,53 @@ describe('GUI app.js empty-state guidance and transitions', () => {
     assert.equal(h.el('run-btn').disabled, true);
     assert.equal(h.el('storyboard-shots').children.length, 0);
   });
+
+  it('clears editPreview and rollback state when Refresh switches to a different project', async () => {
+    let activeProjects = [
+      { id: 'demo', workflowId: 'animated-explainer' },
+      { id: 'other', workflowId: 'animated-explainer' },
+    ];
+    const h = createAppHarness((url) => {
+      if (url === '/api/projects') return { body: { projects: activeProjects } };
+      if (url === '/api/projects/demo/edits/preview') {
+        return {
+          body: {
+            previewId: 'prev-1',
+            indexStatus: 'fresh',
+            diff: {
+              shotIndex: 1,
+              shotId: 'scene_01',
+              before: 'Blue sky',
+              after: 'Night sky',
+            },
+            warnings: [],
+            steps: [],
+          },
+        };
+      }
+      if (url.startsWith('/api/projects/other')) {
+        return demoFixtures(url.replace('/api/projects/other', '/api/projects/demo'));
+      }
+      return demoFixtures(url);
+    });
+
+    await h.flush();
+    assert.equal(h.el('project-select').value, 'demo');
+
+    // Create an edit preview on demo
+    h.el('edit-instruction').value = '第一镜头改为夜景';
+    h.el('edit-form').dispatch('submit');
+    await h.flush();
+    assert.equal(h.el('edit-preview-panel').hidden, false);
+    assert.equal(h.el('edit-confirm-btn').disabled, false);
+
+    // Refresh now returns only 'other' -> switches project and clears demo's editPreview
+    activeProjects = [{ id: 'other', workflowId: 'animated-explainer' }];
+    h.el('refresh-btn').dispatch('click');
+    await h.flush();
+    assert.equal(h.el('project-select').value, 'other');
+    assert.equal(h.el('edit-preview-panel').hidden, true);
+    assert.equal(h.el('edit-confirm-btn').disabled, true);
+    assert.equal(h.el('edit-rollback-row').hidden, true);
+  });
 });
