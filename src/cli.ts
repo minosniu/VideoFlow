@@ -105,6 +105,7 @@ export interface ParsedArgs {
     all: boolean;
     yes: boolean;
     out?: string;
+    approveBudget?: string;
   };
 }
 
@@ -151,7 +152,7 @@ Usage:
   vf resume <project-id>
   vf init <project-id> --workflow <workflow-id>
   vf run <project-id> "<instruction>" [--agent <name>] [--all] [--yes]
-  vf next <project-id>
+  vf next <project-id> [--approve-budget <usd>]
   vf snap <project-id> -m "<label>"
   vf snaps <project-id>
   vf checkout <project-id> <snap-id> [--exact] [--force] [--keep <path>...]
@@ -215,6 +216,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
       flags.yes = true;
     } else if (arg === '--out') {
       flags.out = takeValue(arg);
+    } else if (arg === '--approve-budget') {
+      flags.approveBudget = takeValue(arg);
     } else if (arg === '--set') {
       flags.set = takeValue(arg);
     } else if (arg === '--currency') {
@@ -1072,7 +1075,23 @@ async function dispatch(
 
   if (command === 'next') {
     const projectId = requirePositional(parsed.positional, 0, 'project-id');
-    const result = await engine.advanceStage(projectId);
+    let approveBudgetUsd: number | undefined;
+    if (parsed.flags.approveBudget !== undefined) {
+      const n = Number(parsed.flags.approveBudget);
+      if (!Number.isFinite(n) || n < 0) {
+        throw new VideoFlowError(
+          `Invalid --approve-budget value "${parsed.flags.approveBudget}". Expected a non-negative number.`,
+          4,
+          'VALIDATION',
+        );
+      }
+      approveBudgetUsd = n;
+    }
+    const result = await engine.advanceStage(projectId, {
+      source: 'vf_next',
+      ...(approveBudgetUsd !== undefined ? { approveBudgetUsd } : {}),
+      pathEnv: io.pathEnv,
+    });
     if (result.snapshot) {
       writeOut(`Snapshot ${result.snapshot.id} (${result.snapshot.label})\n`);
     }

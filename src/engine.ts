@@ -1541,6 +1541,9 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
           projectId,
           projectDir: dir,
           source: opts?.source ?? 'vf_next',
+          ...(opts?.approveBudgetUsd !== undefined
+            ? { approveBudgetUsd: opts.approveBudgetUsd }
+            : {}),
           env: childEnv,
         });
         if (!sync.ok) {

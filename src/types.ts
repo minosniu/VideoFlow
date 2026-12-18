@@ -194,6 +194,7 @@ export interface RunAllResult {
 
 export interface AdvanceStageOptions {
   source?: 'vf_next' | 'vf_yes';
+  approveBudgetUsd?: number;
   env?: NodeJS.ProcessEnv;
   pathEnv?: string;
 }

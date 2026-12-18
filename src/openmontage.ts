@@ -1005,7 +1005,7 @@ export function writeNativeCheckpoint(options: WriteCheckpointOptions): { ok: bo
     status: options.status,
     artifacts,
     human_approved: options.humanApproved ?? false,
-    review: options.review ?? { status: 'pass', passed: true },
+    review: options.review ?? null,
     metadata: options.metadata ?? null,
   });
 
@@ -1064,7 +1064,8 @@ export function ensureResearchCheckpoint(
     nativeStage: 'research',
     status: 'completed',
     humanApproved: false,
-    review: { status: 'pass', passed: true, source: 'vf_auto_research_checkpoint' },
+    review: undefined,
+    metadata: { source: 'vf_auto_research_checkpoint', review_status: 'not_reviewed' },
   });
 }
 
@@ -1201,13 +1202,8 @@ export function validateOpenMontageStageOutputs(
   // 3. Validate review data (required before advancing!)
   if (nativeStage === 'research') {
     const cp = readNativeCheckpoint(ctx.projectDir, 'research');
-    if (cp && cp.review !== undefined && !isPassingReviewObject(cp.review)) {
+    if (cp && cp.review !== undefined && cp.review !== null && !isPassingReviewObject(cp.review)) {
       return { valid: false, error: 'Stage "research" checkpoint review did not pass.' };
-    }
-  } else if (nativeStage === 'proposal') {
-    const cp = readNativeCheckpoint(ctx.projectDir, 'proposal');
-    if (cp && cp.review !== undefined && !isPassingReviewObject(cp.review)) {
-      return { valid: false, error: 'Stage "proposal" checkpoint review did not pass.' };
     }
   } else if (nativeStage === 'compose') {
     const finalReviewPath = path.join(ctx.projectDir, 'artifacts/final_review.json');
@@ -1378,6 +1374,7 @@ export interface ProposalApprovalOptions {
   projectId: string;
   projectDir: string;
   source: 'vf_next' | 'vf_yes';
+  approveBudgetUsd?: number;
   env: NodeJS.ProcessEnv;
 }
 
@@ -1428,19 +1425,38 @@ export function synchronizeProposalApproval(
     }
   }
 
-  // Native spend authorization check: if total_estimated_usd > 0, approved_budget_usd must cover it
+  // Require agent's checkpoint_proposal.json with a passing review before approving
+  const existingProposalCp = readNativeCheckpoint(options.projectDir, 'proposal');
+  if (!existingProposalCp || !isPassingReviewObject(existingProposalCp.review)) {
+    return {
+      ok: false,
+      error: 'Proposal is missing checkpoint_proposal.json with a passing review. Cannot advance.',
+    };
+  }
+
+  // Native spend authorization check (B1 & M1):
+  // NEVER trust agent-written approval.approved_budget_usd.
+  // Under vf_yes, ANY paid plan (total_estimated_usd > 0) is blocked.
+  // Under vf_next, require explicit human --approve-budget <usd> >= total_estimated_usd.
   const costEstimate = isRecord(packet.cost_estimate) ? packet.cost_estimate : null;
   const totalEstimated =
     costEstimate && typeof costEstimate.total_estimated_usd === 'number'
       ? costEstimate.total_estimated_usd
       : 0;
-  const approvedBudget =
-    typeof approval.approved_budget_usd === 'number' ? approval.approved_budget_usd : undefined;
-  if (totalEstimated > 0 && (approvedBudget === undefined || approvedBudget < totalEstimated)) {
-    return {
-      ok: false,
-      error: `Proposal requires spend authorization: estimated $${totalEstimated} exceeds approved_budget_usd (${approvedBudget ?? 'unset'}). --yes does not waive paid spend.`,
-    };
+  if (totalEstimated > 0) {
+    if (options.source === 'vf_yes') {
+      return {
+        ok: false,
+        error: `Proposal has estimated cost $${totalEstimated} > $0. --yes confirms VF stage gates only and never authorizes paid spend; run \`vf next ${options.projectId} --approve-budget ${totalEstimated}\` to authorize explicitly.`,
+      };
+    }
+    if (options.approveBudgetUsd === undefined || options.approveBudgetUsd < totalEstimated) {
+      return {
+        ok: false,
+        error: `Proposal has estimated cost $${totalEstimated}. Pass \`--approve-budget ${totalEstimated}\` to \`vf next ${options.projectId}\` to explicitly authorize paid spend.`,
+      };
+    }
+    approval.approved_budget_usd = options.approveBudgetUsd;
   }
 
   // Prepare updated proposal_packet in memory (strictly schema-valid: no extra keys on approval)
@@ -1555,8 +1571,14 @@ export function synchronizeProposalApproval(
       decision_log: decisionLog,
     },
     humanApproved: true,
-    review: { status: 'pass', passed: true, approval_source: options.source },
-    metadata: { approval_status: approval.status, approval_source: options.source },
+    review: existingProposalCp.review as Record<string, unknown>,
+    metadata: {
+      approval_status: approval.status,
+      approval_source: options.source,
+      ...(options.approveBudgetUsd !== undefined
+        ? { approved_budget_usd: options.approveBudgetUsd }
+        : {}),
+    },
     env: options.env,
   });
   if (!cpRes.ok) {

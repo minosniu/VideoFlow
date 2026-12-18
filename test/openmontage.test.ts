@@ -430,14 +430,21 @@ if (stage === 'research') {
   }
 } else if (stage === 'proposal') {
   const runtime = mode === 'remotion_runtime' ? 'remotion' : 'ffmpeg';
+  const totalEst = mode === 'require_spend' ? 0.52 : mode === 'agent_prefill_budget' ? 9 : 0;
   const packet = {
     version: '1.0',
     production_plan: { render_runtime: runtime },
-    cost_estimate: { total_estimated_usd: mode === 'require_spend' ? 5.0 : 0 },
-    approval: { status: mode === 'reject_proposal' ? 'rejected' : 'pending' },
+    cost_estimate: { total_estimated_usd: totalEst },
+    approval: {
+      status: mode === 'reject_proposal' ? 'rejected' : 'pending',
+      ...(mode === 'agent_prefill_budget' ? { approved_budget_usd: 9 } : {}),
+    },
   };
   fs.writeFileSync(path.join(projectDir, 'artifacts/proposal_packet.json'), JSON.stringify(packet, null, 2));
   fs.writeFileSync(path.join(projectDir, 'decision_log.json'), JSON.stringify({ version: '1.0', project_id: path.basename(projectDir), decisions: [] }, null, 2));
+  if (mode !== 'missing_proposal_cp') {
+    writeCp('proposal', 'awaiting_human');
+  }
 } else if (stage === 'script') {
   fs.writeFileSync(path.join(projectDir, 'artifacts/script.json'), JSON.stringify({ version: '1.0', lines: ['Hello'] }));
   if (mode !== 'missing_review_cp') writeCp('script', 'awaiting_human');
@@ -467,6 +474,8 @@ if (stage === 'research') {
   );
   if (mode === 'no_audio') {
     fs.copyFileSync(${JSON.stringify(noAudioMp4)}, path.join(projectDir, 'renders/output.mp4'));
+  } else if (mode === 'zero_duration') {
+    fs.writeFileSync(path.join(projectDir, 'renders/output.mp4'), Buffer.alloc(0));
   } else if (mode !== 'stale_mp4') {
     fs.copyFileSync(${JSON.stringify(validMp4)}, path.join(projectDir, 'renders/output.mp4'));
   }
@@ -721,15 +730,40 @@ describe('OpenMontage v0.4.0 integration (f8caaff-faithful)', () => {
     assert.ok(rejRes.validationError?.includes('rejected'));
     assert.equal(rejRes.currentStage, 'proposal');
 
-    // 2. Spend authorization blocked even with --yes (and leaves packet unmutated!)
+    // 2. B1 + M1: agent pre-filled approved_budget_usd=9 still blocked under --yes;
+    //    vf next without --approve-budget blocks (no --yes mention); vf next --approve-budget 0.52 succeeds after digest check!
+    await engine.initProject('p-b1', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    await engine.runStage('p-b1', 'go', { agent: 'mock-om' });
+    const researchCp = JSON.parse(fs.readFileSync(path.join(engine.projectDir('p-b1'), 'checkpoint_research.json'), 'utf8'));
+    assert.equal(researchCp.review, null); // B2: research auto-checkpoint does NOT fabricate a passing review
+    await assert.rejects(
+      () => engine.runStage('p-b1', 'go', { agent: 'mock-om', yes: true, env: { ...process.env, MOCK_OM_MODE: 'agent_prefill_budget' } }),
+      /never authorizes paid spend/i,
+    );
+
     await engine.initProject('p-spend', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
     await engine.runStage('p-spend', 'go', { agent: 'mock-om' });
-    await assert.rejects(
-      () => engine.runStage('p-spend', 'go', { agent: 'mock-om', yes: true, env: { ...process.env, MOCK_OM_MODE: 'require_spend' } }),
-      /spend authorization/i,
-    );
-    const spendPacket = JSON.parse(fs.readFileSync(path.join(engine.projectDir('p-spend'), 'artifacts/proposal_packet.json'), 'utf8'));
-    assert.equal(spendPacket.approval.status, 'pending');
+    await engine.runStage('p-spend', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'require_spend' } });
+    const noBudgetNext = await runCli(['next', 'p-spend'], { homeDir, repoDir });
+    assert.equal(noBudgetNext.exitCode, 4);
+    assert.ok(noBudgetNext.stderr.includes('--approve-budget'));
+    assert.ok(!noBudgetNext.stderr.includes('--yes'));
+    const paidNext = await runCli(['next', 'p-spend', '--approve-budget', '0.52'], { homeDir, repoDir });
+    assert.equal(paidNext.exitCode, 0, paidNext.stderr + paidNext.stdout);
+    const paidPacket = JSON.parse(fs.readFileSync(path.join(engine.projectDir('p-spend'), 'artifacts/proposal_packet.json'), 'utf8'));
+    assert.equal(paidPacket.approval.status, 'approved');
+    assert.equal(paidPacket.approval.approved_budget_usd, 0.52);
+
+    // 2b. B2: proposal without checkpoint_proposal.json is blocked
+    await engine.initProject('p-b2', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    await engine.runStage('p-b2', 'go', { agent: 'mock-om' });
+    const b2Res = await engine.runStage('p-b2', 'go', {
+      agent: 'mock-om',
+      yes: true,
+      env: { ...process.env, MOCK_OM_MODE: 'missing_proposal_cp' },
+    });
+    assert.ok(b2Res.validationError?.includes('checkpoint_proposal.json'));
+    assert.equal(b2Res.currentStage, 'proposal');
 
     // 3. Pending digest tampering blocks vf next
     await engine.initProject('p-tamper', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
@@ -765,6 +799,12 @@ describe('OpenMontage v0.4.0 integration (f8caaff-faithful)', () => {
     assert.ok(failRev.validationError?.includes('final_review.json'));
     const noAud = await engine.runStage('p-media', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'no_audio' } });
     assert.ok(noAud.validationError?.includes('playable MP4'));
+    const zeroDur = await engine.runStage('p-media', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'zero_duration' } });
+    assert.ok(zeroDur.validationError);
+    // Stale MP4: pre-existing renders/output.mp4 not updated by compose
+    fs.copyFileSync(validMp4, path.join(engine.projectDir('p-media'), 'renders/output.mp4'));
+    const staleRes = await engine.runStage('p-media', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'stale_mp4' } });
+    assert.ok(staleRes.validationError?.includes('stale'));
     // Succeed compose, then fail publish on missing export
     await engine.runStage('p-media', 'go', { agent: 'mock-om' });
     const missExp = await engine.runStage('p-media', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'missing_export' } });
@@ -778,10 +818,16 @@ describe('OpenMontage v0.4.0 integration (f8caaff-faithful)', () => {
     await p1;
 
     await engine.initProject('p-retry', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
-    const r1 = await engine.runAllStages('p-retry', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'fail_once' } });
-    assert.equal(r1.lastExitCode, 2);
-    assert.equal(r1.currentStage, 'research');
-    const r2 = await engine.runAllStages('p-retry', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'fail_once' } });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 120);
+    const abortedRun = await engine.runAllStages('p-retry', 'go', {
+      agent: 'mock-om',
+      signal: ac.signal,
+      env: { ...process.env, MOCK_OM_MODE: 'sleep' },
+    });
+    assert.equal(abortedRun.aborted, true);
+    assert.equal(abortedRun.currentStage, 'research');
+    const r2 = await engine.runAllStages('p-retry', 'go', { agent: 'mock-om' });
     assert.equal(r2.stoppedAtHumanGate, true);
     assert.equal(r2.currentStage, 'proposal');
 
@@ -815,5 +861,107 @@ describe('OpenMontage v0.4.0 integration (f8caaff-faithful)', () => {
       () => engine.runStage('p-budget', 'go', { agent: 'mock-om' }),
       (err: unknown) => err instanceof ReconciliationRequiredError && err.exitCode === 24,
     );
+  });
+
+  it('optional real OpenMontage f8caaff integration (gated on OPENMONTAGE_DIR)', { skip: !process.env.OPENMONTAGE_DIR }, async () => {
+    const omDir = process.env.OPENMONTAGE_DIR!;
+    const tmp = makeTempDir('vf-om-real-');
+    const repoDir = path.join(tmp, 'repo');
+    const homeDir = path.join(tmp, 'home');
+    initGitRepo(repoDir);
+    fs.mkdirSync(homeDir, { recursive: true });
+
+    // Real f8caaff mock agent that writes schema-valid research_brief, proposal_packet, decision_log, and checkpoint_proposal
+    const realAgent = path.join(tmp, 'real-om-agent.mjs');
+    fs.writeFileSync(
+      realAgent,
+      `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+const prompt = process.argv[2] ?? '';
+const dir = process.env.VIDEOFLOW_PROJECT_DIR || process.cwd();
+const stage = (/OpenMontage Stage:\\s*([a-z0-9-]+)/.exec(prompt) ?? [])[1];
+fs.mkdirSync(path.join(dir, 'artifacts'), { recursive: true });
+if (stage === 'research') {
+  fs.writeFileSync(path.join(dir, 'artifacts/research_brief.json'), JSON.stringify({
+    version: '1.0',
+    topic: 'How rainbows form',
+    research_date: '2026-12-18',
+    landscape: {
+      existing_content: [
+        { title: 'A', source: 'YouTube', angle: 'optics', what_it_covers: 'refraction' },
+        { title: 'B', source: 'YouTube', angle: 'double', what_it_covers: 'reflection' },
+        { title: 'C', source: 'Blog', angle: 'colors', what_it_covers: 'spectrum' },
+      ],
+      saturated_angles: ['basic'],
+      underserved_gaps: ['optics'],
+    },
+    data_points: [
+      { claim: 'c1', source_url: 'https://example.com/1', credibility: 'primary_source' },
+      { claim: 'c2', source_url: 'https://example.com/2', credibility: 'primary_source' },
+      { claim: 'c3', source_url: 'https://example.com/3', credibility: 'secondary_source' },
+    ],
+    audience_insights: {
+      common_questions: ['Why is it curved?', 'Why 7 colors?', 'Why double rainbows?'],
+      misconceptions: [{ myth: '7 distinct bands', reality: 'Continuous spectrum' }],
+      knowledge_level: 'beginner',
+    },
+    angles_discovered: [
+      { name: 'Optics', hook: 'Look up', type: 'evergreen', why_now: 'timeless' },
+      { name: 'Double', hook: 'Two arcs', type: 'narrative', why_now: 'timeless' },
+      { name: 'Colors', hook: 'Spectrum', type: 'data_driven', why_now: 'timeless' },
+    ],
+    sources: [
+      { url: 'https://example.com/1', title: 's1', used_for: 'data' },
+      { url: 'https://example.com/2', title: 's2', used_for: 'data' },
+      { url: 'https://example.com/3', title: 's3', used_for: 'data' },
+      { url: 'https://example.com/4', title: 's4', used_for: 'context' },
+      { url: 'https://example.com/5', title: 's5', used_for: 'context' },
+    ],
+  }));
+} else if (stage === 'proposal') {
+  const paid = process.env.REAL_OM_PAID === '1';
+  fs.writeFileSync(path.join(dir, 'artifacts/proposal_packet.json'), JSON.stringify({
+    version: '1.0',
+    concept_options: [
+      { id: 'c1', title: 'Optics', hook: 'Look up', narrative_structure: 'analogy', visual_approach: 'diagrams', target_duration_seconds: 60, why_this_works: 'Clear' },
+      { id: 'c2', title: 'Double', hook: 'Two arcs', narrative_structure: 'journey', visual_approach: 'diagrams', target_duration_seconds: 60, why_this_works: 'Deep' },
+      { id: 'c3', title: 'Colors', hook: 'Spectrum', narrative_structure: 'story', visual_approach: 'diagrams', target_duration_seconds: 60, why_this_works: 'Visual' },
+    ],
+    selected_concept: { concept_id: 'c1', rationale: 'Clearest explanation' },
+    production_plan: { pipeline: 'animated-explainer', render_runtime: 'ffmpeg', stages: [] },
+    cost_estimate: { total_estimated_usd: paid ? 0.52 : 0, line_items: [{ tool: 'ffmpeg', operation: 'render', estimated_usd: paid ? 0.52 : 0 }], budget_verdict: 'within_budget' },
+    approval: { status: 'pending', ...(paid ? { approved_budget_usd: 0.52 } : {}) },
+  }));
+  fs.writeFileSync(path.join(dir, 'decision_log.json'), JSON.stringify({ version: '1.0', project_id: path.basename(dir), decisions: [] }));
+  fs.writeFileSync(path.join(dir, 'checkpoint_proposal.json'), JSON.stringify({ version: '1.0', project_id: path.basename(dir), pipeline_type: 'animated-explainer', stage: 'proposal', status: 'awaiting_human', human_approval_required: true, human_approved: false, review: { status: 'pass', passed: true } }));
+}
+`,
+      { mode: 0o755 },
+    );
+
+    fs.writeFileSync(
+      path.join(homeDir, 'config.json'),
+      JSON.stringify({ defaultAgent: 'real-om', openmontage: { dir: omDir }, agents: { 'real-om': { cmd: realAgent, args: ['{{prompt}}'] } } }),
+    );
+    const imp = await runCli(['import-openmontage', 'animated-explainer'], { homeDir, repoDir });
+    assert.equal(imp.exitCode, 0, imp.stderr);
+    commitAll(repoDir, 'import real om');
+
+    // Paid proposal with agent-prefilled approved_budget_usd must STILL be blocked by --yes (B1),
+    // then approved explicitly via vf next --approve-budget 0.52 (M1)!
+    const engine = createEngine({ homeDir, repoDir });
+    await engine.initProject('real-paid', 'om-animated-explainer', { brief: 'How rainbows form\n', requireCleanHead: true });
+    const rRes = await engine.runStage('real-paid', 'go', { agent: 'real-om' });
+    assert.equal(rRes.validationError, undefined, rRes.validationError);
+    assert.equal(rRes.currentStage, 'proposal');
+    await assert.rejects(
+      () => engine.runStage('real-paid', 'go', { agent: 'real-om', yes: true, env: { ...process.env, REAL_OM_PAID: '1' } }),
+      /never authorizes paid spend/i,
+    );
+    const nextPaid = await runCli(['next', 'real-paid', '--approve-budget', '0.52'], { homeDir, repoDir });
+    assert.equal(nextPaid.exitCode, 0, nextPaid.stderr + nextPaid.stdout);
+    const state = await engine.getProjectState('real-paid');
+    assert.equal(state.metadata.currentStage, 'script');
   });
 });
