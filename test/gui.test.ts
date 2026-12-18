@@ -5,6 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  createReservationAttempt,
+  loadCostLedger,
+  markAttemptDispatching,
+  MILLIONTHS_PER_UNIT,
+  saveCostLedger,
+  settleAttempt,
+  type CostProviderAdapter,
+} from '../src/budget.js';
 import { hashFile } from '../src/cas.js';
 import { parseArgs, runCli } from '../src/cli.js';
 import { createEngine, type VideoFlowEngineImpl } from '../src/engine.js';
@@ -1460,5 +1469,161 @@ describe('T11 storyboard, natural language edits, budget refusals, and rollback'
     );
     assert.ok(events.some((e) => e.event === 'done'));
     assert.equal(engine.listSnapshots(projId).length, snapsBefore + 1);
+  });
+});
+
+describe('v0.3.0 budget refusal attribution via engine costAdapter (no GUI evaluator)', () => {
+  let homeDir: string;
+  let engine: VideoFlowEngineImpl;
+  let handle: GuiServerHandle;
+  let port: number;
+  const projId = 't12-gui-attr';
+  let projDir: string;
+  let image3Price: number | null = 0;
+
+  const fakeCostAdapter: CostProviderAdapter = {
+    quote(input) {
+      if (input.nodeId === 'image:scene_03') {
+        return {
+          provider: 'fake-image',
+          model: 'img-v1',
+          currency: 'CNY',
+          usage: { unit: 'call', quantity: 1 },
+          unitRate: image3Price,
+          estimate: image3Price,
+          deduplicatable: false,
+        };
+      }
+      return {
+        provider: 'local-builtin',
+        model: input.operation,
+        currency: 'CNY',
+        usage: { unit: 'call', quantity: 1 },
+        unitRate: 0,
+        estimate: 0,
+      };
+    },
+  };
+
+  before(async () => {
+    homeDir = makeTempDir('vf-gui-budget-attr-');
+    writeMockConfig(homeDir);
+    engine = createEngine({ homeDir, repoDir: REPO_DIR, costAdapter: fakeCostAdapter });
+    await engine.initProject(projId, 'animated-explainer');
+    projDir = projectDir(homeDir, projId);
+    fs.writeFileSync(path.join(projDir, 'brief.txt'), '三镜头测试\n', 'utf8');
+    const scriptJson = JSON.stringify({
+      topic: '三镜头测试',
+      scenes: [
+        { id: 'scene_01', narration: '第一镜头旁白。', visual: '金色星云', duration_ms: 800, asset_id: 'still_sun' },
+        { id: 'scene_02', narration: '第二镜头旁白。', visual: '蓝色海洋', duration_ms: 800, asset_id: 'still_sky' },
+        { id: 'scene_03', narration: '第三镜头旁白。', visual: '白天地球', duration_ms: 800, asset_id: 'still_earth' },
+      ],
+    });
+    const script = parseSmokeScript(scriptJson, { minScenes: 2, maxScenes: 5 });
+    const plan = deriveScenePlan(script);
+    writeScriptArtifacts(projDir, script, plan);
+    await engine.createSnapshot(projId, 'base-3-shots');
+    const initPrev = await engine.previewIncremental(projId, {});
+    await engine.executeIncremental(projId, {}, initPrev.digest);
+
+    // Cap at 10 CNY, seed 8 CNY spent
+    engine.setBudgetPolicy(projId, { limit: 10 * MILLIONTHS_PER_UNIT, currency: 'CNY' });
+    const ledger = loadCostLedger(projDir);
+    const prior = createReservationAttempt({
+      projectId: projId,
+      operation: 'incremental:image',
+      nodeId: 'image:prior',
+      inputHash: `sha256:${'b'.repeat(64)}`,
+      quote: {
+        provider: 'fake-image',
+        model: 'img-v1',
+        currency: 'CNY',
+        usage: { unit: 'call', quantity: 1 },
+        unitRate: 8 * MILLIONTHS_PER_UNIT,
+        estimate: 8 * MILLIONTHS_PER_UNIT,
+      },
+    });
+    ledger.attempts.push(prior);
+    saveCostLedger(projDir, ledger);
+    markAttemptDispatching(projDir, ledger, prior.attemptId);
+    settleAttempt(projDir, ledger, prior.attemptId, {
+      actualAmount: 8 * MILLIONTHS_PER_UNIT,
+      pricingStatus: 'actual',
+    });
+
+    handle = await startGuiServer({
+      engine,
+      port: 0,
+      selectedProjectId: projId,
+    });
+    port = handle.port;
+  });
+
+  after(async () => {
+    await handle.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  it('attributes BUDGET_EXCEEDED and PRICE_UNKNOWN to scene_03 / image:scene_03 with zero calls, and admits 2 CNY', async () => {
+    const headBefore = (await engine.getProjectState(projId)).metadata.headSnapshotId;
+    const ledgerBefore = JSON.stringify(loadCostLedger(projDir));
+
+    // 1. 3 CNY overage -> 409 BUDGET_EXCEEDED attributed to scene_03 / image:scene_03
+    image3Price = 3 * MILLIONTHS_PER_UNIT;
+    const prevOver = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为极光夜景',
+    });
+    assert.equal(prevOver.status, 200);
+    const confOver = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId: (prevOver.data as { previewId: string }).previewId,
+    });
+    assert.equal(confOver.status, 409);
+    const overPayload = confOver.data as { code?: string; shotId?: string; nodeId?: string };
+    assert.equal(overPayload.code, 'BUDGET_EXCEEDED');
+    assert.equal(overPayload.shotId, 'scene_03');
+    assert.equal(overPayload.nodeId, 'image:scene_03');
+    assert.equal((await engine.getProjectState(projId)).metadata.headSnapshotId, headBefore);
+    assert.equal(JSON.stringify(loadCostLedger(projDir)), ledgerBefore);
+
+    // 2. Unknown price -> 409 PRICE_UNKNOWN attributed to scene_03 / image:scene_03
+    image3Price = null;
+    const prevUnk = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为极光夜景',
+    });
+    assert.equal(prevUnk.status, 200);
+    const confUnk = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId: (prevUnk.data as { previewId: string }).previewId,
+    });
+    assert.equal(confUnk.status, 409);
+    const unkPayload = confUnk.data as { code?: string; shotId?: string; nodeId?: string };
+    assert.equal(unkPayload.code, 'PRICE_UNKNOWN');
+    assert.equal(unkPayload.shotId, 'scene_03');
+    assert.equal(unkPayload.nodeId, 'image:scene_03');
+    assert.equal((await engine.getProjectState(projId)).metadata.headSnapshotId, headBefore);
+    assert.equal(JSON.stringify(loadCostLedger(projDir)), ledgerBefore);
+
+    // 3. 2 CNY within remaining budget -> 202 and completes
+    image3Price = 2 * MILLIONTHS_PER_UNIT;
+    const prevOk = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/preview`, {
+      instruction: '第三镜头改为极光夜景',
+    });
+    assert.equal(prevOk.status, 200);
+    const confOk = await jsonRequest(port, 'POST', `/api/projects/${projId}/edits/confirm`, {
+      previewId: (prevOk.data as { previewId: string }).previewId,
+    });
+    assert.equal(confOk.status, 202);
+    const runId = (confOk.data as { runId: string }).runId;
+    const events = await collectSse(
+      port,
+      `/api/projects/${projId}/runs/${runId}/events`,
+      (seen) => seen.some((e) => e.event === 'done' || e.event === 'error'),
+    );
+    assert.ok(events.some((e) => e.event === 'done'));
+    assert.notEqual((await engine.getProjectState(projId)).metadata.headSnapshotId, headBefore);
+    assert.equal(
+      engine.getProjectCosts(projId).totalsByCurrency.CNY?.spent,
+      10 * MILLIONTHS_PER_UNIT,
+    );
   });
 });

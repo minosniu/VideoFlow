@@ -387,10 +387,15 @@ describe('CLI home/repo guard', () => {
     assert.match(result.stdout, /VideoFlow CLI/);
   });
 
-  it('prints the version matching package.json (in-process and built CLI)', async () => {
+  it('prints the version matching package.json and package-lock.json (in-process and built CLI)', async () => {
     const pkg = JSON.parse(
       fs.readFileSync(path.join(REPO_DIR, 'package.json'), 'utf8'),
     ) as { version: string };
+    const lock = JSON.parse(
+      fs.readFileSync(path.join(REPO_DIR, 'package-lock.json'), 'utf8'),
+    ) as { version: string; packages?: Record<string, { version?: string }> };
+    assert.equal(lock.version, pkg.version);
+    assert.equal(lock.packages?.['']?.version, pkg.version);
     const homeDir = path.join(os.tmpdir(), 'vf-cli-outside-home');
 
     const result = await runCli(['--version'], {

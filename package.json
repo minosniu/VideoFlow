@@ -1,6 +1,6 @@
 {
   "name": "videoflow",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Lightweight workflow, snapshot, and CAS layer for OpenMontage-compatible video projects",
   "type": "module",
   "engines": {
