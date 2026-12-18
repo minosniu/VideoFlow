@@ -14,6 +14,8 @@ export interface BuildStagePromptInput {
   stage: WorkflowStage;
   existingAssets: string[];
   userInstruction: string;
+  openmontageDir?: string;
+  projectDir?: string;
 }
 
 export interface AgentChunk {
@@ -97,7 +99,7 @@ function formatList(items: string[]): string {
 }
 
 export function buildStagePrompt(input: BuildStagePromptInput): string {
-  const { workflow, stage, existingAssets, userInstruction } = input;
+  const { workflow, stage, existingAssets, userInstruction, openmontageDir, projectDir } = input;
   const assets = [...existingAssets].sort();
   const tools =
     stage.contract.tools.length > 0 ? stage.contract.tools.join(', ') : '(none)';
@@ -110,6 +112,47 @@ export function buildStagePrompt(input: BuildStagePromptInput): string {
   const instruction = userInstruction.trim().length > 0
     ? userInstruction.trim()
     : '(none)';
+
+  if (workflow.runtime === 'openmontage') {
+    const omDir = openmontageDir ? path.resolve(openmontageDir) : '(OPENMONTAGE_DIR)';
+    const projDir = projectDir ? path.resolve(projectDir) : '(VIDEOFLOW_PROJECT_DIR)';
+    const skillAbs = stage.contract.skill
+      ? path.resolve(omDir, stage.contract.skill)
+      : '(none)';
+    const nativeStage = stage.contract.openmontage_stage ?? stage.id;
+    const pipelineName = workflow.openmontage_pipeline ?? 'animated-explainer';
+
+    return [
+      `# OpenMontage Stage: ${stage.id} (native: ${nativeStage})`,
+      '',
+      `Pipeline: ${pipelineName} | Workflow: ${workflow.id}`,
+      `OpenMontage Dir: ${omDir}`,
+      `Skill File (READ FIRST): ${skillAbs}`,
+      `Project Workspace (cwd): ${projDir}`,
+      `EP & Review Guide: ${path.resolve(omDir, 'AGENT_GUIDE.md')}`,
+      '',
+      '## Required Outputs (exact paths inside Project Workspace)',
+      formatList(stage.contract.outputs),
+      '',
+      `## Tools: ${tools}`,
+      '',
+      '## Instructions',
+      instructions,
+      '',
+      '## Rules',
+      '- Execute ONLY the current stage. Do NOT advance to the next stage or self-approve human gates.',
+      '- Reuse existing workspace assets; generate only missing items.',
+      `- ${ASSET_REUSE_RULE}`,
+      ...(constraints !== '(none)' ? [constraints] : []),
+      '',
+      '## Existing workspace assets',
+      formatList(assets),
+      '',
+      '## User instruction',
+      instruction,
+      '',
+    ].join('\n');
+  }
 
   return [
     `# Stage: ${stage.id}`,

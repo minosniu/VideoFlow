@@ -1,0 +1,1305 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseDocument } from 'yaml';
+import {
+  InvalidPathError,
+  OpenMontagePreflightError,
+  VideoFlowError,
+} from './errors.js';
+import {
+  assertPlayableProbe,
+  defaultRunCommand,
+  probeMediaFile,
+  type ProbeSummary,
+  type RunCommand,
+} from './local-media.js';
+import { assertWorkflowId } from './paths.js';
+import type {
+  AgentProfile,
+  CasDigest,
+  VideoFlowConfig,
+  WorkflowSpec,
+  WorkflowStage,
+} from './types.js';
+import { parseWorkflow, workflowRelPath } from './workflow.js';
+
+export const OPENMONTAGE_FINAL_MP4_REL = 'renders/output.mp4';
+export const SUPPORTED_OPENMONTAGE_PIPELINE = 'animated-explainer';
+export const RESERVED_WORKFLOW_IDS = new Set([
+  'animated-explainer',
+  'animated-explainer-local',
+]);
+
+export interface OpenMontageStageMapping {
+  nativeStage: string;
+  vfStageId: string;
+  producesKeys: readonly string[];
+  outputs: readonly string[];
+  expectedGate: 'auto' | 'human';
+}
+
+export const ANIMATED_EXPLAINER_STAGE_MAP: readonly OpenMontageStageMapping[] = [
+  {
+    nativeStage: 'research',
+    vfStageId: 'research',
+    producesKeys: ['research_brief'],
+    outputs: ['artifacts/research_brief.json'],
+    expectedGate: 'auto',
+  },
+  {
+    nativeStage: 'proposal',
+    vfStageId: 'proposal',
+    producesKeys: ['proposal_packet'],
+    outputs: ['artifacts/proposal_packet.json', 'decision_log.json'],
+    expectedGate: 'human',
+  },
+  {
+    nativeStage: 'script',
+    vfStageId: 'script',
+    producesKeys: ['script'],
+    outputs: ['artifacts/script.json'],
+    expectedGate: 'human',
+  },
+  {
+    nativeStage: 'scene_plan',
+    vfStageId: 'scene-plan',
+    producesKeys: ['scene_plan'],
+    outputs: ['artifacts/scene_plan.json'],
+    expectedGate: 'human',
+  },
+  {
+    nativeStage: 'assets',
+    vfStageId: 'assets',
+    producesKeys: ['asset_manifest'],
+    outputs: ['artifacts/asset_manifest.json'],
+    expectedGate: 'human',
+  },
+  {
+    nativeStage: 'edit',
+    vfStageId: 'edit',
+    producesKeys: ['edit_decisions'],
+    outputs: ['artifacts/edit_decisions.json'],
+    expectedGate: 'auto',
+  },
+  {
+    nativeStage: 'compose',
+    vfStageId: 'compose',
+    producesKeys: ['render_report', 'final_review'],
+    outputs: [
+      'artifacts/render_report.json',
+      'artifacts/final_review.json',
+      OPENMONTAGE_FINAL_MP4_REL,
+    ],
+    expectedGate: 'auto',
+  },
+  {
+    nativeStage: 'publish',
+    vfStageId: 'publish',
+    producesKeys: ['publish_log'],
+    outputs: ['artifacts/publish_log.json'],
+    expectedGate: 'human',
+  },
+] as const;
+
+const KNOWN_PRODUCES_TO_OUTPUTS: Record<string, string> = {
+  research_brief: 'artifacts/research_brief.json',
+  proposal_packet: 'artifacts/proposal_packet.json',
+  script: 'artifacts/script.json',
+  scene_plan: 'artifacts/scene_plan.json',
+  asset_manifest: 'artifacts/asset_manifest.json',
+  edit_decisions: 'artifacts/edit_decisions.json',
+  render_report: 'artifacts/render_report.json',
+  final_review: 'artifacts/final_review.json',
+  publish_log: 'artifacts/publish_log.json',
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) {
+      return false;
+    }
+    fs.accessSync(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findExecutable(cmd: string, pathEnv?: string): string | null {
+  if (!cmd || cmd.trim().length === 0) {
+    return null;
+  }
+  if (cmd.includes('/') || cmd.includes(path.sep)) {
+    const abs = path.resolve(cmd);
+    return isExecutableFile(abs) ? abs : null;
+  }
+  const searchPath = pathEnv ?? process.env.PATH ?? '';
+  for (const dir of searchPath.split(path.delimiter)) {
+    if (!dir) {
+      continue;
+    }
+    const candidate = path.join(dir, cmd);
+    if (isExecutableFile(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function resolveOpenMontageDir(
+  config: VideoFlowConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const fromEnv = typeof env.OPENMONTAGE_DIR === 'string' ? env.OPENMONTAGE_DIR.trim() : '';
+  const fromConfig = typeof config.openmontage?.dir === 'string' ? config.openmontage.dir.trim() : '';
+  const raw = fromEnv.length > 0 ? fromEnv : fromConfig;
+  if (raw.length === 0) {
+    throw new OpenMontagePreflightError(
+      'OpenMontage directory is not configured. Set OPENMONTAGE_DIR or add openmontage.dir to config.json.',
+      ['OPENMONTAGE_DIR / config.openmontage.dir is missing'],
+    );
+  }
+  const resolved = path.resolve(raw);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new OpenMontagePreflightError(
+      `OpenMontage directory does not exist: ${resolved}`,
+      [`missing directory: ${resolved}`],
+    );
+  }
+  if (!stat.isDirectory()) {
+    throw new OpenMontagePreflightError(
+      `OpenMontage path is not a directory: ${resolved}`,
+      [`not a directory: ${resolved}`],
+    );
+  }
+  return resolved;
+}
+
+export function buildOpenMontageEnv(
+  openmontageDir: string,
+  projectDir: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  const absOm = path.resolve(openmontageDir);
+  const absProject = path.resolve(projectDir);
+  env.OPENMONTAGE_DIR = absOm;
+  env.VIDEOFLOW_PROJECT_DIR = absProject;
+
+  const venvBin = path.join(absOm, '.venv', 'bin');
+  if (fs.existsSync(venvBin)) {
+    const currentPath = env.PATH ?? '';
+    env.PATH = currentPath.length > 0 ? `${venvBin}${path.delimiter}${currentPath}` : venvBin;
+  }
+  return env;
+}
+
+export function resolveOpenMontagePython(
+  openmontageDir: string,
+  pathEnv?: string,
+): string | null {
+  const venvPython = path.join(openmontageDir, '.venv', 'bin', 'python');
+  if (isExecutableFile(venvPython)) {
+    return venvPython;
+  }
+  return findExecutable('python3', pathEnv);
+}
+
+export function assertInsideDir(rootDir: string, candidatePath: string, label: string): string {
+  let rootReal: string;
+  let candidateReal: string;
+  try {
+    rootReal = fs.realpathSync(rootDir);
+  } catch {
+    throw new InvalidPathError(`${label}: root directory does not exist: ${rootDir}`);
+  }
+  const abs = path.isAbsolute(candidatePath)
+    ? candidatePath
+    : path.resolve(rootDir, candidatePath);
+  if (fs.existsSync(abs)) {
+    candidateReal = fs.realpathSync(abs);
+  } else {
+    const parent = path.dirname(abs);
+    if (fs.existsSync(parent)) {
+      candidateReal = path.join(fs.realpathSync(parent), path.basename(abs));
+    } else {
+      candidateReal = abs;
+    }
+  }
+  const rel = path.relative(rootReal, candidateReal);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new InvalidPathError(`${label}: path escapes ${rootDir}: ${candidatePath}`);
+  }
+  return candidateReal;
+}
+
+export function normalizeSkillRelPath(rawSkill: string): string {
+  let s = rawSkill.trim().replace(/\\/g, '/');
+  if (s.startsWith('./')) {
+    s = s.slice(2);
+  }
+  if (!s.startsWith('skills/')) {
+    s = `skills/${s}`;
+  }
+  if (!s.endsWith('.md')) {
+    s = `${s}.md`;
+  }
+  return s;
+}
+
+interface ParsedPipelineStage {
+  name: string;
+  skill?: string;
+  human_approval_default?: boolean;
+  checkpoint_required?: boolean;
+  produces?: string[];
+  tools_available?: string[];
+  required_inputs?: string[];
+  review?: unknown;
+  success_criteria?: unknown;
+  sub_stages?: unknown[];
+  description?: string;
+}
+
+interface ParsedPipelineManifest {
+  name: string;
+  version: string;
+  description?: string;
+  stages: ParsedPipelineStage[];
+}
+
+function parsePipelineManifest(manifestPath: string): ParsedPipelineManifest {
+  if (!fs.existsSync(manifestPath)) {
+    throw new OpenMontagePreflightError(
+      `Pipeline manifest not found: ${manifestPath}`,
+      [`missing manifest: ${manifestPath}`],
+    );
+  }
+  const raw = fs.readFileSync(manifestPath, 'utf8');
+  const doc = parseDocument(raw);
+  if (doc.errors.length > 0) {
+    throw new VideoFlowError(
+      `Invalid pipeline YAML ${manifestPath}: ${doc.errors[0]?.message ?? 'parse error'}`,
+      4,
+      'VALIDATION',
+    );
+  }
+  const data: unknown = doc.toJS();
+  if (!isRecord(data)) {
+    throw new VideoFlowError(`Pipeline manifest ${manifestPath} must be a YAML mapping.`, 4, 'VALIDATION');
+  }
+  const name = typeof data.name === 'string' ? data.name.trim() : '';
+  const versionRaw = data.version;
+  const version =
+    typeof versionRaw === 'string'
+      ? versionRaw.trim()
+      : typeof versionRaw === 'number'
+        ? String(versionRaw)
+        : '';
+  if (name !== SUPPORTED_OPENMONTAGE_PIPELINE) {
+    throw new VideoFlowError(
+      `Unsupported OpenMontage pipeline "${name || '(missing)'}". Only "${SUPPORTED_OPENMONTAGE_PIPELINE}" v2.0 is supported.`,
+      4,
+      'VALIDATION',
+    );
+  }
+  if (version !== '2.0' && version !== '2') {
+    throw new VideoFlowError(
+      `Unsupported "${name}" pipeline version "${version || '(missing)'}". Expected version 2.0.`,
+      4,
+      'VALIDATION',
+    );
+  }
+  if (!Array.isArray(data.stages) || data.stages.length === 0) {
+    throw new VideoFlowError(`Pipeline manifest ${manifestPath} has no stages.`, 4, 'VALIDATION');
+  }
+  const stages: ParsedPipelineStage[] = data.stages.map((entry, idx) => {
+    if (!isRecord(entry) || typeof entry.name !== 'string' || entry.name.trim().length === 0) {
+      throw new VideoFlowError(
+        `Pipeline manifest ${manifestPath} stage[${idx}] is missing a valid name.`,
+        4,
+        'VALIDATION',
+      );
+    }
+    return {
+      name: entry.name.trim(),
+      ...(typeof entry.skill === 'string' ? { skill: entry.skill.trim() } : {}),
+      ...(typeof entry.human_approval_default === 'boolean'
+        ? { human_approval_default: entry.human_approval_default }
+        : {}),
+      ...(typeof entry.checkpoint_required === 'boolean'
+        ? { checkpoint_required: entry.checkpoint_required }
+        : {}),
+      ...(Array.isArray(entry.produces)
+        ? { produces: entry.produces.filter((p): p is string => typeof p === 'string') }
+        : {}),
+      ...(Array.isArray(entry.tools_available)
+        ? { tools_available: entry.tools_available.filter((t): t is string => typeof t === 'string') }
+        : {}),
+      ...(Array.isArray(entry.required_inputs)
+        ? { required_inputs: entry.required_inputs.filter((i): i is string => typeof i === 'string') }
+        : {}),
+      ...(entry.review !== undefined ? { review: entry.review } : {}),
+      ...(entry.success_criteria !== undefined ? { success_criteria: entry.success_criteria } : {}),
+      ...(Array.isArray(entry.sub_stages) ? { sub_stages: entry.sub_stages } : {}),
+      ...(typeof entry.description === 'string' ? { description: entry.description.trim() } : {}),
+    };
+  });
+
+  return {
+    name,
+    version,
+    ...(typeof data.description === 'string' ? { description: data.description.trim() } : {}),
+    stages,
+  };
+}
+
+export interface OpenMontagePreflightOptions {
+  config: VideoFlowConfig;
+  agentName?: string;
+  pipelineName?: string;
+  renderer?: 'remotion' | 'hyperframes';
+  env?: NodeJS.ProcessEnv;
+  pathEnv?: string;
+}
+
+export interface OpenMontagePreflightResult {
+  openmontageDir: string;
+  pipelineName: string;
+  pythonBin: string;
+  ffmpegBin: string;
+  ffprobeBin: string;
+  agentName: string;
+  agentBin: string;
+  deferredChecks: string[];
+}
+
+export function runOpenMontagePreflight(
+  options: OpenMontagePreflightOptions,
+): OpenMontagePreflightResult {
+  const env = options.env ?? process.env;
+  const pathEnv = options.pathEnv ?? env.PATH ?? process.env.PATH ?? '';
+  const pipelineName = options.pipelineName ?? SUPPORTED_OPENMONTAGE_PIPELINE;
+  const openmontageDir = resolveOpenMontageDir(options.config, env);
+  const failures: string[] = [];
+  const deferredChecks: string[] = [];
+
+  for (const rel of ['pipeline_defs', 'skills', 'tools', 'schemas', 'lib/checkpoint.py']) {
+    const abs = path.join(openmontageDir, rel);
+    if (!fs.existsSync(abs)) {
+      failures.push(`missing required OpenMontage path: ${rel}`);
+    }
+  }
+
+  // Check checkpoint.py schema compatibility (reject incompatible older schemas)
+  const checkpointPy = path.join(openmontageDir, 'lib/checkpoint.py');
+  if (fs.existsSync(checkpointPy)) {
+    const cpSource = fs.readFileSync(checkpointPy, 'utf8');
+    if (!cpSource.includes('approval_policy')) {
+      failures.push(
+        'incompatible lib/checkpoint.py: missing approval_policy support (older OpenMontage revision)',
+      );
+    }
+  }
+
+  // Check pipeline manifest and its referenced skills / schemas
+  const manifestPath = path.join(openmontageDir, 'pipeline_defs', `${pipelineName}.yaml`);
+  if (!fs.existsSync(manifestPath)) {
+    failures.push(`missing pipeline manifest: pipeline_defs/${pipelineName}.yaml`);
+  } else {
+    try {
+      const manifest = parsePipelineManifest(manifestPath);
+      for (const stage of manifest.stages) {
+        if (stage.skill) {
+          const skillRel = normalizeSkillRelPath(stage.skill);
+          const skillAbs = path.join(openmontageDir, skillRel);
+          if (!fs.existsSync(skillAbs)) {
+            failures.push(`missing skill referenced by stage "${stage.name}": ${skillRel}`);
+          }
+        }
+        if (stage.produces) {
+          for (const key of stage.produces) {
+            const schemaRel = `schemas/artifacts/${key}.schema.json`;
+            const schemaAbs = path.join(openmontageDir, schemaRel);
+            if (!fs.existsSync(schemaAbs)) {
+              failures.push(`missing artifact schema for "${key}": ${schemaRel}`);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      failures.push(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  // Check executables
+  const pythonBin = resolveOpenMontagePython(openmontageDir, pathEnv);
+  if (!pythonBin) {
+    failures.push('missing Python executable (.venv/bin/python or python3)');
+  }
+  const ffmpegBin = findExecutable('ffmpeg', pathEnv);
+  if (!ffmpegBin) {
+    failures.push('missing ffmpeg executable in PATH');
+  }
+  const ffprobeBin = findExecutable('ffprobe', pathEnv);
+  if (!ffprobeBin) {
+    failures.push('missing ffprobe executable in PATH');
+  }
+
+  const agentName = options.agentName ?? options.config.defaultAgent;
+  const profile: AgentProfile | undefined = options.config.agents[agentName];
+  let agentBin: string | null = null;
+  if (!profile) {
+    failures.push(`unknown agent profile "${agentName}"`);
+  } else {
+    agentBin = findExecutable(profile.cmd, pathEnv);
+    if (!agentBin) {
+      failures.push(`missing agent CLI executable "${profile.cmd}" for profile "${agentName}"`);
+    }
+  }
+
+  // Defer renderer checks until selection
+  if (options.renderer === 'remotion') {
+    const remotionDir = path.join(openmontageDir, 'remotion-composer');
+    if (!fs.existsSync(remotionDir)) {
+      failures.push('missing remotion-composer/ directory for selected Remotion renderer');
+    }
+    if (!findExecutable('node', pathEnv)) {
+      failures.push('missing node executable required by remotion-composer');
+    }
+  } else if (options.renderer === undefined) {
+    deferredChecks.push('remotion-composer/ (deferred until renderer selection)');
+  }
+
+  if (failures.length > 0) {
+    throw new OpenMontagePreflightError(
+      `OpenMontage preflight failed:\n${failures.map((f) => `- ${f}`).join('\n')}`,
+      failures,
+    );
+  }
+
+  return {
+    openmontageDir,
+    pipelineName,
+    pythonBin: pythonBin!,
+    ffmpegBin: ffmpegBin!,
+    ffprobeBin: ffprobeBin!,
+    agentName,
+    agentBin: agentBin!,
+    deferredChecks,
+  };
+}
+
+export interface ImportOpenMontageOptions {
+  openmontageDir: string;
+  repoDir: string;
+  pipelineName: string;
+  outWorkflowId?: string;
+}
+
+export interface ImportOpenMontageResult {
+  workflowId: string;
+  filePath: string;
+  relPath: string;
+  spec: WorkflowSpec;
+}
+
+export function importOpenMontagePipeline(
+  options: ImportOpenMontageOptions,
+): ImportOpenMontageResult {
+  const { openmontageDir, repoDir, pipelineName } = options;
+  if (pipelineName !== SUPPORTED_OPENMONTAGE_PIPELINE) {
+    throw new VideoFlowError(
+      `Unsupported OpenMontage pipeline "${pipelineName}". Only "${SUPPORTED_OPENMONTAGE_PIPELINE}" is supported in v0.4.0.`,
+      4,
+      'VALIDATION',
+    );
+  }
+
+  const outWorkflowId = options.outWorkflowId ?? `om-${pipelineName}`;
+  assertWorkflowId(outWorkflowId);
+  if (RESERVED_WORKFLOW_IDS.has(outWorkflowId)) {
+    throw new VideoFlowError(
+      `Workflow ID "${outWorkflowId}" is reserved and cannot be overwritten by import-openmontage.`,
+      4,
+      'VALIDATION',
+    );
+  }
+
+  const relPath = workflowRelPath(outWorkflowId);
+  const outAbs = path.join(repoDir, relPath);
+  assertInsideDir(repoDir, outAbs, 'workflow output path');
+  if (fs.existsSync(outAbs)) {
+    throw new VideoFlowError(
+      `Workflow "${outWorkflowId}" already exists at ${relPath}. Refusing to overwrite.`,
+      4,
+      'VALIDATION',
+    );
+  }
+
+  const manifestAbs = path.join(openmontageDir, 'pipeline_defs', `${pipelineName}.yaml`);
+  assertInsideDir(openmontageDir, manifestAbs, 'pipeline manifest');
+  const manifest = parsePipelineManifest(manifestAbs);
+
+  // Verify all 8 stages exist, no duplicates, no missing stages
+  const seenNative = new Set<string>();
+  const stageByName = new Map<string, ParsedPipelineStage>();
+  for (const st of manifest.stages) {
+    if (seenNative.has(st.name)) {
+      throw new VideoFlowError(
+        `Duplicate stage "${st.name}" in pipeline_defs/${pipelineName}.yaml.`,
+        4,
+        'VALIDATION',
+      );
+    }
+    seenNative.add(st.name);
+    stageByName.set(st.name, st);
+  }
+
+  const expectedOrder = ANIMATED_EXPLAINER_STAGE_MAP.map((m) => m.nativeStage);
+  for (const expectedName of expectedOrder) {
+    if (!stageByName.has(expectedName)) {
+      throw new VideoFlowError(
+        `Missing required stage "${expectedName}" in pipeline_defs/${pipelineName}.yaml.`,
+        4,
+        'VALIDATION',
+      );
+    }
+  }
+  if (manifest.stages.length !== expectedOrder.length) {
+    const extras = manifest.stages
+      .map((s) => s.name)
+      .filter((n) => !expectedOrder.includes(n));
+    throw new VideoFlowError(
+      `Unexpected extra stage(s) in pipeline_defs/${pipelineName}.yaml: ${extras.join(', ')}`,
+      4,
+      'VALIDATION',
+    );
+  }
+
+  const lines: string[] = [
+    '---',
+    `name: "OpenMontage Animated Explainer (${manifest.name} v${manifest.version})"`,
+    `description: "${(manifest.description ?? 'OpenMontage animated-explainer v2.0 workflow').replace(/"/g, '\\"')}"`,
+    'runtime: openmontage',
+    `openmontage_pipeline: ${manifest.name}`,
+    'defaults:',
+    '  snapshot: true',
+    '---',
+    '',
+    '## Overview',
+    '',
+    `Imported from OpenMontage \`pipeline_defs/${pipelineName}.yaml\` (v${manifest.version}).`,
+    'Executes each stage in the VideoFlow project directory using native OpenMontage skills, tools, schemas, and checkpoints.',
+    '',
+  ];
+
+  for (const mapping of ANIMATED_EXPLAINER_STAGE_MAP) {
+    const rawStage = stageByName.get(mapping.nativeStage)!;
+
+    // Validate produces keys against known table
+    if (rawStage.produces) {
+      for (const key of rawStage.produces) {
+        if (!Object.hasOwn(KNOWN_PRODUCES_TO_OUTPUTS, key)) {
+          throw new VideoFlowError(
+            `Unknown produces key "${key}" in stage "${rawStage.name}".`,
+            4,
+            'VALIDATION',
+          );
+        }
+      }
+    }
+
+    const gate: 'auto' | 'human' =
+      rawStage.human_approval_default === true
+        ? 'human'
+        : rawStage.human_approval_default === false
+          ? 'auto'
+          : mapping.expectedGate;
+
+    let skillRel: string | undefined;
+    if (rawStage.skill) {
+      skillRel = normalizeSkillRelPath(rawStage.skill);
+      const skillAbs = path.join(openmontageDir, skillRel);
+      assertInsideDir(openmontageDir, skillAbs, `skill for stage ${rawStage.name}`);
+      if (!fs.existsSync(skillAbs)) {
+        throw new VideoFlowError(
+          `Skill file referenced by stage "${rawStage.name}" does not exist: ${skillRel}`,
+          4,
+          'VALIDATION',
+        );
+      }
+    }
+
+    const tools = rawStage.tools_available ?? [];
+    const outputs = [...mapping.outputs];
+
+    lines.push(`## Stage: ${mapping.vfStageId}`);
+    lines.push('');
+    lines.push('```yaml contract');
+    lines.push(`openmontage_stage: ${mapping.nativeStage}`);
+    if (skillRel) {
+      lines.push(`skill: ${skillRel}`);
+    }
+    lines.push('outputs:');
+    for (const out of outputs) {
+      lines.push(`  - ${out}`);
+    }
+    lines.push(`gate: ${gate}`);
+    lines.push('snapshot: true');
+    if (tools.length > 0) {
+      lines.push('tools:');
+      for (const tool of tools) {
+        lines.push(`  - ${tool}`);
+      }
+    } else {
+      lines.push('tools: []');
+    }
+    lines.push('```');
+    lines.push('');
+    lines.push('### Instructions');
+    lines.push('');
+    lines.push(
+      `Execute OpenMontage stage \`${mapping.nativeStage}\` according to \`pipeline_defs/${pipelineName}.yaml\`.`,
+    );
+    if (skillRel) {
+      lines.push(`Read and follow \`$OPENMONTAGE_DIR/${skillRel}\` before writing outputs.`);
+    }
+    if (rawStage.required_inputs && rawStage.required_inputs.length > 0) {
+      lines.push(`Required inputs: ${rawStage.required_inputs.join(', ')}.`);
+    }
+    if (rawStage.review !== undefined) {
+      lines.push(`Review criteria: ${JSON.stringify(rawStage.review)}`);
+    }
+    if (rawStage.success_criteria !== undefined) {
+      lines.push(`Success criteria: ${JSON.stringify(rawStage.success_criteria)}`);
+    }
+    lines.push('');
+    lines.push('### Constraints');
+    lines.push('');
+    lines.push('- Execute only the current stage; do not advance to the next stage or self-approve human gates.');
+    lines.push('- Write all outputs inside `$VIDEOFLOW_PROJECT_DIR` using the exact paths listed in the contract.');
+    if (mapping.nativeStage === 'proposal') {
+      lines.push('- Submit `artifacts/proposal_packet.json` with `approval.status = "pending"`.');
+    }
+    if (mapping.nativeStage === 'publish') {
+      lines.push('- Local export only. Do not publish externally.');
+    }
+    lines.push('');
+  }
+
+  const markdown = `${lines.join('\n')}\n`;
+
+  // Reparse before writing to guarantee 1 valid contract per stage
+  const spec = parseWorkflow(outWorkflowId, markdown);
+
+  fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+  const tmpPath = `${outAbs}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, markdown, 'utf8');
+    fs.renameSync(tmpPath, outAbs);
+  } catch (err) {
+    if (fs.existsSync(tmpPath)) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    throw err;
+  }
+
+  return {
+    workflowId: outWorkflowId,
+    filePath: outAbs,
+    relPath,
+    spec,
+  };
+}
+
+export function computeFilesDigest(projectDir: string, relPaths: readonly string[]): CasDigest {
+  const hash = createHash('sha256');
+  const sorted = [...relPaths].sort();
+  for (const rel of sorted) {
+    const abs = path.join(projectDir, rel);
+    hash.update(rel);
+    hash.update('\0');
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      hash.update(fs.readFileSync(abs));
+    } else {
+      hash.update('<missing>');
+    }
+    hash.update('\0');
+  }
+  return `sha256:${hash.digest('hex')}`;
+}
+
+export interface PythonBridgeResult {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  status: number | null;
+}
+
+function runPythonSnippet(
+  pythonBin: string,
+  code: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): PythonBridgeResult {
+  const res = spawnSync(pythonBin, ['-c', code, ...args], {
+    cwd,
+    env,
+    encoding: 'utf8',
+    timeout: 60_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  return {
+    ok: res.status === 0,
+    stdout: res.stdout ?? '',
+    stderr: res.stderr ?? '',
+    status: res.status,
+  };
+}
+
+export function validateJsonAgainstSchema(
+  openmontageDir: string,
+  pythonBin: string,
+  schemaRelPath: string,
+  artifactAbsPath: string,
+  env: NodeJS.ProcessEnv,
+): { valid: boolean; error?: string } {
+  const schemaAbs = path.join(openmontageDir, schemaRelPath);
+  if (!fs.existsSync(schemaAbs)) {
+    return { valid: false, error: `Schema file not found: ${schemaRelPath}` };
+  }
+  if (!fs.existsSync(artifactAbsPath)) {
+    return { valid: false, error: `Artifact file not found: ${artifactAbsPath}` };
+  }
+
+  // First parse JSON in Node so syntax errors are caught immediately
+  let parsedArtifact: unknown;
+  try {
+    parsedArtifact = JSON.parse(fs.readFileSync(artifactAbsPath, 'utf8'));
+  } catch (err) {
+    return {
+      valid: false,
+      error: `Invalid JSON in ${path.basename(artifactAbsPath)}: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!isRecord(parsedArtifact)) {
+    return {
+      valid: false,
+      error: `Artifact ${path.basename(artifactAbsPath)} must be a JSON object.`,
+    };
+  }
+
+  const pyCode = [
+    'import json, sys',
+    'schema_path, data_path = sys.argv[1], sys.argv[2]',
+    'with open(schema_path, "r", encoding="utf-8") as f: schema = json.load(f)',
+    'with open(data_path, "r", encoding="utf-8") as f: data = json.load(f)',
+    'try:',
+    '    import jsonschema',
+    '    jsonschema.validate(instance=data, schema=schema)',
+    'except ImportError:',
+    '    req = schema.get("required", [])',
+    '    if isinstance(req, list) and isinstance(data, dict):',
+    '        missing = [k for k in req if k not in data]',
+    '        if missing:',
+    '            print(f"Missing required fields: {missing}", file=sys.stderr)',
+    '            sys.exit(1)',
+    'except Exception as e:',
+    '    print(str(e), file=sys.stderr)',
+    '    sys.exit(1)',
+  ].join('\n');
+
+  const res = runPythonSnippet(
+    pythonBin,
+    pyCode,
+    [schemaAbs, artifactAbsPath],
+    env,
+    openmontageDir,
+  );
+  if (!res.ok) {
+    return {
+      valid: false,
+      error: res.stderr.trim() || res.stdout.trim() || `Schema validation failed for ${schemaRelPath}`,
+    };
+  }
+  return { valid: true };
+}
+
+export function assertCheckpointProjectPath(projectsDir: string, projectId: string, projectDir: string): void {
+  const expected = fs.realpathSync(projectDir);
+  const candidate = fs.realpathSync(path.join(projectsDir, projectId));
+  if (expected !== candidate) {
+    throw new VideoFlowError(
+      `OpenMontage checkpoint path mismatch: realpath(${path.join(projectsDir, projectId)})=${candidate} != realpath(${projectDir})=${expected}`,
+      4,
+      'VALIDATION',
+    );
+  }
+}
+
+export interface WriteCheckpointOptions {
+  openmontageDir: string;
+  pythonBin: string;
+  projectsDir: string;
+  projectId: string;
+  projectDir: string;
+  nativeStage: string;
+  status: string;
+  review?: Record<string, unknown>;
+  extra?: Record<string, unknown>;
+  env: NodeJS.ProcessEnv;
+}
+
+export function writeNativeCheckpoint(options: WriteCheckpointOptions): { ok: boolean; error?: string } {
+  assertCheckpointProjectPath(options.projectsDir, options.projectId, options.projectDir);
+
+  const payload = JSON.stringify({
+    pipeline_type: SUPPORTED_OPENMONTAGE_PIPELINE,
+    pipeline_dir: options.projectsDir,
+    project_id: options.projectId,
+    stage: options.nativeStage,
+    status: options.status,
+    review: options.review ?? { passed: true, status: 'passed' },
+    extra: options.extra ?? {},
+  });
+
+  const pyCode = [
+    'import json, os, sys',
+    'om_dir = sys.argv[1]',
+    'payload = json.loads(sys.argv[2])',
+    'sys.path.insert(0, om_dir)',
+    'from lib import checkpoint as cp',
+    'p_dir = payload["pipeline_dir"]',
+    'pid = payload["project_id"]',
+    'stage = payload["stage"]',
+    'status = payload["status"]',
+    'review = payload.get("review")',
+    'extra = payload.get("extra") or {}',
+    'if hasattr(cp, "write_checkpoint"):',
+    '    cp.write_checkpoint(pipeline_type=payload["pipeline_type"], pipeline_dir=p_dir, project_id=pid, stage=stage, status=status, review=review, **extra)',
+    'elif hasattr(cp, "save_checkpoint"):',
+    '    cp.save_checkpoint(pipeline_type=payload["pipeline_type"], pipeline_dir=p_dir, project_id=pid, stage=stage, status=status, review=review, **extra)',
+    'else:',
+    '    out_path = os.path.join(p_dir, pid, f"checkpoint_{stage}.json")',
+    '    doc = {"pipeline_type": payload["pipeline_type"], "project_id": pid, "stage": stage, "status": status, "review": review}',
+    '    doc.update(extra)',
+    '    with open(out_path, "w", encoding="utf-8") as f:',
+    '        json.dump(doc, f, indent=2)',
+  ].join('\n');
+
+  const res = runPythonSnippet(
+    options.pythonBin,
+    pyCode,
+    [options.openmontageDir, payload],
+    options.env,
+    options.projectDir,
+  );
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: res.stderr.trim() || res.stdout.trim() || `Failed to write checkpoint for stage ${options.nativeStage}`,
+    };
+  }
+  return { ok: true };
+}
+
+export function ensureResearchCheckpoint(
+  options: Omit<WriteCheckpointOptions, 'nativeStage' | 'status'>,
+): { ok: boolean; error?: string } {
+  const cpPath = path.join(options.projectDir, 'checkpoint_research.json');
+  if (fs.existsSync(cpPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cpPath, 'utf8')) as unknown;
+      if (isRecord(parsed) && parsed.status === 'completed') {
+        return { ok: true };
+      }
+    } catch {
+      // rewrite if corrupt
+    }
+  }
+  return writeNativeCheckpoint({
+    ...options,
+    nativeStage: 'research',
+    status: 'completed',
+    review: { passed: true, status: 'passed', source: 'vf_auto_research_checkpoint' },
+  });
+}
+
+export function readNativeCheckpoint(
+  projectDir: string,
+  nativeStage: string,
+): Record<string, unknown> | null {
+  const cpPath = path.join(projectDir, `checkpoint_${nativeStage}.json`);
+  if (!fs.existsSync(cpPath)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cpPath, 'utf8')) as unknown;
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPassingReviewObject(review: unknown): boolean {
+  if (!isRecord(review)) {
+    return false;
+  }
+  if (review.passed === true) {
+    return true;
+  }
+  if (typeof review.status === 'string') {
+    const s = review.status.toLowerCase();
+    return s === 'pass' || s === 'passed' || s === 'approved';
+  }
+  if (typeof review.verdict === 'string') {
+    const v = review.verdict.toLowerCase();
+    return v === 'pass' || v === 'passed' || v === 'approved';
+  }
+  return false;
+}
+
+export interface StageValidationContext {
+  openmontageDir: string;
+  pythonBin: string;
+  ffprobeBin: string;
+  projectsDir: string;
+  projectId: string;
+  projectDir: string;
+  stage: WorkflowStage;
+  env: NodeJS.ProcessEnv;
+  preRunMtimes?: Map<string, number>;
+  runCommand?: RunCommand;
+}
+
+export interface StageValidationResult {
+  valid: boolean;
+  error?: string;
+  probe?: ProbeSummary;
+  exportBundlePath?: string;
+}
+
+export function validateOpenMontageStageOutputs(
+  ctx: StageValidationContext,
+): StageValidationResult {
+  const nativeStage = ctx.stage.contract.openmontage_stage ?? ctx.stage.id.replace(/-/g, '_');
+
+  // 1. Freshness check for outputs if preRunMtimes provided
+  if (ctx.preRunMtimes) {
+    for (const rel of ctx.stage.contract.outputs) {
+      const abs = path.join(ctx.projectDir, rel);
+      if (!fs.existsSync(abs)) {
+        return { valid: false, error: `Missing required output: ${rel}` };
+      }
+      const prevMtime = ctx.preRunMtimes.get(rel);
+      if (prevMtime !== undefined) {
+        const curMtime = fs.statSync(abs).mtimeMs;
+        if (curMtime <= prevMtime) {
+          return {
+            valid: false,
+            error: `Output "${rel}" is stale (not updated during this stage run).`,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Validate JSON artifacts against native schemas
+  const mapping = ANIMATED_EXPLAINER_STAGE_MAP.find((m) => m.nativeStage === nativeStage);
+  if (mapping) {
+    for (const key of mapping.producesKeys) {
+      const artifactRel = KNOWN_PRODUCES_TO_OUTPUTS[key];
+      if (!artifactRel) {
+        continue;
+      }
+      const res = validateJsonAgainstSchema(
+        ctx.openmontageDir,
+        ctx.pythonBin,
+        `schemas/artifacts/${key}.schema.json`,
+        path.join(ctx.projectDir, artifactRel),
+        ctx.env,
+      );
+      if (!res.valid) {
+        return { valid: false, error: `Schema validation failed for ${artifactRel}: ${res.error}` };
+      }
+    }
+  }
+
+  // 3. Validate review data
+  // review.schema.json excludes research and proposal, so check checkpoint review data for those.
+  if (nativeStage === 'research' || nativeStage === 'proposal') {
+    const cp = readNativeCheckpoint(ctx.projectDir, nativeStage);
+    if (cp && cp.review !== undefined && !isPassingReviewObject(cp.review)) {
+      return {
+        valid: false,
+        error: `Stage "${nativeStage}" checkpoint review did not pass.`,
+      };
+    }
+  } else if (nativeStage === 'compose') {
+    const finalReviewPath = path.join(ctx.projectDir, 'artifacts/final_review.json');
+    try {
+      const reviewObj = JSON.parse(fs.readFileSync(finalReviewPath, 'utf8')) as unknown;
+      if (!isPassingReviewObject(reviewObj)) {
+        return { valid: false, error: 'Compose final_review.json did not pass.' };
+      }
+    } catch {
+      return { valid: false, error: 'Compose final_review.json is unreadable.' };
+    }
+  } else {
+    const cp = readNativeCheckpoint(ctx.projectDir, nativeStage);
+    if (cp && cp.review !== undefined && !isPassingReviewObject(cp.review)) {
+      return {
+        valid: false,
+        error: `Stage "${nativeStage}" review did not pass.`,
+      };
+    }
+  }
+
+  // 4. Proposal-specific check: must start at pending (or already approved/approved_with_changes)
+  if (nativeStage === 'proposal') {
+    const packetPath = path.join(ctx.projectDir, 'artifacts/proposal_packet.json');
+    const packet = JSON.parse(fs.readFileSync(packetPath, 'utf8')) as Record<string, unknown>;
+    const approval = isRecord(packet.approval) ? packet.approval : null;
+    const status = approval && typeof approval.status === 'string' ? approval.status : '';
+    if (status === 'rejected') {
+      return { valid: false, error: 'Proposal was rejected.' };
+    }
+    if (status !== 'pending' && status !== 'approved' && status !== 'approved_with_changes') {
+      return {
+        valid: false,
+        error: `Proposal packet approval.status must be "pending" (got "${status || '(missing)'}").`,
+      };
+    }
+  }
+
+  // 5. Compose media validation (ffprobe: video + audio + positive duration + render_report match)
+  let probe: ProbeSummary | undefined;
+  if (nativeStage === 'compose') {
+    const mp4Abs = path.join(ctx.projectDir, OPENMONTAGE_FINAL_MP4_REL);
+    if (!fs.existsSync(mp4Abs)) {
+      return { valid: false, error: `Missing ${OPENMONTAGE_FINAL_MP4_REL}.` };
+    }
+    try {
+      probe = probeMediaFile(ctx.ffprobeBin, mp4Abs, ctx.runCommand ?? defaultRunCommand);
+      assertPlayableProbe(probe, OPENMONTAGE_FINAL_MP4_REL);
+    } catch (err) {
+      return {
+        valid: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    // Check render_report references output.mp4 if output_path is present
+    const reportPath = path.join(ctx.projectDir, 'artifacts/render_report.json');
+    try {
+      const report = JSON.parse(fs.readFileSync(reportPath, 'utf8')) as Record<string, unknown>;
+      if (typeof report.output_path === 'string' && report.output_path.trim().length > 0) {
+        const repAbs = path.resolve(ctx.projectDir, report.output_path);
+        if (fs.existsSync(repAbs) && fs.realpathSync(repAbs) !== fs.realpathSync(mp4Abs)) {
+          return {
+            valid: false,
+            error: `render_report.json output_path (${report.output_path}) does not match ${OPENMONTAGE_FINAL_MP4_REL}.`,
+          };
+        }
+      }
+    } catch {
+      return { valid: false, error: 'render_report.json is unreadable.' };
+    }
+  }
+
+  // 6. Publish local export validation
+  let exportBundlePath: string | undefined;
+  if (nativeStage === 'publish') {
+    const mp4Abs = path.join(ctx.projectDir, OPENMONTAGE_FINAL_MP4_REL);
+    if (!fs.existsSync(mp4Abs)) {
+      return { valid: false, error: `Missing ${OPENMONTAGE_FINAL_MP4_REL} at publish.` };
+    }
+    try {
+      probe = probeMediaFile(ctx.ffprobeBin, mp4Abs, ctx.runCommand ?? defaultRunCommand);
+      assertPlayableProbe(probe, OPENMONTAGE_FINAL_MP4_REL);
+    } catch (err) {
+      return {
+        valid: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+    const pubPath = path.join(ctx.projectDir, 'artifacts/publish_log.json');
+    try {
+      const pub = JSON.parse(fs.readFileSync(pubPath, 'utf8')) as Record<string, unknown>;
+      const rawExport =
+        typeof pub.export_path === 'string'
+          ? pub.export_path
+          : typeof pub.bundle_path === 'string'
+            ? pub.bundle_path
+            : typeof pub.output_path === 'string'
+              ? pub.output_path
+              : '';
+      if (rawExport.trim().length === 0) {
+        return { valid: false, error: 'publish_log.json is missing local export_path / bundle_path.' };
+      }
+      const resolvedExport = path.isAbsolute(rawExport)
+        ? rawExport
+        : path.resolve(ctx.projectDir, rawExport);
+      if (!fs.existsSync(resolvedExport)) {
+        return {
+          valid: false,
+          error: `Local export bundle does not exist: ${rawExport}`,
+        };
+      }
+      exportBundlePath = resolvedExport;
+    } catch {
+      return { valid: false, error: 'publish_log.json is unreadable.' };
+    }
+  }
+
+  return {
+    valid: true,
+    ...(probe ? { probe } : {}),
+    ...(exportBundlePath ? { exportBundlePath } : {}),
+  };
+}
+
+export interface ProposalApprovalOptions {
+  openmontageDir: string;
+  pythonBin: string;
+  projectsDir: string;
+  projectId: string;
+  projectDir: string;
+  source: 'vf_next' | 'vf_yes';
+  env: NodeJS.ProcessEnv;
+}
+
+export function synchronizeProposalApproval(
+  options: ProposalApprovalOptions,
+): { ok: boolean; error?: string } {
+  const packetPath = path.join(options.projectDir, 'artifacts/proposal_packet.json');
+  const decisionLogPath = path.join(options.projectDir, 'decision_log.json');
+  if (!fs.existsSync(packetPath)) {
+    return { ok: false, error: 'Missing artifacts/proposal_packet.json.' };
+  }
+
+  let packet: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(packetPath, 'utf8')) as unknown;
+    if (!isRecord(parsed)) {
+      return { ok: false, error: 'artifacts/proposal_packet.json must be a JSON object.' };
+    }
+    packet = parsed;
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unreadable proposal_packet.json: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const approval = isRecord(packet.approval) ? { ...packet.approval } : {};
+  const currentStatus = typeof approval.status === 'string' ? approval.status : 'pending';
+
+  if (currentStatus === 'rejected') {
+    return { ok: false, error: 'Proposal approval status is rejected. Cannot advance.' };
+  }
+
+  // Check for missing sample or spend authorization (--yes covers VF gates only, never extra spend or sample auth)
+  if (packet.requires_sample_approval === true && packet.sample_approved !== true) {
+    return {
+      ok: false,
+      error: 'Proposal requires sample approval before advancing (--yes does not waive sample approval).',
+    };
+  }
+  if (packet.requires_spend_authorization === true && packet.spend_authorized !== true) {
+    return {
+      ok: false,
+      error: 'Proposal requires spend authorization before advancing (--yes does not waive paid spend).',
+    };
+  }
+
+  // Update proposal_packet approval status if pending
+  const now = new Date().toISOString();
+  if (currentStatus === 'pending') {
+    approval.status = 'approved';
+    approval.approved_by = options.source;
+    approval.approved_at = now;
+    packet.approval = approval;
+    fs.writeFileSync(packetPath, `${JSON.stringify(packet, null, 2)}\n`, 'utf8');
+  }
+
+  // Append to root decision_log.json
+  let decisionLog: Record<string, unknown> = { decisions: [] };
+  if (fs.existsSync(decisionLogPath)) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(decisionLogPath, 'utf8')) as unknown;
+      if (isRecord(existing)) {
+        decisionLog = existing;
+      } else if (Array.isArray(existing)) {
+        decisionLog = { decisions: existing };
+      }
+    } catch {
+      decisionLog = { decisions: [] };
+    }
+  }
+  const decisions = Array.isArray(decisionLog.decisions) ? [...decisionLog.decisions] : [];
+  decisions.push({
+    stage: 'proposal',
+    decision: approval.status,
+    source: options.source,
+    timestamp: now,
+  });
+  decisionLog.decisions = decisions;
+  fs.writeFileSync(decisionLogPath, `${JSON.stringify(decisionLog, null, 2)}\n`, 'utf8');
+
+  // Ensure research checkpoint exists before writing proposal checkpoint
+  const researchRes = ensureResearchCheckpoint({
+    openmontageDir: options.openmontageDir,
+    pythonBin: options.pythonBin,
+    projectsDir: options.projectsDir,
+    projectId: options.projectId,
+    projectDir: options.projectDir,
+    env: options.env,
+  });
+  if (!researchRes.ok) {
+    return researchRes;
+  }
+
+  // Synchronize native checkpoint_proposal.json
+  const cpRes = writeNativeCheckpoint({
+    openmontageDir: options.openmontageDir,
+    pythonBin: options.pythonBin,
+    projectsDir: options.projectsDir,
+    projectId: options.projectId,
+    projectDir: options.projectDir,
+    nativeStage: 'proposal',
+    status: 'completed',
+    review: { passed: true, status: 'passed', approval_source: options.source },
+    extra: { approval_status: approval.status, approval_source: options.source },
+    env: options.env,
+  });
+  if (!cpRes.ok) {
+    return cpRes;
+  }
+
+  // Revalidate final approval status
+  const finalStatus = typeof approval.status === 'string' ? approval.status : '';
+  if (finalStatus !== 'approved' && finalStatus !== 'approved_with_changes') {
+    return {
+      ok: false,
+      error: `Proposal approval status must be "approved" or "approved_with_changes" (got "${finalStatus}").`,
+    };
+  }
+
+  return { ok: true };
+}

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError } from './errors.js';
-import type { AgentProfile, VideoFlowConfig } from './types.js';
+import type { AgentProfile, OpenMontageConfig, VideoFlowConfig } from './types.js';
 
 export const DEFAULT_CONFIG: VideoFlowConfig = {
   defaultAgent: 'claude',
@@ -62,7 +62,26 @@ export function parseConfig(value: unknown, source = 'config'): VideoFlowConfig 
     );
   }
 
-  return { defaultAgent: value.defaultAgent, agents };
+  let openmontage: OpenMontageConfig | undefined;
+  if (value.openmontage !== undefined) {
+    if (!isRecord(value.openmontage)) {
+      throw new ConfigError(`${source} "openmontage" must be an object.`);
+    }
+    if (value.openmontage.dir !== undefined) {
+      if (typeof value.openmontage.dir !== 'string' || value.openmontage.dir.trim().length === 0) {
+        throw new ConfigError(`${source} "openmontage.dir" must be a non-empty string.`);
+      }
+      openmontage = { dir: value.openmontage.dir.trim() };
+    } else {
+      openmontage = {};
+    }
+  }
+
+  return {
+    defaultAgent: value.defaultAgent,
+    ...(openmontage !== undefined ? { openmontage } : {}),
+    agents,
+  };
 }
 
 export function loadConfig(homeDir: string): VideoFlowConfig {
