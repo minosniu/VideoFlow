@@ -1143,6 +1143,7 @@ export interface StageValidationContext {
   stage: WorkflowStage;
   env: NodeJS.ProcessEnv;
   preRunMtimes?: Map<string, number>;
+  postApproval?: boolean;
   runCommand?: RunCommand;
 }
 
@@ -1151,6 +1152,84 @@ export interface StageValidationResult {
   error?: string;
   probe?: ProbeSummary;
   exportBundlePath?: string;
+}
+
+export function validateProposalCheckpointRecord(
+  cp: Record<string, unknown> | null,
+  projectId: string,
+  opts?: { allowCompletedApproved?: boolean },
+): { ok: boolean; error?: string } {
+  if (!cp) {
+    return { ok: false, error: 'Stage "proposal" is missing checkpoint_proposal.json with passing review.' };
+  }
+  if (cp.stage !== 'proposal') {
+    return {
+      ok: false,
+      error: `checkpoint_proposal.json stage mismatch: expected "proposal", got "${String(cp.stage ?? '')}".`,
+    };
+  }
+  if (cp.project_id !== projectId) {
+    return {
+      ok: false,
+      error: `checkpoint_proposal.json project_id mismatch: expected "${projectId}", got "${String(cp.project_id ?? '')}".`,
+    };
+  }
+  if (cp.pipeline_type !== undefined && cp.pipeline_type !== SUPPORTED_OPENMONTAGE_PIPELINE) {
+    return {
+      ok: false,
+      error: `checkpoint_proposal.json pipeline_type mismatch: expected "${SUPPORTED_OPENMONTAGE_PIPELINE}", got "${String(cp.pipeline_type)}".`,
+    };
+  }
+  const status = typeof cp.status === 'string' ? cp.status : '';
+  if (opts?.allowCompletedApproved) {
+    if (status !== 'completed' || cp.human_approved !== true) {
+      return {
+        ok: false,
+        error: `checkpoint_proposal.json must be completed with human_approved=true after approval (got status="${status}", human_approved=${String(cp.human_approved)}).`,
+      };
+    }
+  } else if (status !== 'awaiting_human') {
+    return {
+      ok: false,
+      error: `checkpoint_proposal.json must have status="awaiting_human" before approval (got "${status || '(missing)'}").`,
+    };
+  }
+  if (!isPassingReviewObject(cp.review)) {
+    return {
+      ok: false,
+      error: 'Stage "proposal" checkpoint review did not pass.',
+    };
+  }
+  return { ok: true };
+}
+
+export function computeEffectiveProposalCost(costEstimate: Record<string, unknown> | null): {
+  effectiveCost: number;
+  requiresBudgetAuth: boolean;
+} {
+  if (!costEstimate) {
+    return { effectiveCost: 0, requiresBudgetAuth: false };
+  }
+  const total =
+    typeof costEstimate.total_estimated_usd === 'number' && Number.isFinite(costEstimate.total_estimated_usd)
+      ? Math.max(0, costEstimate.total_estimated_usd)
+      : 0;
+  let lineSum = 0;
+  if (Array.isArray(costEstimate.line_items)) {
+    for (const item of costEstimate.line_items) {
+      if (isRecord(item) && typeof item.estimated_usd === 'number' && Number.isFinite(item.estimated_usd)) {
+        lineSum += Math.max(0, item.estimated_usd);
+      }
+    }
+  }
+  const effectiveCost = Math.max(total, lineSum);
+  const verdict = typeof costEstimate.budget_verdict === 'string' ? costEstimate.budget_verdict : '';
+  const verdictRequiresAuth =
+    verdict.length > 0 && verdict !== 'within_budget' && verdict !== 'no_budget_set';
+  return {
+    effectiveCost,
+    requiresBudgetAuth: effectiveCost > 0 || verdictRequiresAuth,
+  };
 }
 
 export function validateOpenMontageStageOutputs(
@@ -1204,6 +1283,14 @@ export function validateOpenMontageStageOutputs(
     const cp = readNativeCheckpoint(ctx.projectDir, 'research');
     if (cp && cp.review !== undefined && cp.review !== null && !isPassingReviewObject(cp.review)) {
       return { valid: false, error: 'Stage "research" checkpoint review did not pass.' };
+    }
+  } else if (nativeStage === 'proposal') {
+    const cp = readNativeCheckpoint(ctx.projectDir, 'proposal');
+    const cpCheck = validateProposalCheckpointRecord(cp, ctx.projectId, {
+      allowCompletedApproved: ctx.postApproval === true,
+    });
+    if (!cpCheck.ok) {
+      return { valid: false, error: cpCheck.error };
     }
   } else if (nativeStage === 'compose') {
     const finalReviewPath = path.join(ctx.projectDir, 'artifacts/final_review.json');
@@ -1425,35 +1512,34 @@ export function synchronizeProposalApproval(
     }
   }
 
-  // Require agent's checkpoint_proposal.json with a passing review before approving
+  // Require agent's checkpoint_proposal.json with matching identity, status="awaiting_human", and passing review (R1)
   const existingProposalCp = readNativeCheckpoint(options.projectDir, 'proposal');
-  if (!existingProposalCp || !isPassingReviewObject(existingProposalCp.review)) {
+  const cpCheck = validateProposalCheckpointRecord(existingProposalCp, options.projectId, {
+    allowCompletedApproved: false,
+  });
+  if (!cpCheck.ok) {
     return {
       ok: false,
-      error: 'Proposal is missing checkpoint_proposal.json with a passing review. Cannot advance.',
+      error: cpCheck.error ?? 'Proposal checkpoint is not ready for approval.',
     };
   }
 
-  // Native spend authorization check (B1 & M1):
+  // Native spend authorization check (B1, M1, R2):
   // NEVER trust agent-written approval.approved_budget_usd.
-  // Under vf_yes, ANY paid plan (total_estimated_usd > 0) is blocked.
-  // Under vf_next, require explicit human --approve-budget <usd> >= total_estimated_usd.
+  // Effective cost = max(total_estimated_usd, sum(line_items[].estimated_usd)); also check budget_verdict.
   const costEstimate = isRecord(packet.cost_estimate) ? packet.cost_estimate : null;
-  const totalEstimated =
-    costEstimate && typeof costEstimate.total_estimated_usd === 'number'
-      ? costEstimate.total_estimated_usd
-      : 0;
-  if (totalEstimated > 0) {
+  const { effectiveCost, requiresBudgetAuth } = computeEffectiveProposalCost(costEstimate);
+  if (requiresBudgetAuth) {
     if (options.source === 'vf_yes') {
       return {
         ok: false,
-        error: `Proposal has estimated cost $${totalEstimated} > $0. --yes confirms VF stage gates only and never authorizes paid spend; run \`vf next ${options.projectId} --approve-budget ${totalEstimated}\` to authorize explicitly.`,
+        error: `Proposal has effective estimated cost $${effectiveCost} (or non-free budget verdict). --yes confirms VF stage gates only and never authorizes paid spend; run \`vf next ${options.projectId} --approve-budget ${effectiveCost}\` to authorize explicitly.`,
       };
     }
-    if (options.approveBudgetUsd === undefined || options.approveBudgetUsd < totalEstimated) {
+    if (options.approveBudgetUsd === undefined || options.approveBudgetUsd < effectiveCost) {
       return {
         ok: false,
-        error: `Proposal has estimated cost $${totalEstimated}. Pass \`--approve-budget ${totalEstimated}\` to \`vf next ${options.projectId}\` to explicitly authorize paid spend.`,
+        error: `Proposal has effective estimated cost $${effectiveCost}. Pass \`--approve-budget ${effectiveCost}\` to \`vf next ${options.projectId}\` to explicitly authorize paid spend.`,
       };
     }
     approval.approved_budget_usd = options.approveBudgetUsd;
@@ -1571,7 +1657,7 @@ export function synchronizeProposalApproval(
       decision_log: decisionLog,
     },
     humanApproved: true,
-    review: existingProposalCp.review as Record<string, unknown>,
+    review: existingProposalCp!.review as Record<string, unknown>,
     metadata: {
       approval_status: approval.status,
       approval_source: options.source,

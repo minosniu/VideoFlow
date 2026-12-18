@@ -1607,6 +1607,7 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         projectDir: dir,
         stage,
         env: childEnv,
+        postApproval: true,
       });
       if (!validation.valid) {
         throw new VideoFlowError(

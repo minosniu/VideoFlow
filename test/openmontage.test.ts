@@ -418,7 +418,15 @@ fs.mkdirSync(path.join(projectDir, 'artifacts'), { recursive: true });
 const writeCp = (nativeStage, status, review = { status: 'pass', passed: true }) => {
   fs.writeFileSync(
     path.join(projectDir, \`checkpoint_\${nativeStage}.json\`),
-    JSON.stringify({ version: '1.0', stage: nativeStage, status, human_approved: false, review }, null, 2),
+    JSON.stringify({
+      version: '1.0',
+      project_id: path.basename(projectDir),
+      pipeline_type: 'animated-explainer',
+      stage: nativeStage,
+      status,
+      human_approved: false,
+      review,
+    }, null, 2),
   );
 };
 
@@ -921,6 +929,9 @@ if (stage === 'research') {
   }));
 } else if (stage === 'proposal') {
   const paid = process.env.REAL_OM_PAID === '1';
+  const understated = process.env.REAL_OM_UNDERSTATED === '1';
+  const cpStatus = process.env.REAL_OM_CP_STATUS || 'awaiting_human';
+  const cpProjId = process.env.REAL_OM_CP_PROJ_ID || path.basename(dir);
   fs.writeFileSync(path.join(dir, 'artifacts/proposal_packet.json'), JSON.stringify({
     version: '1.0',
     concept_options: [
@@ -930,11 +941,24 @@ if (stage === 'research') {
     ],
     selected_concept: { concept_id: 'c1', rationale: 'Clearest explanation' },
     production_plan: { pipeline: 'animated-explainer', render_runtime: 'ffmpeg', stages: [] },
-    cost_estimate: { total_estimated_usd: paid ? 0.52 : 0, line_items: [{ tool: 'ffmpeg', operation: 'render', estimated_usd: paid ? 0.52 : 0 }], budget_verdict: 'within_budget' },
+    cost_estimate: {
+      total_estimated_usd: paid ? 0.52 : 0,
+      line_items: [{ tool: 'ffmpeg', operation: 'render', estimated_usd: understated ? 4.0 : paid ? 0.52 : 0 }],
+      budget_verdict: 'within_budget',
+    },
     approval: { status: 'pending', ...(paid ? { approved_budget_usd: 0.52 } : {}) },
   }));
   fs.writeFileSync(path.join(dir, 'decision_log.json'), JSON.stringify({ version: '1.0', project_id: path.basename(dir), decisions: [] }));
-  fs.writeFileSync(path.join(dir, 'checkpoint_proposal.json'), JSON.stringify({ version: '1.0', project_id: path.basename(dir), pipeline_type: 'animated-explainer', stage: 'proposal', status: 'awaiting_human', human_approval_required: true, human_approved: false, review: { status: 'pass', passed: true } }));
+  fs.writeFileSync(path.join(dir, 'checkpoint_proposal.json'), JSON.stringify({
+    version: '1.0',
+    project_id: cpProjId,
+    pipeline_type: 'animated-explainer',
+    stage: 'proposal',
+    status: cpStatus,
+    human_approval_required: true,
+    human_approved: false,
+    review: { status: 'pass', passed: true },
+  }));
 }
 `,
       { mode: 0o755 },
@@ -963,5 +987,43 @@ if (stage === 'research') {
     assert.equal(nextPaid.exitCode, 0, nextPaid.stderr + nextPaid.stdout);
     const state = await engine.getProjectState('real-paid');
     assert.equal(state.metadata.currentStage, 'script');
+
+    // R1: in_progress, completed without human_approved, and wrong project_id are all blocked with unchanged files/snapshots
+    await engine.initProject('real-r1', 'om-animated-explainer', { brief: 'How rainbows form\n', requireCleanHead: true });
+    await engine.runStage('real-r1', 'go', { agent: 'real-om' });
+    const r1SnapsBefore = engine.listSnapshots('real-r1').length;
+    for (const envExtra of [
+      { REAL_OM_CP_STATUS: 'in_progress' },
+      { REAL_OM_CP_STATUS: 'completed' },
+      { REAL_OM_CP_PROJ_ID: 'wrong-project' },
+    ]) {
+      const r1Res = await engine.runStage('real-r1', 'go', {
+        agent: 'real-om',
+        yes: true,
+        env: { ...process.env, ...envExtra },
+      });
+      assert.ok(r1Res.validationError);
+      assert.equal(r1Res.currentStage, 'proposal');
+      assert.equal(engine.listSnapshots('real-r1').length, r1SnapsBefore);
+      const pkt = JSON.parse(fs.readFileSync(path.join(engine.projectDir('real-r1'), 'artifacts/proposal_packet.json'), 'utf8'));
+      assert.equal(pkt.approval.status, 'pending');
+    }
+
+    // R2: total_estimated_usd=0 but line_items sum=$4.00 is blocked under --yes and vf next, leaving files/snapshots unchanged
+    await engine.initProject('real-r2', 'om-animated-explainer', { brief: 'How rainbows form\n', requireCleanHead: true });
+    await engine.runStage('real-r2', 'go', { agent: 'real-om' });
+    const r2SnapsBefore = engine.listSnapshots('real-r2').length;
+    await assert.rejects(
+      () => engine.runStage('real-r2', 'go', { agent: 'real-om', yes: true, env: { ...process.env, REAL_OM_UNDERSTATED: '1' } }),
+      /never authorizes paid spend/i,
+    );
+    assert.equal(engine.listSnapshots('real-r2').length, r2SnapsBefore);
+    const r2PktBefore = fs.readFileSync(path.join(engine.projectDir('real-r2'), 'artifacts/proposal_packet.json'), 'utf8');
+    const r2LogBefore = fs.readFileSync(path.join(engine.projectDir('real-r2'), 'decision_log.json'), 'utf8');
+    const r2NextFail = await runCli(['next', 'real-r2'], { homeDir, repoDir });
+    assert.equal(r2NextFail.exitCode, 4);
+    assert.equal(fs.readFileSync(path.join(engine.projectDir('real-r2'), 'artifacts/proposal_packet.json'), 'utf8'), r2PktBefore);
+    assert.equal(fs.readFileSync(path.join(engine.projectDir('real-r2'), 'decision_log.json'), 'utf8'), r2LogBefore);
+    assert.equal(engine.listSnapshots('real-r2').length, r2SnapsBefore);
   });
 });
