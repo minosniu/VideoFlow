@@ -115,7 +115,7 @@ node dist/cli.js gui --port 0
 **逐步制作 `demo`**
 
 1. 在 **Web runner** 选择已安装且可用的工具。默认列表里没有你要用的工具时，参看下方的「自定义 Agent CLI」。
-2. 输入当前步骤的指令，点击 **Run**；如需中止，点击 **Abort**。
+2. 输入当前步骤的指令，点击 **Run**；如需中止，点击 **Abort**。不知道每一步怎么写提示词时，可直接参看下方「快速开始」中的 [路径 C：用 Codex 在网页里逐步制作《为什么天空是蓝色的》](#路径-c用-codex-在网页里逐步制作为什么天空是蓝色的)。
 3. 如果这一步需要你确认，先检查结果，再点击 **Next / approve gate**。
 
 > `init` 只创建项目。下方的「路径 A：无模型试玩」是独立演示，它使用临时目录且只生成占位文件，不会为这里的 `demo` 配置工具。
@@ -147,7 +147,11 @@ node dist/cli.js gui --port 0
 
 ## 快速开始 (Quickstart)
 
-完成上述安装后，可根据本机环境选择两条体验路径之一：
+完成上述安装后，可根据本机环境选择三条体验路径之一：
+
+- **路径 A**：无模型试玩（Mock 流程），免配置体验工作流推进与快照回退。
+- **路径 B**：Apple 芯片 Mac 完整本地生成（`create` 一键出片 + 网页单镜修改）。
+- **路径 C**：用 Codex 在网页里按 `animated-explainer` 四个阶段逐步制作《为什么天空是蓝色的》（含可直接复制的阶段提示词与门控核对清单）。
 
 ### 路径 A：无模型试玩（Mock 流程）
 
@@ -223,6 +227,81 @@ node dist/cli.js gui --project sky-demo --port 0
    - 如果此时点 **Cancel（取消）**，原视频和文件不会有任何改动。
 3. **确认生成并单独试看**：确认没问题后点 **Confirm edit（确认修改）**，等日志出现 `[done]`，第 3 镜就会更新为新画面；点第 3 张卡片的 **Play clip** 可以单独播放这一个镜头，前两个镜头的画面和所有旁白配音都保持原样。
 4. **不满意？一键退回原版**：点击 **Rollback to previous snapshot → Exact align → Confirm checkout**，视频立刻完整还原成修改前的版本，同时费用账本如实保留。
+
+### 路径 C：用 Codex 在网页里逐步制作《为什么天空是蓝色的》
+
+本路径以 `animated-explainer` 工作流为例，演示如何在网页 **Web runner** 中调用 Codex CLI，逐阶段完成 `research → script → assets → render` 四个阶段，并给出每一步可直接复制的提示词与人工核对要点。
+
+#### 准备工作与环境配置
+
+1. **两个终端与同一外部目录**：在仓库根目录分别打开**终端 A** 和**终端 B**，并使用相同的外部 `VIDEOFLOW_HOME`：
+
+   ```sh
+   # 终端 A
+   export VIDEOFLOW_HOME="$(mktemp -d)"
+   echo "$VIDEOFLOW_HOME"
+   ```
+
+   在**终端 B** 中导出终端 A 打印出的同一个绝对路径（`export VIDEOFLOW_HOME="<上面打印的路径>"`）。
+
+2. **前置工具要求**：确保本机已安装可用的 Codex CLI（且具备项目目录写入权限），并确认终端 A 的 `PATH` 中包含 `ffmpeg`（建议 `ffmpeg-full`）与 `ffprobe`，以及本机可用的中文语音工具（如 macOS `say`）、图像生成工具、本地 OpenMontage 合成工具。工作流定义中的 `tools` 列表仅作声明，不会自动安装工具；如果工具位于非默认路径，或需要提供离线可核对的 3 条权威来源，可在 `brief.txt` 中注明工具路径或来源摘录。
+
+3. **写入独立配置（仅限全新 `VIDEOFLOW_HOME`）**：默认内置配置仅为 `codex exec {{prompt}}`。为让本地 Ollama（`qwen3.5:9b`）可在仓库外的项目目录中写入文件并具备超时保护，先启动 Ollama 并确认已拉取 `qwen3.5:9b`，再在启动终端 A 前写入 `$VIDEOFLOW_HOME/config.json`（注意：`config.json` 会替换全部默认 Agent 配置）：
+
+   ```json
+   {"defaultAgent":"codex","agents":{"codex":{"cmd":"codex","args":["exec","--oss","--local-provider","ollama","-m","qwen3.5:9b","--skip-git-repo-check","-s","workspace-write","--","{{prompt}}"],"timeoutSec":600}}}
+   ```
+
+4. **启动网页并初始化项目**：在**终端 A** 启动 GUI 服务，并打开打印出的本机网址：
+
+   ```sh
+   VF_AGENT_TIMEOUT_SEC=600 node dist/cli.js gui --port 0
+   ```
+
+   在**终端 B** 创建项目 `sky-codex` 并写入 `brief.txt`（`init` 会创建空白 `brief.txt` 与初始快照；若无公网检索条件，请在 `brief.txt` 末尾补充 3 条已核实的来源 URL 与摘录）：
+
+   ```sh
+   node dist/cli.js init sky-codex --workflow animated-explainer &&
+   echo '为什么天空是蓝色的？面向小学生，中文解说，横屏 16:9，约 30 秒。三镜各约 10 秒：白光进入大气、短波散射更强、从地面看蓝天。配旁白和中文字幕。' > "$VIDEOFLOW_HOME/projects/sky-codex/brief.txt"
+   ```
+
+5. **在网页中选中项目与工具**：回到浏览器点击 **Refresh**，顶部选择 `sky-codex`，在 **Web runner** 中将 **Agent** 设为 `codex`。每执行一个阶段时，**完整替换** “Instruction for the current stage” 输入框内容（仅粘贴下方对应代码块中的文本），点击一次 **Run** 并等待日志出现 `[done]`。VideoFlow 会自动在项目目录中运行 Codex，并将当前阶段的契约、约束、已有素材与复用规则拼入提示词；各阶段之间不保留对话记忆。
+
+#### 四个阶段的可复制提示词与门控核对
+
+**1 · `research`（自动门控 `gate: auto`，不自动快照）**
+
+```text
+只做 research。读取 brief.txt，核对至少三个可信来源的原文，解释白光、大气分子与瑞利散射。把每条事实、来源标题、机构和真实 URL 写入 metadata/research.json，把受众、核心结论、三镜顺序和时长写入 metadata/proposal.json。来源不足时说明缺口并停止，不编造引用。检查两个 JSON 可解析，列出文件后停止。
+```
+
+- **核对与推进**：检查 `metadata/research.json` 和 `metadata/proposal.json` 均已生成且包含至少 3 个真实来源 URL。若运行正常退出（`exit=0` 且未被中止）且两份文件齐全，工作流会自动推进到 `script`（`autoAdvanced=true`），**此处不要点击 Next / approve gate**。如事实或引用有误，请先修正后再进入下一阶段。
+
+**2 · `script`（人工门控 `gate: human`，批准时生成快照 `gate:script`）**
+
+```text
+只做 script。读取 brief.txt、metadata/research.json 和 metadata/proposal.json。用小学生能懂的中文写三镜解说，时间为 0–10、10–20、20–30 秒。把镜头 ID、起止时间和旁白写入 metadata/script.json，把对应 ID、目标时长、画面描述和字幕写入 metadata/scene_plan.json。使用 scene_01 至 scene_03，检查两个 JSON 可解析、时间连续、内容一致。不要生成素材或推进阶段。
+```
+
+- **核对与推进**：检查 `metadata/script.json` 与 `metadata/scene_plan.json` 的镜头 ID（`scene_01`–`scene_03`）、旁白可读性与时间连续性。确认无误后点击一次 **Next / approve gate**，推进至 `assets` 并生成 `gate:script` 快照。
+
+**3 · `assets`（人工门控 `gate: human`，批准时生成快照 `gate:assets`）**
+
+```text
+只做 assets。读取 metadata/script.json 和 metadata/scene_plan.json，按镜头 ID 核对已有素材，只补缺失项。用本机中文语音工具生成 assets/audio/scene_01.wav 至 scene_03.wav，用本机图像工具生成 assets/generated/scene_01.png 至 scene_03.png，按旁白时间生成 assets/subtitles/captions.srt。把每镜 ID、相对路径、实测音频时长和字幕路径写入 metadata/asset_manifest.json。逐一检查能否解码和旁白是否超时。缺工具就报告并停止，不写占位文件，不推进阶段。
+```
+
+- **核对与推进**：检查 `metadata/asset_manifest.json`，确认 `assets/audio/*` 和 `assets/generated/*` 均已生成且三组音画均可正常播放/预览，同时核对 `assets/subtitles/captions.srt` 时间轴（SRT 供下一步合成使用，不在 `assets` 门控的强制模式列表内）。确认无误后点击 **Next / approve gate**，推进至 `render` 并生成 `gate:assets` 快照。
+
+**4 · `render`（人工门控 `gate: human`，批准时生成快照 `gate:render`）**
+
+```text
+只做 render。读取 metadata/scene_plan.json 和 metadata/asset_manifest.json，核对三镜音画及 assets/subtitles/captions.srt。调用本机 OpenMontage 合成工具和 FFmpeg 按顺序合成约 30 秒的 16:9 视频，带中文字幕，使用 H.264 和 AAC，写入 renders/final.mp4。用 ffprobe 检查时长和音视频流，用 FFmpeg 完整解码检查错误，报告结果和需人工核对的同步点。缺工具或素材就停止并指出缺项，不伪造成片，不自行批准。
+```
+
+- **核对与完成**：在网页 **Files** 面板或本地播放 `renders/final.mp4`，核对片头、转场、片尾、音画同步及中文字幕可读性。确认无误后点击 **Next / approve gate**，项目变为 `completed` 并生成 `gate:render` 快照（连同 `init` 共 4 个快照）。使用完毕后在终端 A 按 `Ctrl+C` 停止服务。
+
+> **异常与重试提示**：VideoFlow 的自动门控与 **Next / approve gate** 仅校验必需文件路径是否存在，内容质量需由人工在门控前复核。如某阶段失败、中止、超时或缺少产出文件，请先查看日志并补齐依赖，再在当前阶段重新点击 **Run**；切勿在产出不完整时点击 **Next / approve gate**。
 
 ---
 
