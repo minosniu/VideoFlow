@@ -2,6 +2,11 @@
 
 All notable changes to VideoFlow are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Local Isolated Runner Model**: Migrated the default local Ollama model from `gpt-oss:20b` to `qwen3.5:9b` (`LOCAL_MODEL` / `LOCAL_CODEX_MODEL`). Machines that only have `gpt-oss:20b` cached will fail preflight with exit code `20` until `ollama pull qwen3.5:9b` is run.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

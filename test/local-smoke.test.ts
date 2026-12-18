@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { EXIT_CODE } from '../src/errors.js';
 import {
+  LOCAL_MODEL,
   assertIsolationReady,
   buildAllowlistedEnv,
   digestsMatch,
@@ -34,6 +35,7 @@ import {
   deriveScenePlan,
 } from '../src/local-script.js';
 import {
+  LOCAL_CODEX_MODEL,
   buildLocalCodexProfile,
   buildSmokePrompt,
   PROMPT_TEXT_TARGET_CHARS,
@@ -85,7 +87,7 @@ function confirmedIsolation(): IsolationEvidence {
     },
     localWeights: {
       confirmed: true,
-      model: 'gpt-oss:20b',
+      model: 'qwen3.5:9b',
       digest: 'a'.repeat(64),
       detail: 'local manifest digest matches /api/tags',
     },
@@ -525,7 +527,7 @@ describe('runLocalSmoke', () => {
       '--local-provider',
       'ollama',
       '-m',
-      'gpt-oss:20b',
+      'qwen3.5:9b',
       '--ignore-user-config',
       '--ephemeral',
     ]);
@@ -683,7 +685,7 @@ describe('runSmokeCli', () => {
             ...confirmedIsolation(),
             localWeights: {
               confirmed: true,
-              model: 'gpt-oss:20b',
+              model: 'qwen3.5:9b',
               digest: fullDigest,
               detail: 'full digest matched',
             },
@@ -743,5 +745,12 @@ describe('parseProbeSummary', () => {
     assert.equal(probe.hasVideo, true);
     assert.equal(probe.hasAudio, true);
     assert.equal(probe.durationSeconds, 1.25);
+  });
+});
+
+describe('local model lock', () => {
+  it('locks LOCAL_MODEL and LOCAL_CODEX_MODEL to qwen3.5:9b', () => {
+    assert.equal(LOCAL_MODEL, 'qwen3.5:9b');
+    assert.equal(LOCAL_CODEX_MODEL, LOCAL_MODEL);
   });
 });

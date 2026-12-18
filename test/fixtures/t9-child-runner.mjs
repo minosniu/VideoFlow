@@ -95,7 +95,7 @@ const deps = {
     },
     localWeights: {
       confirmed: true,
-      model: 'gpt-oss:20b',
+      model: 'qwen3.5:9b',
       digest: 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       detail: 'verified local digest',
     },

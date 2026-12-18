@@ -54,7 +54,7 @@ node dist/cli.js workflows
   2. 安装 [Codex CLI](https://developers.openai.com/codex/cli/)（`0.177+`）与 [Ollama](https://ollama.com/download/mac)（`0.40+`）。
   3. 启动 Ollama，并在离线使用前[预拉取本地模型](https://docs.ollama.com/cli)到当前登录用户默认的 `~/.ollama/models` 目录（隔离运行器固定读取 `~/.ollama/models`，会忽略自定义 `OLLAMA_MODELS`）：
      ```sh
-     ollama pull gpt-oss:20b
+     ollama pull qwen3.5:9b
      ```
   4. 确认本机具备中文语音 **Tingting**（`say -v Tingting`）、`sandbox-exec`、`lsof`、`ffprobe` 以及 `ffmpeg` 的 `subtitles`、`libx264`、`aac` 支持。
 - **Linux 或 Intel Mac（待发布验证 / 未实测）**：
@@ -101,7 +101,7 @@ vf checkout demo "$start" --exact
 
 ### 路径 B：在 Apple 芯片 Mac 上用一句话生成真实视频
 
-确认已完成 Apple 芯片 Mac 的 `ffmpeg-full`、Codex CLI、Ollama 与 `gpt-oss:20b` 准备后，运行以下命令生成第一条中文科普短视频（以“为什么天空是蓝色的”为例）：
+确认已完成 Apple 芯片 Mac 的 `ffmpeg-full`、Codex CLI、Ollama 与 `qwen3.5:9b` 准备后，运行以下命令生成第一条中文科普短视频（以“为什么天空是蓝色的”为例）：
 
 ```sh
 export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
@@ -205,7 +205,7 @@ node dist/cli.js costs sky-demo --details
 A：最常见的原因是本机只装了普通版 `ffmpeg`（不含字幕滤镜）。请安装 `brew install ffmpeg-full`，并在运行命令前加上 `export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"`。
 
 **Q：本地模型没有预先下载好，运行会怎样？**  
-A：离线隔离运行器不会偷偷联网拉取模型或切换云端付费服务。如果本机缺少 `gpt-oss:20b` 权重，预检会直接以退出码 `20` 停止在推理之前。请先执行 `ollama pull gpt-oss:20b`。
+A：离线隔离运行器不会偷偷联网拉取模型或切换云端付费服务。如果本机缺少 `qwen3.5:9b` 权重，预检会直接以退出码 `20` 停止在推理之前。请先执行 `ollama pull qwen3.5:9b`。
 
 **Q：重复运行 `create` 并用同一个项目名会覆盖原来的视频吗？**  
 A：不会。系统会直接提示工程已存在并保护原文件不被覆盖；想做新片请换一个 `--project` 名字，想接着做请用 `resume`。
@@ -323,7 +323,7 @@ export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 npm run smoke:local
 ```
 
-本地隔离运行器固定使用本地模型 `gpt-oss:20b`（定义于 `src/local-smoke.ts` 与 `src/local-isolation.ts`），不读取 `config.json`。发送提示前必须全部通过四项 OS 级隔离预检（否则以退出码 `20` 终止、不调用模型）：
+本地隔离运行器固定使用本地模型 `qwen3.5:9b`（定义于 `src/local-smoke.ts` 与 `src/local-isolation.ts`），不读取 `config.json`。发送提示前必须全部通过四项 OS 级隔离预检（否则以退出码 `20` 终止、不调用模型）：
 1. **Seatbelt 网络隔离**：Codex 与 Ollama 两棵进程树均通过 `sandbox-exec` 拒绝非 loopback 出站；Codex 仅放行专用 Ollama 端口，Ollama 拒绝连 GUI `11434` 及系统代理端口。
 2. **专用监听归属**：专用 `ollama serve` 监听 `127.0.0.1:<fresh-port>`，经 `lsof` 证实归属该子进程 PID。
 3. **本地权重摘要**：核对当前登录用户默认 `~/.ollama/models` 磁盘 manifest 的完整 64 位 SHA-256 与 `/api/tags` 一致（忽略自定义 `OLLAMA_MODELS`），`/api/show` 无远程模型；禁止 `pull` / 云登录。
@@ -339,8 +339,8 @@ npm run smoke:local
 | `17` | 增量编辑计划过期（`STALE_PLAN`） | 重新预览后再确认执行 |
 | `18` | 预估超预算拦截（`BUDGET_EXCEEDED`） | 检查 `vf budget` / `vf costs` 调整上限或取消操作 |
 | `19` | 未知单价或币种不兼容拦截（`PRICE_UNKNOWN`） | 确认计价配置与币种，或使用 `vf budget <project-id> --off` 关闭预算上限（关闭后不再拦截未知单价） |
-| `20` | `preflight` 失败（工具/滤镜/隔离/权重未证实） | 检查 `ffmpeg-full`（`subtitles`/`libx264`/`aac`）、`codex`（`0.177+`）、`ollama`（`0.40+`）及 `~/.ollama/models` 中的本地 `gpt-oss:20b` 权重 |
-| `21` | 本地 Agent 非零退出或超时 | 检查专用 loopback 监听、本地 `gpt-oss:20b`、`CODEX_OSS_BASE_URL`/`NO_PROXY` |
+| `20` | `preflight` 失败（工具/滤镜/隔离/权重未证实） | 检查 `ffmpeg-full`（`subtitles`/`libx264`/`aac`）、`codex`（`0.177+`）、`ollama`（`0.40+`）及 `~/.ollama/models` 中的本地 `qwen3.5:9b` 权重 |
+| `21` | 本地 Agent 非零退出或超时 | 检查专用 loopback 监听、本地 `qwen3.5:9b`、`CODEX_OSS_BASE_URL`/`NO_PROXY` |
 | `22` | 脚本缺失、JSON 损坏或 schema 校验失败 | 查看 `.vf/diagnostics/last-failure.json`（已脱敏） |
 | `23` | 媒体合成、缺素材、静音或解码失败 | 检查 `say -v Tingting`、`ffmpeg-full` 及 `.vf/diagnostics/last-failure.json` |
 | `24` | 账本待对账拦截（`RECONCILIATION_REQUIRED`） | 使用 `vf costs <project-id> --reconcile <attemptId> --resolution charged\|not-charged [--amount <n>] [--reason <text>]` 完成对账 |

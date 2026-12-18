@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { SmokeAgentError, SmokePreflightError } from './errors.js';
 import {
+  LOCAL_MODEL,
   assertIsolationReady,
   assertNoSecretEnv,
   assertRequiredEncoders,
@@ -46,7 +47,7 @@ import type { AgentProfile } from './types.js';
 
 export const SMOKE_TOPIC = 'Why does ice float on water?';
 export const DEFAULT_AGENT_TIMEOUT_MS = 600_000;
-export const LOCAL_CODEX_MODEL = 'gpt-oss:20b';
+export const LOCAL_CODEX_MODEL = LOCAL_MODEL;
 
 export type AgentRunner = (options: RunAgentCliOptions) => Promise<RunAgentCliResult>;
 
@@ -259,7 +260,7 @@ export async function runLocalSmoke(options: {
       [
         `Stage agent: local Codex exited ${code ?? 'null'}${agent.aborted ? ' (aborted/timeout)' : ''}.`,
         diagnostic.length > 0 ? `agent-stderr: ${diagnostic}` : 'agent-stderr: (empty)',
-        'Fix: confirm the dedicated loopback Ollama still owns the port, gpt-oss:20b is local, CODEX_OSS_BASE_URL/CODEX_OSS_PORT point at that port, NO_PROXY lists 127.0.0.1,localhost,::1 so Codex does not send the probe through a system HTTP proxy, and the child has no default provider or credentials. Exit 7 usually means the CLI refused the request; do not retry with a hosted model.',
+        `Fix: confirm the dedicated loopback Ollama still owns the port, ${LOCAL_MODEL} is local, CODEX_OSS_BASE_URL/CODEX_OSS_PORT point at that port, NO_PROXY lists 127.0.0.1,localhost,::1 so Codex does not send the probe through a system HTTP proxy, and the child has no default provider or credentials. Exit 7 usually means the CLI refused the request; do not retry with a hosted model.`,
       ].join('\n'),
       code,
     );
