@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -1625,5 +1627,279 @@ describe('v0.3.0 budget refusal attribution via engine costAdapter (no GUI evalu
       engine.getProjectCosts(projId).totalsByCurrency.CNY?.spent,
       10 * MILLIONTHS_PER_UNIT,
     );
+  });
+});
+
+function waitForFirstLine(
+  child: ChildProcess,
+  timeoutMs = 10_000,
+): Promise<{ firstLine: string; getStdout: () => string; getStderr: () => string }> {
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Timed out waiting for first line. stdout=${stdout} stderr=${stderr}`));
+      }
+    }, timeoutMs);
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+      const nl = stdout.indexOf('\n');
+      if (!settled && nl !== -1) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({
+          firstLine: stdout.slice(0, nl),
+          getStdout: () => stdout,
+          getStderr: () => stderr,
+        });
+      }
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    child.once('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error(`Child exited early with code ${code}. stdout=${stdout} stderr=${stderr}`));
+      }
+    });
+  });
+}
+
+async function stopChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.killed) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      resolve();
+    }, 5_000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try {
+      child.kill('SIGINT');
+    } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  });
+}
+
+describe('GUI startup CLI, TTY hints, port conflicts, and empty-home flow', () => {
+  const cliPath = path.join(REPO_DIR, 'dist', 'cli.js');
+  const ttyHint = '请在浏览器打开上述地址。按 Ctrl+C 停止服务。';
+
+  it('lists empty home, then shows demo after CLI init', async () => {
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-gui-empty-'));
+    let handle: GuiServerHandle | null = null;
+    try {
+      const emptyEngine = createEngine({ homeDir: emptyHome, repoDir: REPO_DIR });
+      handle = await startGuiServer({ engine: emptyEngine, host: '127.0.0.1', port: 0 });
+      const beforeInit = await jsonRequest(handle.port, 'GET', '/api/projects');
+      assert.equal(beforeInit.status, 200);
+      assert.deepEqual((beforeInit.data as { projects: unknown[] }).projects, []);
+
+      const initRes = await runCli(['init', 'demo', '--workflow', 'animated-explainer'], {
+        homeDir: emptyHome,
+        repoDir: REPO_DIR,
+        isTTY: false,
+      });
+      assert.equal(initRes.exitCode, 0, initRes.stderr);
+
+      const afterInit = await jsonRequest(handle.port, 'GET', '/api/projects');
+      assert.equal(afterInit.status, 200);
+      const ids = ((afterInit.data as { projects: Array<{ id: string }> }).projects).map(
+        (p) => p.id,
+      );
+      assert.deepEqual(ids, ['demo']);
+    } finally {
+      if (handle) {
+        await handle.close();
+      }
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  });
+
+  it('prints exact first line on stdout and serves HTTP when spawned with --port 0', async () => {
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-gui-spawn-'));
+    const child = spawn(process.execPath, [cliPath, 'gui', '--port', '0'], {
+      cwd: REPO_DIR,
+      env: { ...process.env, VIDEOFLOW_HOME: emptyHome },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      const { firstLine, getStderr } = await waitForFirstLine(child);
+      const match = /^VideoFlow GUI listening at (http:\/\/127\.0\.0\.1:(\d+)\/)$/.exec(firstLine);
+      assert.ok(match, `unexpected first line: ${firstLine}`);
+      const url = match[1]!;
+      const res = await fetch(url);
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      assert.match(html, /id="project-select"/);
+      // Piped stderr has isTTY undefined -> no TTY hint
+      assert.equal(getStderr().includes(ttyHint), false);
+    } finally {
+      await stopChild(child);
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  });
+
+  it('writes TTY hint once only when stderr.isTTY === true', async () => {
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-gui-tty-'));
+    const preloadTrue = path.join(emptyHome, 'tty-true.cjs');
+    const preloadFalse = path.join(emptyHome, 'tty-false.cjs');
+    fs.writeFileSync(preloadTrue, 'process.stderr.isTTY = true;\n', 'utf8');
+    fs.writeFileSync(preloadFalse, 'process.stderr.isTTY = false;\n', 'utf8');
+
+    try {
+      for (const [label, preload, expectHint] of [
+        ['true', preloadTrue, true],
+        ['false', preloadFalse, false],
+      ] as const) {
+        const child = spawn(process.execPath, ['-r', preload, cliPath, 'gui', '--port', '0'], {
+          cwd: REPO_DIR,
+          env: { ...process.env, VIDEOFLOW_HOME: emptyHome },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        try {
+          const { firstLine, getStderr } = await waitForFirstLine(child);
+          assert.match(
+            firstLine,
+            /^VideoFlow GUI listening at http:\/\/127\.0\.0\.1:\d+\/$/,
+            `stdout first line mismatch for isTTY=${label}`,
+          );
+          // Give stderr a brief tick to flush after stdout
+          await new Promise((r) => setTimeout(r, 100));
+          const errOut = getStderr();
+          const occurrences = errOut.split(ttyHint).length - 1;
+          assert.equal(
+            occurrences,
+            expectHint ? 1 : 0,
+            `expected ${expectHint ? 1 : 0} hint(s) for isTTY=${label}, got stderr=${JSON.stringify(errOut)}`,
+          );
+        } finally {
+          await stopChild(child);
+        }
+      }
+    } finally {
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  });
+
+  it('reports EADDRINUSE with host, port, and both alternatives and exits 1 without success output', async () => {
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-gui-eaddrinuse-'));
+    const blocker = net.createServer();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        blocker.once('error', reject);
+        blocker.listen(0, '127.0.0.1', () => resolve());
+      });
+      const addr = blocker.address();
+      assert.ok(addr && typeof addr === 'object');
+      const occupiedPort = addr.port;
+
+      const child = spawn(
+        process.execPath,
+        [cliPath, 'gui', '--host', '127.0.0.1', '--port', String(occupiedPort)],
+        {
+          cwd: REPO_DIR,
+          env: { ...process.env, VIDEOFLOW_HOME: emptyHome },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout?.on('data', (c: Buffer) => {
+        stdout += c.toString('utf8');
+      });
+      child.stderr?.on('data', (c: Buffer) => {
+        stderr += c.toString('utf8');
+      });
+      const exitCode = await new Promise<number | null>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('EADDRINUSE test timed out')), 10_000);
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          resolve(code);
+        });
+      });
+
+      assert.equal(exitCode, 1);
+      assert.equal(stdout.includes('VideoFlow GUI listening at'), false);
+      assert.equal(stderr.includes(ttyHint), false);
+      assert.match(stderr, new RegExp(`127\\.0\\.0\\.1`));
+      assert.match(stderr, new RegExp(String(occupiedPort)));
+      assert.ok(stderr.includes('node dist/cli.js gui --port 3457'));
+      assert.ok(stderr.includes('npm run gui -- --port 0'));
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps existing validation for invalid --port', async () => {
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-gui-badport-'));
+    try {
+      const res = await runCli(['gui', '--port', 'not-a-port'], {
+        homeDir: emptyHome,
+        repoDir: REPO_DIR,
+        isTTY: false,
+      });
+      assert.notEqual(res.exitCode, 0);
+      assert.match(res.stderr, /port/i);
+    } finally {
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards --port 0 via npm run gui -- --port 0', async () => {
+    const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-gui-npm-'));
+    const child = spawn('npm', ['run', 'gui', '--', '--port', '0'], {
+      cwd: REPO_DIR,
+      env: { ...process.env, VIDEOFLOW_HOME: emptyHome },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      const listeningLine = await new Promise<string>((resolve, reject) => {
+        let out = '';
+        let err = '';
+        const timer = setTimeout(
+          () => reject(new Error(`Timed out waiting for npm run gui. out=${out} err=${err}`)),
+          15_000,
+        );
+        child.stdout?.on('data', (chunk: Buffer) => {
+          out += chunk.toString('utf8');
+          const match = /VideoFlow GUI listening at http:\/\/127\.0\.0\.1:\d+\//.exec(out);
+          if (match) {
+            clearTimeout(timer);
+            resolve(match[0]);
+          }
+        });
+        child.stderr?.on('data', (chunk: Buffer) => {
+          err += chunk.toString('utf8');
+        });
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          reject(new Error(`npm run gui exited early (${code}). out=${out} err=${err}`));
+        });
+      });
+      const url = listeningLine.replace('VideoFlow GUI listening at ', '');
+      const res = await fetch(url);
+      assert.equal(res.status, 200);
+    } finally {
+      await stopChild(child);
+      fs.rmSync(emptyHome, { recursive: true, force: true });
+    }
   });
 });

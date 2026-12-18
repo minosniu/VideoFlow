@@ -65,6 +65,86 @@ node dist/cli.js workflows
 
 ---
 
+## 打开网页，创建第一个项目
+
+没有项目也能打开网页：你不需要先生成视频，也不需要先配置 AI 工具。新项目在终端创建，创建后点击网页上的 **Refresh** 即可看到项目。
+
+以下步骤中，**终端 A** 和 **终端 B** 都要位于 VideoFlow 仓库根目录，且两者的 `VIDEOFLOW_HOME` 必须相同（该环境变量指定 VideoFlow 保存项目的位置）。
+
+### 打开网页
+
+1. 首次使用时，在终端 A 安装依赖并构建程序。之后如修改了网页文件，重新运行 `npm run build`。
+
+   ```sh
+   npm ci --include=dev
+   npm run build
+   ```
+
+2. 在终端 A 启动服务（不要关闭终端 A）：
+
+   ```sh
+   export VIDEOFLOW_HOME="$HOME/.videoflow-explainer"
+   node dist/cli.js gui
+   ```
+
+   也可以使用快捷命令 `npm run gui`，两者选一个即可。
+
+3. 在浏览器中打开终端显示的网址，默认是 `http://127.0.0.1:3456/`。
+
+如果端口 `3456` 已被占用，运行以下命令让系统自动选择一个可用端口，然后打开新显示的网址：
+
+```sh
+node dist/cli.js gui --port 0
+```
+
+（或者运行 `npm run gui -- --port 0`。）
+
+### 创建第一个项目
+
+1. 打开终端 B，运行以下命令创建名为 `demo` 的空项目：
+
+   ```sh
+   export VIDEOFLOW_HOME="$HOME/.videoflow-explainer"
+   node dist/cli.js init demo --workflow animated-explainer
+   ```
+
+2. 回到网页，点击 **Refresh**。如果列表里没有 `demo`，先检查两个终端的 `VIDEOFLOW_HOME` 是否一致。
+
+### 制作和修改视频
+
+**逐步制作 `demo`**
+
+1. 在 **Web runner** 选择已安装且可用的工具。默认列表里没有你要用的工具时，参看下方的「自定义 Agent CLI」。
+2. 输入当前步骤的指令，点击 **Run**；如需中止，点击 **Abort**。
+3. 如果这一步需要你确认，先检查结果，再点击 **Next / approve gate**。
+
+> `init` 只创建项目。下方的「路径 A：无模型试玩」是独立演示，它使用临时目录且只生成占位文件，不会为这里的 `demo` 配置工具。
+
+**直接生成 `sky-demo`**
+
+1. 按下方「路径 B」准备 Apple 芯片 Mac 和所需工具。两个终端都要能找到 `ffmpeg-full`，请分别运行以下命令（如果服务已启动，先在终端 A 按 `Ctrl+C` 停止服务，设置后再启动）：
+
+   ```sh
+   export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
+   ```
+
+2. 在终端 B 运行以下命令（该示例不需要逐步确认）：
+
+   ```sh
+   node dist/cli.js create "为什么天空是蓝色的" --workflow animated-explainer --project sky-demo
+   ```
+
+3. 视频生成后，回到网页点击 **Refresh**，在项目列表中选择 `sky-demo`。
+
+**修改或恢复视频**
+
+- **修改单个镜头：** 在 **Storyboard & Shot Edit** 输入“第三镜头改为夜景”，点击 **Preview edit**；检查结果后，点击 **Confirm edit**。项目必须已有分镜和对应素材，网页也必须能找到目标镜头；空项目不能直接改镜头。
+- **恢复旧版本：** 在 **Snapshots** 选择保存过的版本；确认恢复前，可选择是否保留部分素材。
+
+使用完毕后，在终端 A 按 `Ctrl+C` 停止服务。
+
+---
+
 ## 快速开始 (Quickstart)
 
 完成上述安装后，可根据本机环境选择两条体验路径之一：

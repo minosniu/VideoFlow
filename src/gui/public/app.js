@@ -6,6 +6,7 @@ const stageList = document.querySelector('#stage-list');
 const outputChecks = document.querySelector('#output-checks');
 const snapForm = document.querySelector('#snap-form');
 const snapLabel = document.querySelector('#snap-label');
+const snapBtn = snapForm ? snapForm.querySelector('button[type="submit"]') : null;
 const nextBtn = document.querySelector('#next-btn');
 const agentSelect = document.querySelector('#agent-select');
 const instructionEl = document.querySelector('#instruction');
@@ -50,8 +51,14 @@ const editRollbackLabel = document.querySelector('#edit-rollback-label');
 const editRollbackBtn = document.querySelector('#edit-rollback-btn');
 const editLog = document.querySelector('#edit-log');
 
+const EMPTY_PROJECTS_BANNER =
+  '当前 VIDEOFLOW_HOME 下没有项目。请在仓库根目录另开一个终端。设置相同的 VIDEOFLOW_HOME。运行 node dist/cli.js init demo --workflow animated-explainer。然后点击 Refresh。';
+
 const state = {
   projectId: '',
+  projectLoaded: false,
+  running: false,
+  loadSeq: 0,
   runId: null,
   eventSource: null,
   checkout: null,
@@ -159,17 +166,23 @@ function closeRunStream() {
   }
 }
 
-function setRunning(running) {
-  runBtn.disabled = running;
-  abortBtn.disabled = !running;
-  nextBtn.disabled = running;
-  editPreviewBtn.disabled = running;
-  if (running) {
-    editConfirmBtn.disabled = true;
-    editCancelBtn.disabled = true;
-  } else {
-    updateEditButtons();
+function syncProjectActionButtons() {
+  const ready = Boolean(state.projectId && state.projectLoaded);
+  const running = state.running;
+  runBtn.disabled = !ready || running;
+  abortBtn.disabled = !running || !state.runId;
+  nextBtn.disabled = !ready || running;
+  if (snapBtn) {
+    snapBtn.disabled = !ready || running;
   }
+  editPreviewBtn.disabled = !ready || running;
+  editRollbackBtn.disabled = !ready || running || !state.lastBaseSnapshotId;
+  updateEditButtons();
+}
+
+function setRunning(running) {
+  state.running = Boolean(running);
+  syncProjectActionButtons();
 }
 
 const MAX_PPM_BYTES = 10 * 1024 * 1024;
@@ -303,10 +316,11 @@ function showRefusalBox(payload) {
 }
 
 function updateEditButtons() {
-  const hasPreview = Boolean(state.editPreview);
+  const ready = Boolean(state.projectId && state.projectLoaded);
+  const hasPreview = ready && Boolean(state.editPreview);
   const budgetBlocked = Boolean(state.editPreview && state.editPreview.budget && !state.editPreview.budget.allowed);
-  editCancelBtn.disabled = !hasPreview;
-  editConfirmBtn.disabled = !hasPreview || budgetBlocked || Boolean(state.runId);
+  editCancelBtn.disabled = !hasPreview || state.running;
+  editConfirmBtn.disabled = !hasPreview || budgetBlocked || state.running || Boolean(state.runId);
 }
 
 function clearEditPreview(options = {}) {
@@ -540,13 +554,19 @@ function renderEditPreview(preview) {
   updateEditButtons();
 }
 
-async function loadConfigAndProjects() {
+async function loadConfigAndProjects(seq) {
   const [config, projectsBody] = await Promise.all([
     api('/api/config'),
     api('/api/projects'),
   ]);
+  if (seq !== state.loadSeq) {
+    return null;
+  }
+  if (!projectsBody || !Array.isArray(projectsBody.projects)) {
+    throw new Error('Invalid project list response.');
+  }
   clear(agentSelect);
-  for (const name of config.agents) {
+  for (const name of config.agents ?? []) {
     const option = document.createElement('option');
     option.value = name;
     setText(option, name);
@@ -556,7 +576,7 @@ async function loadConfigAndProjects() {
     agentSelect.append(option);
   }
 
-  const projects = projectsBody.projects ?? [];
+  const projects = projectsBody.projects;
   const previous = state.projectId;
   clear(projectSelect);
   if (projects.length === 0) {
@@ -565,7 +585,8 @@ async function loadConfigAndProjects() {
     setText(option, 'No projects');
     projectSelect.append(option);
     state.projectId = '';
-    return;
+    projectSelect.value = '';
+    return { empty: true };
   }
   for (const project of projects) {
     const option = document.createElement('option');
@@ -581,6 +602,7 @@ async function loadConfigAndProjects() {
   const exists = projects.some((project) => project.id === preferred);
   state.projectId = exists ? preferred : projects[0].id;
   projectSelect.value = state.projectId;
+  return { empty: false };
 }
 
 function renderStages(view) {
@@ -862,13 +884,49 @@ function closeCheckout() {
   clear(diffList);
 }
 
-async function refreshAll() {
+function clearProjectWorkspace() {
+  closeRunStream();
+  state.runId = null;
+  state.running = false;
+  state.projectLoaded = false;
+  state.selectedShotId = null;
+  state.lastBaseSnapshotId = null;
+  if (typeof storyboardPlayer.pause === 'function') {
+    try {
+      storyboardPlayer.pause();
+    } catch {
+      // ignore pause errors
+    }
+  }
+  storyboardPlayer.removeAttribute('src');
+  storyboardPlayer.removeAttribute('data-final-url');
+  if (typeof storyboardPlayer.load === 'function') {
+    try {
+      storyboardPlayer.load();
+    } catch {
+      // ignore load errors
+    }
+  }
+  renderStoryboard(null);
+  clear(stageList);
+  clear(outputChecks);
+  clear(fileList);
+  clear(filePreview);
+  clear(snapshotList);
+  setText(progressMeta, 'Select a project.');
+  editRollbackRow.hidden = true;
+  setText(editRollbackLabel, '');
+  setText(runLog, '');
+  setText(editLog, '');
+  editLog.hidden = true;
+  clearEditPreview();
+  closeCheckout();
+  syncProjectActionButtons();
+}
+
+async function refreshAll(seq = ++state.loadSeq) {
   if (!state.projectId) {
-    clear(stageList);
-    clear(outputChecks);
-    clear(fileList);
-    clear(snapshotList);
-    setText(progressMeta, 'Select a project.');
+    clearProjectWorkspace();
     return;
   }
   const projectId = state.projectId;
@@ -878,29 +936,73 @@ async function refreshAll() {
     api(`/api/projects/${encodeURIComponent(projectId)}/snapshots`),
     api(`/api/projects/${encodeURIComponent(projectId)}/storyboard`).catch(() => null),
   ]);
+  if (seq !== state.loadSeq || state.projectId !== projectId) {
+    return;
+  }
   renderStages(view);
   renderFiles(filesBody.files ?? []);
   renderSnapshots(snaps);
   renderStoryboard(sb);
+  state.projectLoaded = true;
+  syncProjectActionButtons();
 }
 
 async function boot() {
+  const seq = ++state.loadSeq;
+  state.projectLoaded = false;
+  syncProjectActionButtons();
   try {
-    await loadConfigAndProjects();
-    await refreshAll();
+    const result = await loadConfigAndProjects(seq);
+    if (!result || seq !== state.loadSeq) {
+      return;
+    }
+    if (result.empty) {
+      clearProjectWorkspace();
+      showBanner(EMPTY_PROJECTS_BANNER);
+      return;
+    }
+    await refreshAll(seq);
+    if (seq !== state.loadSeq) {
+      return;
+    }
     showBanner('');
   } catch (err) {
+    if (seq !== state.loadSeq) {
+      return;
+    }
+    state.projectLoaded = false;
+    syncProjectActionButtons();
     showBanner(err instanceof Error ? err.message : String(err));
   }
 }
 
 projectSelect.addEventListener('change', () => {
+  const seq = ++state.loadSeq;
   state.projectId = projectSelect.value;
+  state.projectLoaded = false;
   state.selectedShotId = null;
   state.lastBaseSnapshotId = null;
   editRollbackRow.hidden = true;
   clearEditPreview();
-  void refreshAll();
+  if (!state.projectId) {
+    clearProjectWorkspace();
+    showBanner(EMPTY_PROJECTS_BANNER);
+    return;
+  }
+  syncProjectActionButtons();
+  void refreshAll(seq)
+    .then(() => {
+      if (seq === state.loadSeq) {
+        showBanner('');
+      }
+    })
+    .catch((err) => {
+      if (seq === state.loadSeq) {
+        state.projectLoaded = false;
+        syncProjectActionButtons();
+        showBanner(err instanceof Error ? err.message : String(err));
+      }
+    });
 });
 
 editClearSelection.addEventListener('click', () => {
@@ -922,7 +1024,7 @@ editReviewBudgetBtn.addEventListener('click', () => {
 editForm.addEventListener('submit', (event) => {
   event.preventDefault();
   void (async () => {
-    if (!state.projectId) return;
+    if (!state.projectId || !state.projectLoaded || state.running) return;
     try {
       const preview = await api(
         `/api/projects/${encodeURIComponent(state.projectId)}/edits/preview`,
@@ -966,7 +1068,7 @@ editCancelBtn.addEventListener('click', () => {
 editConfirmBtn.addEventListener('click', () => {
   void (async () => {
     const preview = state.editPreview;
-    if (!preview || !state.projectId) return;
+    if (!preview || !state.projectId || !state.projectLoaded || state.running) return;
     closeRunStream();
     editLog.hidden = false;
     setText(editLog, '');
@@ -985,11 +1087,13 @@ editConfirmBtn.addEventListener('click', () => {
       );
       state.eventSource = source;
       source.addEventListener('chunk', (event) => {
+        if (state.eventSource !== source || !state.projectId) return;
         const payload = JSON.parse(event.data);
         editLog.append(payload.text ?? '');
         editLog.scrollTop = editLog.scrollHeight;
       });
       source.addEventListener('done', (event) => {
+        if (state.eventSource !== source || !state.projectId) return;
         const payload = JSON.parse(event.data);
         const result = payload.result || payload;
         editLog.append(`\n[done] snapshot=${result.snapshot?.id ?? '(none)'}\n`);
@@ -1001,11 +1105,13 @@ editConfirmBtn.addEventListener('click', () => {
           state.lastBaseSnapshotId = result.baseSnapshotId;
           setText(editRollbackLabel, `Base snapshot before edit: ${result.baseSnapshotId}`);
           editRollbackRow.hidden = false;
+          syncProjectActionButtons();
         }
         showBanner('');
         void refreshAll();
       });
       source.addEventListener('error', (event) => {
+        if (state.eventSource !== source || !state.projectId) return;
         if (event instanceof MessageEvent && event.data) {
           const payload = JSON.parse(event.data);
           editLog.append(`\n[error] ${payload.code ? `${payload.code}: ` : ''}${payload.message}\n`);
@@ -1050,7 +1156,7 @@ editConfirmBtn.addEventListener('click', () => {
 });
 
 editRollbackBtn.addEventListener('click', () => {
-  if (!state.lastBaseSnapshotId) return;
+  if (!state.projectId || !state.projectLoaded || !state.lastBaseSnapshotId) return;
   void openCheckout(state.lastBaseSnapshotId);
 });
 
@@ -1061,6 +1167,7 @@ refreshBtn.addEventListener('click', () => {
 snapForm.addEventListener('submit', (event) => {
   event.preventDefault();
   void (async () => {
+    if (!state.projectId || !state.projectLoaded || state.running) return;
     try {
       await api(`/api/projects/${encodeURIComponent(state.projectId)}/snap`, {
         method: 'POST',
@@ -1077,6 +1184,7 @@ snapForm.addEventListener('submit', (event) => {
 
 nextBtn.addEventListener('click', () => {
   void (async () => {
+    if (!state.projectId || !state.projectLoaded || state.running) return;
     try {
       await api(`/api/projects/${encodeURIComponent(state.projectId)}/next`, {
         method: 'POST',
@@ -1092,6 +1200,7 @@ nextBtn.addEventListener('click', () => {
 
 runBtn.addEventListener('click', () => {
   void (async () => {
+    if (!state.projectId || !state.projectLoaded || state.running) return;
     closeRunStream();
     setText(runLog, '');
     try {
@@ -1109,10 +1218,12 @@ runBtn.addEventListener('click', () => {
       );
       state.eventSource = source;
       source.addEventListener('chunk', (event) => {
+        if (state.eventSource !== source || !state.projectId) return;
         const payload = JSON.parse(event.data);
         appendLog(payload.text ?? '');
       });
       source.addEventListener('done', (event) => {
+        if (state.eventSource !== source || !state.projectId) return;
         const payload = JSON.parse(event.data);
         appendLog(
           payload.timedOut
@@ -1131,19 +1242,23 @@ runBtn.addEventListener('click', () => {
         } else {
           showBanner('');
         }
+        state.runId = null;
         setRunning(false);
         closeRunStream();
         void refreshAll();
       });
       source.addEventListener('error', (event) => {
+        if (state.eventSource !== source || !state.projectId) return;
         if (event instanceof MessageEvent && event.data) {
           const payload = JSON.parse(event.data);
           appendLog(`\n[error] ${payload.message}\n`);
         }
+        state.runId = null;
         setRunning(false);
         closeRunStream();
       });
     } catch (err) {
+      state.runId = null;
       setRunning(false);
       showBanner(err instanceof Error ? err.message : String(err));
     }
@@ -1152,7 +1267,7 @@ runBtn.addEventListener('click', () => {
 
 abortBtn.addEventListener('click', () => {
   void (async () => {
-    if (!state.runId) {
+    if (!state.projectId || !state.runId) {
       return;
     }
     try {
@@ -1184,7 +1299,7 @@ checkoutCancel.addEventListener('click', () => {
 checkoutConfirm.addEventListener('click', () => {
   void (async () => {
     const checkout = state.checkout;
-    if (!checkout) {
+    if (!checkout || !state.projectId) {
       return;
     }
     try {
@@ -1208,4 +1323,5 @@ checkoutConfirm.addEventListener('click', () => {
   })();
 });
 
+syncProjectActionButtons();
 void boot();
