@@ -73,11 +73,14 @@ import {
   OPENMONTAGE_FINAL_MP4_REL,
   buildOpenMontageEnv,
   computeFilesDigest,
+  detectSelectedRenderer,
   ensureResearchCheckpoint,
   importOpenMontagePipeline,
+  readNativeCheckpoint,
   runOpenMontagePreflight,
   synchronizeProposalApproval,
   validateOpenMontageStageOutputs,
+  writeNativeCheckpoint,
   type ImportOpenMontageResult,
   type OpenMontagePreflightResult,
 } from './openmontage.js';
@@ -890,10 +893,12 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
 
     if (isOpenMontage) {
       const cfg = loadConfig(this.homeDir);
+      const selectedRenderer = detectSelectedRenderer(dir);
       preflight = runOpenMontagePreflight({
         config: cfg,
         agentName: opts.agent ?? cfg.defaultAgent,
         pipelineName: workflow.openmontage_pipeline,
+        ...(selectedRenderer ? { renderer: selectedRenderer } : {}),
         env: opts.env,
         pathEnv: opts.pathEnv,
       });
@@ -1030,6 +1035,35 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
               status: current.status,
               validationError: cpRes.error ?? 'Failed to write research checkpoint.',
             };
+          }
+        } else if (stage.contract.gate === 'auto') {
+          const existingCp = readNativeCheckpoint(dir, nativeStage);
+          if (!existingCp || existingCp.status !== 'completed') {
+            const cpRes = writeNativeCheckpoint({
+              openmontageDir: preflight.openmontageDir,
+              pythonBin: preflight.pythonBin,
+              projectsDir,
+              projectId,
+              projectDir: dir,
+              nativeStage,
+              status: 'completed',
+              humanApproved: false,
+              review: { status: 'pass', passed: true },
+              env: childEnv,
+            });
+            if (!cpRes.ok) {
+              return {
+                exitCode: agentResult.exitCode,
+                aborted: agentResult.aborted,
+                durationMs: agentResult.durationMs,
+                outputs,
+                autoAdvanced: false,
+                snapshot: null,
+                currentStage: current.currentStage,
+                status: current.status,
+                validationError: cpRes.error ?? `Failed to write ${nativeStage} checkpoint.`,
+              };
+            }
           }
         }
       }
@@ -1468,9 +1502,30 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
     }
 
     if (workflow.runtime === 'openmontage') {
+      if (
+        !metadata.pendingApproval ||
+        metadata.pendingApproval.stageId !== stage.id
+      ) {
+        throw new VideoFlowError(
+          `Stage "${stage.id}" has no pending approval record. Run the stage first before advancing.`,
+          4,
+          'VALIDATION',
+        );
+      }
+      const currentDigest = computeFilesDigest(dir, stage.contract.outputs);
+      if (currentDigest !== metadata.pendingApproval.outputsDigest) {
+        throw new VideoFlowError(
+          `Stage "${stage.id}" outputs were modified after pausing (pending digest mismatch). Re-run the stage to validate fresh outputs.`,
+          4,
+          'VALIDATION',
+        );
+      }
+
+      const selectedRenderer = detectSelectedRenderer(dir);
       const preflight = runOpenMontagePreflight({
         config: loadConfig(this.homeDir),
         pipelineName: workflow.openmontage_pipeline,
+        ...(selectedRenderer ? { renderer: selectedRenderer } : {}),
         env: opts?.env,
         pathEnv: opts?.pathEnv,
       });
@@ -1491,6 +1546,49 @@ export class VideoFlowEngineImpl implements VideoFlowEngine {
         if (!sync.ok) {
           throw new VideoFlowError(
             sync.error ?? 'Proposal approval synchronization failed.',
+            4,
+            'VALIDATION',
+          );
+        }
+      } else {
+        // Revalidate outputs before writing completed + human_approved=True checkpoint
+        const preValidation = validateOpenMontageStageOutputs({
+          openmontageDir: preflight.openmontageDir,
+          pythonBin: preflight.pythonBin,
+          ffprobeBin: preflight.ffprobeBin,
+          projectsDir,
+          projectId,
+          projectDir: dir,
+          stage,
+          env: childEnv,
+        });
+        if (!preValidation.valid) {
+          throw new VideoFlowError(
+            preValidation.error ?? `Stage "${stage.id}" failed OpenMontage validation.`,
+            4,
+            'VALIDATION',
+          );
+        }
+        const existingCp = readNativeCheckpoint(dir, nativeStage);
+        const cpRes = writeNativeCheckpoint({
+          openmontageDir: preflight.openmontageDir,
+          pythonBin: preflight.pythonBin,
+          projectsDir,
+          projectId,
+          projectDir: dir,
+          nativeStage,
+          status: 'completed',
+          humanApproved: true,
+          review:
+            existingCp && typeof existingCp.review === 'object' && existingCp.review !== null
+              ? (existingCp.review as Record<string, unknown>)
+              : { status: 'pass', passed: true },
+          metadata: { approval_source: opts?.source ?? 'vf_next' },
+          env: childEnv,
+        });
+        if (!cpRes.ok) {
+          throw new VideoFlowError(
+            cpRes.error ?? `Failed to write approved checkpoint for stage "${nativeStage}".`,
             4,
             'VALIDATION',
           );

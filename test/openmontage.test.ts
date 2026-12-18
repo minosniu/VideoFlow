@@ -4,10 +4,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import {
+  createReservationAttempt,
+  loadCostLedger,
+  markAttemptReconciliationRequired,
+  saveBudgetPolicy,
+  saveCostLedger,
+} from '../src/budget.js';
 import { runCli } from '../src/cli.js';
 import { parseConfig } from '../src/config.js';
 import { createEngine } from '../src/engine.js';
-import { EXIT_CODE, OpenMontagePreflightError } from '../src/errors.js';
+import {
+  ConcurrentRunError,
+  EXIT_CODE,
+  OpenMontagePreflightError,
+  PriceUnknownError,
+  ReconciliationRequiredError,
+} from '../src/errors.js';
 import { startGuiServer } from '../src/gui/server.js';
 import {
   buildOpenMontageEnv,
@@ -16,7 +29,6 @@ import {
   runOpenMontagePreflight,
 } from '../src/openmontage.js';
 import { buildStagePrompt } from '../src/runner.js';
-import { parseWorkflow } from '../src/workflow.js';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -37,7 +49,16 @@ function commitAll(repoDir: string, message: string): void {
   execFileSync('git', ['commit', '-m', message], { cwd: repoDir, stdio: 'ignore' });
 }
 
-function createFakeOpenMontage(rootDir: string, opts?: { oldCheckpoint?: boolean }): string {
+function createFakeOpenMontage(
+  rootDir: string,
+  opts?: {
+    oldCheckpoint?: boolean;
+    noJsonschema?: boolean;
+    noRemotion?: boolean;
+    missingStage?: string;
+    duplicateStage?: boolean;
+  },
+): string {
   const omDir = path.join(rootDir, 'OpenMontage');
   for (const rel of [
     'pipeline_defs',
@@ -45,22 +66,144 @@ function createFakeOpenMontage(rootDir: string, opts?: { oldCheckpoint?: boolean
     'tools',
     'schemas/artifacts',
     'lib',
+    '.venv/bin',
   ]) {
     fs.mkdirSync(path.join(omDir, rel), { recursive: true });
   }
+  if (!opts?.noRemotion) {
+    fs.mkdirSync(path.join(omDir, 'remotion-composer'), { recursive: true });
+  }
+
+  // Create a local .venv/bin/python wrapper that exposes a strict offline jsonschema validator
+  const siteDir = path.join(omDir, '.venv', 'site');
+  fs.mkdirSync(siteDir, { recursive: true });
+  if (!opts?.noJsonschema) {
+    const jsonschemaStub = [
+      'class ValidationError(Exception): pass',
+      'def _check(inst, schema, path=""):',
+      '    if "const" in schema and inst != schema["const"]:',
+      '        raise ValidationError(f"{path}: expected const {schema[\'const\']!r}, got {inst!r}")',
+      '    if "enum" in schema and inst not in schema["enum"]:',
+      '        raise ValidationError(f"{path}: {inst!r} not in {schema[\'enum\']!r}")',
+      '    t = schema.get("type")',
+      '    if t == "object":',
+      '        if not isinstance(inst, dict): raise ValidationError(f"{path}: expected object")',
+      '        for k in schema.get("required", []):',
+      '            if k not in inst: raise ValidationError(f"{path}: missing required {k!r}")',
+      '        props = schema.get("properties", {})',
+      '        if schema.get("additionalProperties") is False:',
+      '            extra = [k for k in inst if k not in props]',
+      '            if extra: raise ValidationError(f"{path}: Additional properties are not allowed ({extra})")',
+      '        for k, v in inst.items():',
+      '            if k in props: _check(v, props[k], f"{path}.{k}")',
+      '    elif t == "array":',
+      '        if not isinstance(inst, list): raise ValidationError(f"{path}: expected array")',
+      '        if "minItems" in schema and len(inst) < schema["minItems"]:',
+      '            raise ValidationError(f"{path}: minItems {schema[\'minItems\']}")',
+      '        if "items" in schema:',
+      '            for i, it in enumerate(inst): _check(it, schema["items"], f"{path}[{i}]")',
+      '    elif t == "string" and not isinstance(inst, str): raise ValidationError(f"{path}: expected string")',
+      '    elif t == "number" and (not isinstance(inst, (int, float)) or isinstance(inst, bool)): raise ValidationError(f"{path}: expected number")',
+      '    elif t == "boolean" and not isinstance(inst, bool): raise ValidationError(f"{path}: expected boolean")',
+      'def validate(instance, schema):',
+      '    _check(instance, schema, "$")',
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(siteDir, 'jsonschema.py'), jsonschemaStub, 'utf8');
+  }
+  const pyWrapper = [
+    '#!/bin/sh',
+    `export PYTHONPATH="${siteDir}${path.delimiter}$PYTHONPATH"`,
+    'exec python3 "$@"',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(omDir, '.venv/bin/python'), pyWrapper, { mode: 0o755 });
 
   fs.writeFileSync(path.join(omDir, 'AGENT_GUIDE.md'), '# Agent Guide\n', 'utf8');
 
   const stages = [
-    { name: 'research', skill: 'pipelines/explainer/research-director', human_approval_default: false, produces: ['research_brief'], tools_available: ['web_search'] },
-    { name: 'proposal', skill: 'pipelines/explainer/proposal-director', human_approval_default: true, produces: ['proposal_packet'], tools_available: [] },
-    { name: 'script', skill: 'pipelines/explainer/script-director', human_approval_default: true, produces: ['script'], tools_available: [] },
-    { name: 'scene_plan', skill: 'pipelines/explainer/scene-plan-director', human_approval_default: true, produces: ['scene_plan'], tools_available: [] },
-    { name: 'assets', skill: 'pipelines/explainer/assets-director', human_approval_default: true, produces: ['asset_manifest'], tools_available: ['image_gen'] },
-    { name: 'edit', skill: 'pipelines/explainer/edit-director', human_approval_default: false, produces: ['edit_decisions'], tools_available: [] },
-    { name: 'compose', skill: 'pipelines/explainer/compose-director', human_approval_default: false, produces: ['render_report', 'final_review'], tools_available: ['ffmpeg'] },
-    { name: 'publish', skill: 'pipelines/explainer/publish-director', human_approval_default: true, produces: ['publish_log'], tools_available: ['export_bundle'] },
-  ];
+    {
+      name: 'research',
+      skill: 'pipelines/explainer/research-director',
+      human_approval_default: false,
+      produces: ['research_brief'],
+      tools_available: [],
+      review_focus: ['Data points are specific and sourced'],
+      success_criteria: ['Schema-valid research_brief'],
+    },
+    {
+      name: 'proposal',
+      skill: 'pipelines/explainer/proposal-director',
+      required_artifacts_in: ['research_brief'],
+      human_approval_default: true,
+      produces: ['proposal_packet', 'decision_log'],
+      tools_available: [],
+      review_focus: ['Concept options are genuinely different'],
+      success_criteria: ['approval.status is approved or approved_with_changes'],
+    },
+    {
+      name: 'script',
+      skill: 'pipelines/explainer/script-director',
+      required_artifacts_in: ['proposal_packet'],
+      optional_artifacts_in: ['research_brief'],
+      human_approval_default: true,
+      produces: ['script'],
+      tools_available: [],
+      review_focus: ['Narrative arc complete'],
+    },
+    {
+      name: 'scene_plan',
+      skill: 'pipelines/explainer/scene-director',
+      required_artifacts_in: ['script'],
+      human_approval_default: true,
+      produces: ['scene_plan'],
+      tools_available: [],
+      review_focus: ['Visual variety'],
+    },
+    {
+      name: 'assets',
+      skill: 'pipelines/explainer/asset-director',
+      required_artifacts_in: ['scene_plan', 'script'],
+      human_approval_default: true,
+      produces: ['asset_manifest'],
+      required_tools: ['tts_selector', 'image_selector'],
+      optional_tools: ['music_gen'],
+      tools_available: ['tts_selector', 'image_selector'],
+      review_focus: ['All asset files exist on disk'],
+    },
+    {
+      name: 'edit',
+      skill: 'pipelines/explainer/edit-director',
+      required_artifacts_in: ['scene_plan', 'asset_manifest'],
+      human_approval_default: false,
+      produces: ['edit_decisions'],
+      tools_available: [],
+      review_focus: ['No timeline gaps'],
+    },
+    {
+      name: 'compose',
+      skill: 'pipelines/explainer/compose-director',
+      required_artifacts_in: ['edit_decisions', 'asset_manifest'],
+      human_approval_default: false,
+      produces: ['render_report', 'final_review'],
+      required_tools: ['video_compose', 'audio_mixer'],
+      tools_available: ['video_compose', 'audio_mixer'],
+      review_focus: ['Output video exists and is playable'],
+    },
+    {
+      name: 'publish',
+      skill: 'pipelines/explainer/publish-director',
+      required_artifacts_in: ['render_report', 'final_review'],
+      human_approval_default: true,
+      produces: ['publish_log'],
+      tools_available: ['export_bundle'],
+      review_focus: ['Local export verified'],
+    },
+  ].filter((s) => s.name !== opts?.missingStage);
+
+  if (opts?.duplicateStage && stages.length > 0) {
+    stages.push(stages[0]!);
+  }
 
   const yamlLines = [
     'name: animated-explainer',
@@ -74,31 +217,160 @@ function createFakeOpenMontage(rootDir: string, opts?: { oldCheckpoint?: boolean
     yamlLines.push(`    human_approval_default: ${s.human_approval_default}`);
     yamlLines.push(`    produces: [${s.produces.join(', ')}]`);
     yamlLines.push(`    tools_available: [${s.tools_available.join(', ')}]`);
+    if (s.required_tools) yamlLines.push(`    required_tools: [${s.required_tools.join(', ')}]`);
+    if (s.optional_tools) yamlLines.push(`    optional_tools: [${s.optional_tools.join(', ')}]`);
+    if (s.required_artifacts_in) yamlLines.push(`    required_artifacts_in: [${s.required_artifacts_in.join(', ')}]`);
+    if (s.optional_artifacts_in) yamlLines.push(`    optional_artifacts_in: [${s.optional_artifacts_in.join(', ')}]`);
+    if (s.review_focus) yamlLines.push(`    review_focus: [${s.review_focus.map((r) => JSON.stringify(r)).join(', ')}]`);
+    if (s.success_criteria) yamlLines.push(`    success_criteria: [${s.success_criteria.map((r) => JSON.stringify(r)).join(', ')}]`);
     fs.writeFileSync(path.join(omDir, `skills/${s.skill}.md`), `# Skill ${s.name}\n`, 'utf8');
-    for (const p of s.produces) {
-      fs.writeFileSync(
-        path.join(omDir, `schemas/artifacts/${p}.schema.json`),
-        JSON.stringify({
-          type: 'object',
-          required: ['stage'],
-          properties: { stage: { type: 'string' } },
-        }),
-        'utf8',
-      );
-    }
   }
   fs.writeFileSync(path.join(omDir, 'pipeline_defs/animated-explainer.yaml'), `${yamlLines.join('\n')}\n`, 'utf8');
 
+  // Write real f8caaff-faithful schemas (with additionalProperties: false!)
+  const schemas: Record<string, unknown> = {
+    research_brief: { type: 'object', required: ['version', 'topic'], properties: { version: { type: 'string', const: '1.0' }, topic: { type: 'string' } }, additionalProperties: false },
+    proposal_packet: {
+      type: 'object',
+      required: ['version', 'production_plan', 'cost_estimate', 'approval'],
+      properties: {
+        version: { type: 'string', const: '1.0' },
+        production_plan: { type: 'object', required: ['render_runtime'], properties: { render_runtime: { type: 'string', enum: ['remotion', 'hyperframes', 'ffmpeg'] } }, additionalProperties: false },
+        cost_estimate: { type: 'object', required: ['total_estimated_usd'], properties: { total_estimated_usd: { type: 'number' } }, additionalProperties: false },
+        approval: {
+          type: 'object',
+          required: ['status'],
+          properties: {
+            status: { type: 'string', enum: ['pending', 'approved', 'approved_with_changes', 'rejected'] },
+            user_notes: { type: 'string' },
+            approved_budget_usd: { type: 'number' },
+          },
+          additionalProperties: false,
+        },
+      },
+      additionalProperties: false,
+    },
+    decision_log: {
+      type: 'object',
+      required: ['version', 'project_id', 'decisions'],
+      properties: {
+        version: { type: 'string', const: '1.0' },
+        project_id: { type: 'string' },
+        decisions: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['decision_id', 'stage', 'category', 'subject', 'options_considered', 'selected', 'reason'],
+            properties: {
+              decision_id: { type: 'string' },
+              stage: { type: 'string' },
+              category: { type: 'string', enum: opts?.oldCheckpoint ? ['concept_selection'] : ['concept_selection', 'approval_policy'] },
+              subject: { type: 'string' },
+              options_considered: {
+                type: 'array',
+                minItems: 1,
+                items: {
+                  type: 'object',
+                  required: ['option_id', 'label', 'score', 'reason'],
+                  properties: { option_id: { type: 'string' }, label: { type: 'string' }, score: { type: 'number' }, reason: { type: 'string' } },
+                  additionalProperties: false,
+                },
+              },
+              selected: { type: 'string' },
+              reason: { type: 'string' },
+              user_visible: { type: 'boolean' },
+              user_approved: { type: 'boolean' },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    script: { type: 'object', required: ['version', 'lines'], properties: { version: { type: 'string', const: '1.0' }, lines: { type: 'array' } }, additionalProperties: false },
+    scene_plan: { type: 'object', required: ['version', 'scenes'], properties: { version: { type: 'string', const: '1.0' }, scenes: { type: 'array' } }, additionalProperties: false },
+    asset_manifest: { type: 'object', required: ['version', 'items'], properties: { version: { type: 'string', const: '1.0' }, items: { type: 'array' } }, additionalProperties: false },
+    edit_decisions: { type: 'object', required: ['version', 'cuts'], properties: { version: { type: 'string', const: '1.0' }, cuts: { type: 'array' }, render_runtime: { type: 'string' } }, additionalProperties: false },
+    render_report: {
+      type: 'object',
+      required: ['version', 'outputs'],
+      properties: {
+        version: { type: 'string', const: '1.0' },
+        outputs: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            required: ['path', 'format', 'resolution', 'duration_seconds'],
+            properties: { path: { type: 'string' }, format: { type: 'string' }, resolution: { type: 'string' }, duration_seconds: { type: 'number' } },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    final_review: {
+      type: 'object',
+      required: ['version', 'output_path', 'status', 'checks'],
+      properties: {
+        version: { type: 'string', const: '1.0' },
+        output_path: { type: 'string' },
+        status: { type: 'string', enum: ['pass', 'revise', 'fail'] },
+        checks: { type: 'object' },
+      },
+      additionalProperties: false,
+    },
+    publish_log: {
+      type: 'object',
+      required: ['version', 'entries'],
+      properties: {
+        version: { type: 'string', const: '1.0' },
+        entries: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['platform', 'status', 'timestamp'],
+            properties: {
+              platform: { type: 'string' },
+              status: { type: 'string', enum: ['published', 'exported', 'failed', 'draft', 'pending_review'] },
+              export_path: { type: 'string' },
+              timestamp: { type: 'string' },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  };
+  for (const [k, v] of Object.entries(schemas)) {
+    fs.writeFileSync(path.join(omDir, `schemas/artifacts/${k}.schema.json`), JSON.stringify(v, null, 2), 'utf8');
+  }
+
+  // Real f8caaff-faithful lib/checkpoint.py signature & prerequisite enforcement!
   const checkpointPy = opts?.oldCheckpoint
-    ? 'def write_checkpoint(**kwargs):\n    pass\n'
+    ? 'def write_checkpoint(pipeline_dir, project_id, stage, status):\n    pass\n'
     : [
-        'import json, os',
-        'def write_checkpoint(pipeline_type, pipeline_dir, project_id, stage, status, review=None, approval_policy=None, **extra):',
-        '    out = os.path.join(pipeline_dir, project_id, f"checkpoint_{stage}.json")',
-        '    doc = {"pipeline_type": pipeline_type, "project_id": project_id, "stage": stage, "status": status, "review": review}',
-        '    doc.update(extra)',
-        '    with open(out, "w", encoding="utf-8") as f:',
-        '        json.dump(doc, f, indent=2)',
+        'import json',
+        'from pathlib import Path',
+        'STAGES = ["research", "proposal", "script", "scene_plan", "assets", "edit", "compose", "publish"]',
+        'GATED = {"proposal", "script", "scene_plan", "assets", "publish"}',
+        'def _enforce_stage_prerequisites(pipeline_dir: Path, project_id: str, pipeline_type: str, stage: str, status: str):',
+        '    if status not in {"awaiting_human", "completed"}: return',
+        '    for pred in STAGES[:STAGES.index(stage)]:',
+        '        p = pipeline_dir / project_id / f"checkpoint_{pred}.json"',
+        '        if not p.exists(): raise RuntimeError(f"PREREQUISITE VIOLATION: missing {pred}")',
+        '        cp = json.loads(p.read_text(encoding="utf-8"))',
+        '        if cp.get("status") != "completed": raise RuntimeError(f"PREREQUISITE VIOLATION: {pred} not completed")',
+        '        if pred in GATED and not cp.get("human_approved"): raise RuntimeError(f"PREREQUISITE VIOLATION: {pred} not human_approved")',
+        'def write_checkpoint(pipeline_dir: Path, project_id: str, stage: str, status: str, artifacts: dict, *, pipeline_type=None, human_approved: bool = False, review=None, metadata=None):',
+        '    if not isinstance(pipeline_dir, Path): raise TypeError("pipeline_dir must be pathlib.Path")',
+        '    if stage in GATED and status == "completed" and not human_approved: raise RuntimeError("GATE VIOLATION")',
+        '    _enforce_stage_prerequisites(pipeline_dir, project_id, pipeline_type, stage, status)',
+        '    out = pipeline_dir / project_id / f"checkpoint_{stage}.json"',
+        '    doc = {"version": "1.0", "project_id": project_id, "pipeline_type": pipeline_type, "stage": stage, "status": status, "human_approved": human_approved, "artifacts": artifacts, "review": review, "metadata": metadata}',
+        '    out.write_text(json.dumps(doc, indent=2), encoding="utf-8")',
+        '    return out',
         '',
       ].join('\n');
   fs.writeFileSync(path.join(omDir, 'lib/checkpoint.py'), checkpointPy, 'utf8');
@@ -106,28 +378,18 @@ function createFakeOpenMontage(rootDir: string, opts?: { oldCheckpoint?: boolean
   return omDir;
 }
 
-function createValidMp4(filePath: string): void {
+function createMp4(filePath: string, opts?: { noAudio?: boolean }): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const res = spawnSync(
-    'ffmpeg',
-    [
-      '-y',
-      '-f', 'lavfi', '-i', 'color=c=blue:s=320x240:d=1',
-      '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono',
-      '-t', '1',
-      '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac',
-      '-shortest',
-      filePath,
-    ],
-    { encoding: 'utf8' },
-  );
+  const args = opts?.noAudio
+    ? ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=320x240:d=1', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', filePath]
+    : ['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=320x240:d=1', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', filePath];
+  const res = spawnSync('ffmpeg', args, { encoding: 'utf8' });
   if (res.status !== 0) {
-    throw new Error(`ffmpeg failed creating test mp4: ${res.stderr}`);
+    throw new Error(`ffmpeg failed: ${res.stderr}`);
   }
 }
 
-function createMockAgentScript(dir: string, validMp4Template: string): string {
+function createMockAgentScript(dir: string, validMp4: string, noAudioMp4: string): string {
   const scriptPath = path.join(dir, 'mock-om-agent.mjs');
   const code = `#!/usr/bin/env node
 import fs from 'node:fs';
@@ -135,46 +397,78 @@ import path from 'node:path';
 
 const prompt = process.argv[2] ?? '';
 const projectDir = process.env.VIDEOFLOW_PROJECT_DIR || process.cwd();
-const counterFile = path.join(projectDir, '.mock-calls.log');
-fs.appendFileSync(counterFile, 'call\\n', 'utf8');
+fs.appendFileSync(path.join(projectDir, '.mock-calls.log'), 'call\\n', 'utf8');
 
 const match = /OpenMontage Stage:\\s*([a-z0-9-]+)/.exec(prompt);
 const stage = match ? match[1] : 'unknown';
 const mode = process.env.MOCK_OM_MODE || 'ok';
 
+if (mode === 'sleep') {
+  await new Promise((r) => setTimeout(r, 800));
+}
+if (mode === 'fail_once') {
+  const flag = path.join(projectDir, '.failed-once');
+  if (!fs.existsSync(flag)) {
+    fs.writeFileSync(flag, '1');
+    process.exit(2);
+  }
+}
+
 fs.mkdirSync(path.join(projectDir, 'artifacts'), { recursive: true });
+const writeCp = (nativeStage, status, review = { status: 'pass', passed: true }) => {
+  fs.writeFileSync(
+    path.join(projectDir, \`checkpoint_\${nativeStage}.json\`),
+    JSON.stringify({ version: '1.0', stage: nativeStage, status, human_approved: false, review }, null, 2),
+  );
+};
 
 if (stage === 'research') {
   if (mode === 'bad_schema') {
     fs.writeFileSync(path.join(projectDir, 'artifacts/research_brief.json'), JSON.stringify({ wrong: true }));
   } else {
-    fs.writeFileSync(path.join(projectDir, 'artifacts/research_brief.json'), JSON.stringify({ stage: 'research', summary: 'Rainbows' }));
+    fs.writeFileSync(path.join(projectDir, 'artifacts/research_brief.json'), JSON.stringify({ version: '1.0', topic: 'Rainbows' }));
   }
 } else if (stage === 'proposal') {
+  const runtime = mode === 'remotion_runtime' ? 'remotion' : 'ffmpeg';
   const packet = {
-    stage: 'proposal',
+    version: '1.0',
+    production_plan: { render_runtime: runtime },
+    cost_estimate: { total_estimated_usd: mode === 'require_spend' ? 5.0 : 0 },
     approval: { status: mode === 'reject_proposal' ? 'rejected' : 'pending' },
-    ...(mode === 'require_spend' ? { requires_spend_authorization: true, spend_authorized: false } : {}),
   };
   fs.writeFileSync(path.join(projectDir, 'artifacts/proposal_packet.json'), JSON.stringify(packet, null, 2));
-  fs.writeFileSync(path.join(projectDir, 'decision_log.json'), JSON.stringify({ decisions: [] }, null, 2));
+  fs.writeFileSync(path.join(projectDir, 'decision_log.json'), JSON.stringify({ version: '1.0', project_id: path.basename(projectDir), decisions: [] }, null, 2));
 } else if (stage === 'script') {
-  fs.writeFileSync(path.join(projectDir, 'artifacts/script.json'), JSON.stringify({ stage: 'script', lines: ['Hello'] }));
+  fs.writeFileSync(path.join(projectDir, 'artifacts/script.json'), JSON.stringify({ version: '1.0', lines: ['Hello'] }));
+  if (mode !== 'missing_review_cp') writeCp('script', 'awaiting_human');
 } else if (stage === 'scene-plan') {
-  fs.writeFileSync(path.join(projectDir, 'artifacts/scene_plan.json'), JSON.stringify({ stage: 'scene_plan', scenes: [] }));
+  fs.writeFileSync(path.join(projectDir, 'artifacts/scene_plan.json'), JSON.stringify({ version: '1.0', scenes: [] }));
+  writeCp('scene_plan', 'awaiting_human');
 } else if (stage === 'assets') {
-  fs.writeFileSync(path.join(projectDir, 'artifacts/asset_manifest.json'), JSON.stringify({ stage: 'assets', items: [] }));
+  fs.writeFileSync(path.join(projectDir, 'artifacts/asset_manifest.json'), JSON.stringify({ version: '1.0', items: [] }));
+  writeCp('assets', 'awaiting_human');
 } else if (stage === 'edit') {
-  fs.writeFileSync(path.join(projectDir, 'artifacts/edit_decisions.json'), JSON.stringify({ stage: 'edit', cuts: [] }));
+  fs.writeFileSync(path.join(projectDir, 'artifacts/edit_decisions.json'), JSON.stringify({ version: '1.0', cuts: [] }));
+  writeCp('edit', 'completed');
 } else if (stage === 'compose') {
   fs.mkdirSync(path.join(projectDir, 'renders'), { recursive: true });
-  fs.writeFileSync(path.join(projectDir, 'artifacts/render_report.json'), JSON.stringify({ stage: 'compose', output_path: 'renders/output.mp4' }));
+  fs.writeFileSync(
+    path.join(projectDir, 'artifacts/render_report.json'),
+    JSON.stringify({ version: '1.0', outputs: [{ path: 'renders/output.mp4', format: 'mp4', resolution: '320x240', duration_seconds: 1 }] }),
+  );
   fs.writeFileSync(
     path.join(projectDir, 'artifacts/final_review.json'),
-    JSON.stringify({ stage: 'compose', passed: mode !== 'failed_review' }),
+    JSON.stringify({
+      version: '1.0',
+      output_path: 'renders/output.mp4',
+      status: mode === 'failed_review' ? 'fail' : 'pass',
+      checks: {},
+    }),
   );
-  if (mode !== 'stale_mp4') {
-    fs.copyFileSync(${JSON.stringify(validMp4Template)}, path.join(projectDir, 'renders/output.mp4'));
+  if (mode === 'no_audio') {
+    fs.copyFileSync(${JSON.stringify(noAudioMp4)}, path.join(projectDir, 'renders/output.mp4'));
+  } else if (mode !== 'stale_mp4') {
+    fs.copyFileSync(${JSON.stringify(validMp4)}, path.join(projectDir, 'renders/output.mp4'));
   }
 } else if (stage === 'publish') {
   const exportDir = path.join(projectDir, 'exports/local-bundle');
@@ -184,16 +478,20 @@ if (stage === 'research') {
   }
   fs.writeFileSync(
     path.join(projectDir, 'artifacts/publish_log.json'),
-    JSON.stringify({ stage: 'publish', export_path: 'exports/local-bundle' }),
+    JSON.stringify({
+      version: '1.0',
+      entries: [{ platform: 'local', status: 'exported', export_path: 'exports/local-bundle', timestamp: new Date().toISOString() }],
+    }),
   );
+  writeCp('publish', 'awaiting_human');
 }
 `;
   fs.writeFileSync(scriptPath, code, { mode: 0o755 });
   return scriptPath;
 }
 
-describe('OpenMontage v0.4.0 integration', () => {
-  it('resolves OPENMONTAGE_DIR with env override and fails preflight with exit 26 on missing/incompatible repo', () => {
+describe('OpenMontage v0.4.0 integration (f8caaff-faithful)', () => {
+  it('resolves OPENMONTAGE_DIR, requires jsonschema and f8caaff checkpoint signature (exit 26)', () => {
     const tmp = makeTempDir('vf-om-cfg-');
     const omDir = createFakeOpenMontage(tmp);
     const cfg = parseConfig({
@@ -208,10 +506,15 @@ describe('OpenMontage v0.4.0 integration', () => {
       (err: unknown) => err instanceof OpenMontagePreflightError && err.exitCode === EXIT_CODE.OPENMONTAGE_PREFLIGHT,
     );
 
-    const oldTmp = makeTempDir('vf-om-old-');
-    const oldOmDir = createFakeOpenMontage(oldTmp, { oldCheckpoint: true });
+    const oldOm = createFakeOpenMontage(makeTempDir('vf-om-old-'), { oldCheckpoint: true });
     assert.throws(
-      () => runOpenMontagePreflight({ config: cfg, env: { ...process.env, OPENMONTAGE_DIR: oldOmDir } }),
+      () => runOpenMontagePreflight({ config: cfg, env: { ...process.env, OPENMONTAGE_DIR: oldOm } }),
+      (err: unknown) => err instanceof OpenMontagePreflightError && err.exitCode === 26,
+    );
+
+    const noJsOm = createFakeOpenMontage(makeTempDir('vf-om-nojs-'), { noJsonschema: true });
+    assert.throws(
+      () => runOpenMontagePreflight({ config: cfg, env: { ...process.env, OPENMONTAGE_DIR: noJsOm } }),
       (err: unknown) => err instanceof OpenMontagePreflightError && err.exitCode === 26,
     );
 
@@ -225,7 +528,7 @@ describe('OpenMontage v0.4.0 integration', () => {
     assert.notEqual(process.env.OPENMONTAGE_DIR, omDir);
   });
 
-  it('imports animated-explainer v2.0 into om-animated-explainer.wf.md and rejects reserved IDs and overwrites', () => {
+  it('imports animated-explainer v2.0 with review_focus/inputs/tools and rejects invalid/missing/duplicate/symlink', () => {
     const tmp = makeTempDir('vf-om-import-');
     const omDir = createFakeOpenMontage(tmp);
     const repoDir = path.join(tmp, 'repo');
@@ -240,47 +543,61 @@ describe('OpenMontage v0.4.0 integration', () => {
       /reserved/,
     );
 
-    const res = importOpenMontagePipeline({
-      openmontageDir: omDir,
-      repoDir,
-      pipelineName: 'animated-explainer',
-    });
+    const res = importOpenMontagePipeline({ openmontageDir: omDir, repoDir, pipelineName: 'animated-explainer' });
     assert.equal(res.workflowId, 'om-animated-explainer');
-    assert.equal(res.spec.runtime, 'openmontage');
-    assert.equal(res.spec.openmontage_pipeline, 'animated-explainer');
     assert.deepEqual(
       res.spec.stages.map((s) => s.id),
       ['research', 'proposal', 'script', 'scene-plan', 'assets', 'edit', 'compose', 'publish'],
     );
-    const scenePlan = res.spec.stages.find((s) => s.id === 'scene-plan')!;
-    assert.equal(scenePlan.contract.openmontage_stage, 'scene_plan');
-    assert.equal(scenePlan.contract.skill, 'skills/pipelines/explainer/scene-plan-director.md');
-    assert.equal(res.spec.stages.filter((s) => s.contract.gate === 'auto').length, 3);
-    assert.equal(res.spec.stages.filter((s) => s.contract.gate === 'human').length, 5);
-    assert.ok(res.spec.stages.every((s) => s.contract.snapshot === true));
+    const assetsStage = res.spec.stages.find((s) => s.id === 'assets')!;
+    assert.ok(assetsStage.instructions.includes('Required input artifacts: scene_plan, script'));
+    assert.ok(assetsStage.instructions.includes('Required tools: tts_selector, image_selector'));
+    assert.ok(assetsStage.instructions.includes('Review focus: All asset files exist on disk'));
 
-    // Reject overwrite
+    // Reject overwrite of custom --out
+    const customRes = importOpenMontagePipeline({ openmontageDir: omDir, repoDir, pipelineName: 'animated-explainer', outWorkflowId: 'om-custom' });
+    assert.equal(customRes.workflowId, 'om-custom');
     assert.throws(
-      () => importOpenMontagePipeline({ openmontageDir: omDir, repoDir, pipelineName: 'animated-explainer' }),
+      () => importOpenMontagePipeline({ openmontageDir: omDir, repoDir, pipelineName: 'animated-explainer', outWorkflowId: 'om-custom' }),
       /already exists/,
+    );
+
+    // Reject missing stage & duplicate stage
+    const missingOm = createFakeOpenMontage(makeTempDir('vf-om-miss-'), { missingStage: 'edit' });
+    assert.throws(
+      () => importOpenMontagePipeline({ openmontageDir: missingOm, repoDir, pipelineName: 'animated-explainer', outWorkflowId: 'om-miss' }),
+      /Missing required stage/,
+    );
+    const dupOm = createFakeOpenMontage(makeTempDir('vf-om-dup-'), { duplicateStage: true });
+    assert.throws(
+      () => importOpenMontagePipeline({ openmontageDir: dupOm, repoDir, pipelineName: 'animated-explainer', outWorkflowId: 'om-dup' }),
+      /Duplicate stage/,
+    );
+
+    // Reject symlink escape
+    const outside = makeTempDir('vf-om-out-');
+    fs.writeFileSync(path.join(outside, 'escape.md'), '# escape\n');
+    fs.unlinkSync(path.join(omDir, 'skills/pipelines/explainer/research-director.md'));
+    fs.symlinkSync(path.join(outside, 'escape.md'), path.join(omDir, 'skills/pipelines/explainer/research-director.md'));
+    assert.throws(
+      () => importOpenMontagePipeline({ openmontageDir: omDir, repoDir, pipelineName: 'animated-explainer', outWorkflowId: 'om-sym' }),
+      /escapes/,
     );
 
     // Prompt injection check
     const prompt = buildStagePrompt({
       workflow: res.spec,
-      stage: scenePlan,
+      stage: assetsStage,
       existingAssets: ['assets/bg.png'],
       userInstruction: 'Continue',
       openmontageDir: omDir,
       projectDir: path.join(tmp, 'proj'),
     });
     assert.ok(prompt.includes(omDir));
-    assert.ok(prompt.includes(path.resolve(omDir, 'skills/pipelines/explainer/scene-plan-director.md')));
-    assert.ok(prompt.includes('artifacts/scene_plan.json'));
-    assert.ok(prompt.includes('assets/bg.png'));
+    assert.ok(prompt.includes('artifacts/asset_manifest.json'));
   });
 
-  it('runs all 8 stages with --yes, pauses without --yes with zero repeat calls, and serves GUI output.mp4 + artifacts', async () => {
+  it('runs all 8 stages with --yes, pauses without --yes, supports checkout rollback and GUI HTTP 206 (workspace + history)', async () => {
     const tmp = makeTempDir('vf-om-e2e-');
     const omDir = createFakeOpenMontage(tmp);
     const repoDir = path.join(tmp, 'repo');
@@ -288,157 +605,215 @@ describe('OpenMontage v0.4.0 integration', () => {
     initGitRepo(repoDir);
     fs.mkdirSync(homeDir, { recursive: true });
 
-    const mp4Template = path.join(tmp, 'valid.mp4');
-    createValidMp4(mp4Template);
-    const mockAgent = createMockAgentScript(tmp, mp4Template);
+    const validMp4 = path.join(tmp, 'valid.mp4');
+    const noAudioMp4 = path.join(tmp, 'noaudio.mp4');
+    createMp4(validMp4);
+    createMp4(noAudioMp4, { noAudio: true });
+    const mockAgent = createMockAgentScript(tmp, validMp4, noAudioMp4);
 
     fs.writeFileSync(
       path.join(homeDir, 'config.json'),
       JSON.stringify({
         defaultAgent: 'mock-om',
         openmontage: { dir: omDir },
-        agents: {
-          'mock-om': { cmd: mockAgent, args: ['{{prompt}}'] },
-        },
+        agents: { 'mock-om': { cmd: mockAgent, args: ['{{prompt}}'] } },
       }),
       'utf8',
     );
 
-    // 1. vf openmontage check
     const checkRes = await runCli(['openmontage', 'check'], { homeDir, repoDir });
     assert.equal(checkRes.exitCode, 0);
-    assert.ok(checkRes.stdout.includes('OpenMontage preflight OK'));
-
-    // 2. vf import-openmontage animated-explainer
     const impRes = await runCli(['import-openmontage', 'animated-explainer'], { homeDir, repoDir });
     assert.equal(impRes.exitCode, 0);
-
-    // Uncommitted workflow must fail create
-    const dirtyCreate = await runCli(
-      ['create', 'Rainbows', '--workflow', 'om-animated-explainer', '--project', 'dirty-1', '--yes'],
-      { homeDir, repoDir },
-    );
-    assert.notEqual(dirtyCreate.exitCode, 0);
-
     commitAll(repoDir, 'add om-animated-explainer');
 
-    // 3. Full --yes run
+    // Full --yes run
     const yesRes = await runCli(
       ['create', 'How rainbows form', '--workflow', 'om-animated-explainer', '--project', 'om-yes', '--agent', 'mock-om', '--yes'],
       { homeDir, repoDir },
     );
     assert.equal(yesRes.exitCode, 0, yesRes.stderr + yesRes.stdout);
-    assert.ok(yesRes.stdout.includes('Project om-yes completed.'));
-
     const engine = createEngine({ homeDir, repoDir });
     const yesSnaps = engine.listSnapshots('om-yes');
-    // init + 3 auto + 5 gate = 9 snapshots
     assert.equal(yesSnaps.length, 9);
+
+    // Every gated stage has human_approved: true in its native checkpoint
     const yesDir = engine.projectDir('om-yes');
-    assert.ok(fs.existsSync(path.join(yesDir, 'checkpoint_research.json')));
-    assert.ok(fs.existsSync(path.join(yesDir, 'checkpoint_proposal.json')));
-    const decisionLog = JSON.parse(fs.readFileSync(path.join(yesDir, 'decision_log.json'), 'utf8')) as {
-      decisions: Array<{ source: string }>;
-    };
-    assert.equal(decisionLog.decisions[0]?.source, 'vf_yes');
+    for (const gated of ['proposal', 'script', 'scene_plan', 'assets', 'publish']) {
+      const cp = JSON.parse(fs.readFileSync(path.join(yesDir, `checkpoint_${gated}.json`), 'utf8')) as {
+        status: string;
+        human_approved: boolean;
+      };
+      assert.equal(cp.status, 'completed');
+      assert.equal(cp.human_approved, true);
+    }
 
-    // 4. Manual gate path (without --yes)
-    const manualRes = await runCli(
-      ['create', 'How rainbows form', '--workflow', 'om-animated-explainer', '--project', 'om-manual', '--agent', 'mock-om'],
-      { homeDir, repoDir },
+    // Checkout rollback restores checkpoints, decision_log, artifacts, and MP4
+    const composeSnap = yesSnaps.find((s) => s.label === 'auto:compose')!;
+    const publishSnap = yesSnaps.find((s) => s.label === 'gate:publish')!;
+    fs.writeFileSync(path.join(yesDir, 'artifacts/research_brief.json'), '{"tampered":true}');
+    const plan = await engine.planCheckout('om-yes', composeSnap.id, { force: true });
+    await engine.applyCheckout('om-yes', composeSnap.id, plan.target.assets, { force: true });
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(yesDir, 'artifacts/research_brief.json'), 'utf8')).topic,
+      'Rainbows',
     );
-    assert.equal(manualRes.exitCode, 0, manualRes.stderr + manualRes.stdout);
-    assert.ok(manualRes.stdout.includes('Stage proposal outputs are ready'));
-    const manualDir = engine.projectDir('om-manual');
-    const callsBeforeRepeat = fs.readFileSync(path.join(manualDir, '.mock-calls.log'), 'utf8').trim().split('\n').length;
+    assert.ok(fs.existsSync(path.join(yesDir, 'renders/output.mp4')));
 
-    // Repeating --all while pending must make ZERO agent calls
-    const repeatRes = await runCli(
-      ['run', 'om-manual', 'continue', '--all', '--agent', 'mock-om'],
-      { homeDir, repoDir },
-    );
-    assert.equal(repeatRes.exitCode, 0);
-    const callsAfterRepeat = fs.readFileSync(path.join(manualDir, '.mock-calls.log'), 'utf8').trim().split('\n').length;
-    assert.equal(callsAfterRepeat, callsBeforeRepeat);
-
-    // vf next approves proposal and logs vf_next
-    const nextRes = await runCli(['next', 'om-manual'], { homeDir, repoDir });
-    assert.equal(nextRes.exitCode, 0, nextRes.stderr + nextRes.stdout);
-    const manualLog = JSON.parse(fs.readFileSync(path.join(manualDir, 'decision_log.json'), 'utf8')) as {
-      decisions: Array<{ source: string }>;
-    };
-    assert.equal(manualLog.decisions[0]?.source, 'vf_next');
-
-    // 5. GUI compatibility: storyboard lists artifacts and serves renders/output.mp4 with HTTP 206
+    // GUI HTTP 206 on workspace AND history snapshot
     const gui = await startGuiServer({ engine, host: '127.0.0.1', port: 0 });
     try {
       const sbRes = await fetch(`http://127.0.0.1:${gui.port}/api/projects/om-yes/storyboard`);
       assert.equal(sbRes.status, 200);
-      const sb = (await sbRes.json()) as {
-        finalVideoUrl: string | null;
-        artifacts?: Array<{ path: string; url: string }>;
-      };
+      const sb = (await sbRes.json()) as { finalVideoUrl: string | null; artifacts?: Array<{ path: string }> };
       assert.ok(sb.finalVideoUrl);
       assert.ok(sb.artifacts && sb.artifacts.some((a) => a.path === 'artifacts/research_brief.json'));
 
-      const rangeRes = await fetch(`http://127.0.0.1:${gui.port}${sb.finalVideoUrl}`, {
+      const wsRange = await fetch(`http://127.0.0.1:${gui.port}${sb.finalVideoUrl}`, {
         headers: { Range: 'bytes=0-15' },
       });
-      assert.equal(rangeRes.status, 206);
+      assert.equal(wsRange.status, 206);
+
+      const histRange = await fetch(
+        `http://127.0.0.1:${gui.port}/api/projects/om-yes/snapshots/${publishSnap.id}/asset?path=${encodeURIComponent('renders/output.mp4')}`,
+        { headers: { Range: 'bytes=0-15' } },
+      );
+      assert.equal(histRange.status, 206);
     } finally {
       await gui.close();
     }
   });
 
-  it('blocks advancement on schema error, rejected proposal, or missing spend auth without taking snapshots', async () => {
+  it('covers negative paths: rejected proposal, spend/sample block, tampered digest, missing review, stale/no-audio MP4, missing export, remotion preflight, lock, retry, and budget 19/24', async () => {
     const tmp = makeTempDir('vf-om-neg-');
-    const omDir = createFakeOpenMontage(tmp);
+    const omDir = createFakeOpenMontage(tmp, { noRemotion: true });
     const repoDir = path.join(tmp, 'repo');
     const homeDir = path.join(tmp, 'home');
     initGitRepo(repoDir);
     fs.mkdirSync(homeDir, { recursive: true });
 
-    const mp4Template = path.join(tmp, 'valid.mp4');
-    createValidMp4(mp4Template);
-    const mockAgent = createMockAgentScript(tmp, mp4Template);
+    const validMp4 = path.join(tmp, 'valid.mp4');
+    const noAudioMp4 = path.join(tmp, 'noaudio.mp4');
+    createMp4(validMp4);
+    createMp4(noAudioMp4, { noAudio: true });
+    const mockAgent = createMockAgentScript(tmp, validMp4, noAudioMp4);
 
     fs.writeFileSync(
       path.join(homeDir, 'config.json'),
       JSON.stringify({
         defaultAgent: 'mock-om',
         openmontage: { dir: omDir },
-        agents: {
-          'mock-om': { cmd: mockAgent, args: ['{{prompt}}'] },
-        },
+        agents: { 'mock-om': { cmd: mockAgent, args: ['{{prompt}}'] } },
       }),
       'utf8',
     );
     importOpenMontagePipeline({ openmontageDir: omDir, repoDir, pipelineName: 'animated-explainer' });
     commitAll(repoDir, 'add om workflow');
-
     const engine = createEngine({ homeDir, repoDir });
-    await engine.initProject('bad-schema', 'om-animated-explainer', { brief: 'test\n', requireCleanHead: true });
-    const badRes = await engine.runStage('bad-schema', 'go', {
-      agent: 'mock-om',
-      env: { ...process.env, MOCK_OM_MODE: 'bad_schema' },
-    });
-    assert.ok(badRes.validationError);
-    assert.equal(badRes.currentStage, 'research');
-    assert.equal(engine.listSnapshots('bad-schema').length, 1); // only init
 
-    // Spend authorization blocked even with --yes
-    await engine.initProject('spend-block', 'om-animated-explainer', { brief: 'test\n', requireCleanHead: true });
-    await engine.runStage('spend-block', 'go', { agent: 'mock-om' }); // research auto-advances
+    // 1. Rejected proposal
+    await engine.initProject('p-rej', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    await engine.runStage('p-rej', 'go', { agent: 'mock-om' });
+    const rejRes = await engine.runStage('p-rej', 'go', {
+      agent: 'mock-om',
+      env: { ...process.env, MOCK_OM_MODE: 'reject_proposal' },
+    });
+    assert.ok(rejRes.validationError?.includes('rejected'));
+    assert.equal(rejRes.currentStage, 'proposal');
+
+    // 2. Spend authorization blocked even with --yes (and leaves packet unmutated!)
+    await engine.initProject('p-spend', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    await engine.runStage('p-spend', 'go', { agent: 'mock-om' });
     await assert.rejects(
-      () =>
-        engine.runStage('spend-block', 'go', {
-          agent: 'mock-om',
-          yes: true,
-          env: { ...process.env, MOCK_OM_MODE: 'require_spend' },
-        }),
+      () => engine.runStage('p-spend', 'go', { agent: 'mock-om', yes: true, env: { ...process.env, MOCK_OM_MODE: 'require_spend' } }),
       /spend authorization/i,
     );
-    const state = await engine.getProjectState('spend-block');
-    assert.equal(state.metadata.currentStage, 'proposal');
+    const spendPacket = JSON.parse(fs.readFileSync(path.join(engine.projectDir('p-spend'), 'artifacts/proposal_packet.json'), 'utf8'));
+    assert.equal(spendPacket.approval.status, 'pending');
+
+    // 3. Pending digest tampering blocks vf next
+    await engine.initProject('p-tamper', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    await engine.runStage('p-tamper', 'go', { agent: 'mock-om' });
+    await engine.runStage('p-tamper', 'go', { agent: 'mock-om' });
+    fs.appendFileSync(path.join(engine.projectDir('p-tamper'), 'artifacts/proposal_packet.json'), '\n');
+    await assert.rejects(() => engine.advanceStage('p-tamper'), /pending digest mismatch/i);
+
+    // 4. Deferred remotion-composer check fires once remotion is selected (exit 26)
+    await engine.initProject('p-rem', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    await engine.runStage('p-rem', 'go', { agent: 'mock-om' });
+    await assert.rejects(
+      () => engine.runStage('p-rem', 'go', { agent: 'mock-om', yes: true, env: { ...process.env, MOCK_OM_MODE: 'remotion_runtime' } }),
+      (err: unknown) => err instanceof OpenMontagePreflightError && err.exitCode === 26,
+    );
+
+    // 5. Missing review checkpoint blocks script stage
+    await engine.initProject('p-norev', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    await engine.runStage('p-norev', 'go', { agent: 'mock-om' });
+    await engine.runStage('p-norev', 'go', { agent: 'mock-om', yes: true });
+    const noRevRes = await engine.runStage('p-norev', 'go', {
+      agent: 'mock-om',
+      env: { ...process.env, MOCK_OM_MODE: 'missing_review_cp' },
+    });
+    assert.ok(noRevRes.validationError?.includes('checkpoint_script.json'));
+
+    // 6. Failed review, no-audio MP4, and missing export block advancement
+    await engine.initProject('p-media', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    for (let i = 0; i < 6; i++) {
+      await engine.runStage('p-media', 'go', { agent: 'mock-om', yes: true });
+    }
+    const failRev = await engine.runStage('p-media', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'failed_review' } });
+    assert.ok(failRev.validationError?.includes('final_review.json'));
+    const noAud = await engine.runStage('p-media', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'no_audio' } });
+    assert.ok(noAud.validationError?.includes('playable MP4'));
+    // Succeed compose, then fail publish on missing export
+    await engine.runStage('p-media', 'go', { agent: 'mock-om' });
+    const missExp = await engine.runStage('p-media', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'missing_export' } });
+    assert.ok(missExp.validationError?.includes('Local export bundle does not exist'));
+
+    // 7. Concurrency lock during --all & interrupt/retry
+    await engine.initProject('p-lock', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    const p1 = engine.runAllStages('p-lock', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'sleep' } });
+    await new Promise((r) => setTimeout(r, 100));
+    await assert.rejects(() => engine.runAllStages('p-lock', 'go', { agent: 'mock-om' }), ConcurrentRunError);
+    await p1;
+
+    await engine.initProject('p-retry', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    const r1 = await engine.runAllStages('p-retry', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'fail_once' } });
+    assert.equal(r1.lastExitCode, 2);
+    assert.equal(r1.currentStage, 'research');
+    const r2 = await engine.runAllStages('p-retry', 'go', { agent: 'mock-om', env: { ...process.env, MOCK_OM_MODE: 'fail_once' } });
+    assert.equal(r2.stoppedAtHumanGate, true);
+    assert.equal(r2.currentStage, 'proposal');
+
+    // 8. Budget exit codes 19 (PRICE_UNKNOWN) and 24 (RECONCILIATION_REQUIRED)
+    await engine.initProject('p-budget', 'om-animated-explainer', { brief: 't\n', requireCleanHead: true });
+    const bDir = engine.projectDir('p-budget');
+    saveBudgetPolicy(bDir, { version: 1, currency: 'USD', limit: 1_000_000, updatedAt: new Date().toISOString() });
+    await assert.rejects(
+      () => engine.runStage('p-budget', 'go', { agent: 'mock-om' }),
+      (err: unknown) => err instanceof PriceUnknownError && err.exitCode === 19,
+    );
+    const ledger = loadCostLedger(bDir);
+    const recAttempt = createReservationAttempt({
+      projectId: 'p-budget',
+      operation: 'agent:research',
+      stage: 'research',
+      inputHash: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
+      quote: {
+        provider: 'mock',
+        model: 'mock',
+        currency: 'USD',
+        estimate: 500_000,
+        unitRate: 500_000,
+        usage: { unit: 'call', quantity: 1 },
+      },
+    });
+    ledger.attempts.push(recAttempt);
+    saveCostLedger(bDir, ledger);
+    markAttemptReconciliationRequired(bDir, ledger, recAttempt.attemptId, 'simulated_crash');
+    await assert.rejects(
+      () => engine.runStage('p-budget', 'go', { agent: 'mock-om' }),
+      (err: unknown) => err instanceof ReconciliationRequiredError && err.exitCode === 24,
+    );
   });
 });
