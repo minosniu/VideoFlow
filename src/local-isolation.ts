@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SmokePreflightError } from './errors.js';
 
-export const LOCAL_MODEL = 'gpt-oss:20b';
+export const LOCAL_MODEL = 'qwen3.5:9b';
 export const REQUIRED_ENCODERS = ['libx264', 'aac'] as const;
 
 export interface ToolPaths {
@@ -35,7 +35,7 @@ export interface IsolationProbeFns {
 
 const TOOL_FIX: Record<keyof ToolPaths, string> = {
   codex: 'Install Codex CLI 0.177+ and keep it on PATH. Smoke uses `codex exec --oss --local-provider ollama`.',
-  ollama: 'Install Ollama 0.40+ with a local gpt-oss:20b blob. Do not pull or log in during smoke.',
+  ollama: `Install Ollama 0.40+ with a local ${LOCAL_MODEL} blob. Do not pull or log in during smoke.`,
   ffmpeg: 'Install FFmpeg with libx264 and aac encoders (brew install ffmpeg).',
   ffprobe: 'Install ffprobe from the same FFmpeg package used for compose.',
 };
@@ -155,7 +155,7 @@ export function assertIsolationReady(evidence: IsolationEvidence): void {
       'Stage preflight: refused to send a prompt. Local, free inference is not proven.',
       'Blocking checks:',
       ...reasons.map((reason) => `- ${reason}`),
-      'Fix: deny non-loopback egress for both the Codex and Ollama process trees, bind a dedicated Ollama to 127.0.0.1 on a fresh port owned by that process, serve gpt-oss:20b from local blobs, and set OLLAMA_NO_CLOUD=1 with an allowlisted child environment (no credentials, proxies, or default providers). Do not pull, log in, or fall back to a hosted model.',
+      `Fix: deny non-loopback egress for both the Codex and Ollama process trees, bind a dedicated Ollama to 127.0.0.1 on a fresh port owned by that process, serve ${LOCAL_MODEL} from local blobs, and set OLLAMA_NO_CLOUD=1 with an allowlisted child environment (no credentials, proxies, or default providers). Do not pull, log in, or fall back to a hosted model.`,
     ].join('\n'),
   );
 }
@@ -735,7 +735,7 @@ export async function startDedicatedServing(options: {
     }
     if (!digestsMatch(digest, match.digest)) {
       throw new SmokePreflightError(
-        'Stage preflight: /api/tags digest is empty or does not match the full on-disk gpt-oss:20b manifest digest.',
+        `Stage preflight: /api/tags digest is empty or does not match the full on-disk ${LOCAL_MODEL} manifest digest.`,
       );
     }
 
@@ -745,7 +745,7 @@ export async function startDedicatedServing(options: {
       body: JSON.stringify({ name: LOCAL_MODEL }),
     });
     if (shown.status !== 200 || !isRecord(shown.body)) {
-      throw new SmokePreflightError('Stage preflight: /api/show failed for gpt-oss:20b.');
+      throw new SmokePreflightError(`Stage preflight: /api/show failed for ${LOCAL_MODEL}.`);
     }
     if (shown.body.remote_model || shown.body.remote_host) {
       throw new SmokePreflightError(

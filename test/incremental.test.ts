@@ -762,7 +762,7 @@ describe('T10 incremental dependency index and execution', () => {
               localWeights: {
                 confirmed: true,
                 detail: 'offline test fixture',
-                model: 'qwen2.5:7b',
+                model: 'qwen3.5:9b',
                 manifestPath: '/fake/manifest',
                 totalBytes: 1024,
               },
