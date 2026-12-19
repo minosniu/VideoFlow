@@ -8,9 +8,32 @@ GIT_LFS_DIR="${GIT_LFS_DIR:-$WORKDIR/p0-0/tools/git-lfs-3.8.1}"
 VF_BIN="${VF_BIN:-$ROOT/dist/cli.js}"
 
 usage() {
-  echo "Usage: scripts/acceptance/v042-verify.sh <repo> <releaseId> <empty-dir>" >&2
+  echo "Usage: scripts/acceptance/v042-verify.sh [--scene-order <N>] <repo> <releaseId> <empty-dir>" >&2
   exit 2
 }
+
+SCENE_ORDER=2
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --scene-order)
+      if [[ $# -lt 2 || ! "$2" =~ ^[1-9][0-9]*$ ]]; then
+        usage
+      fi
+      SCENE_ORDER="$2"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      usage
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 if [[ $# -ne 3 ]]; then
   usage
@@ -106,21 +129,43 @@ ASSETS_JSON="$WORKDIR_JSON/assets.json"
 if ! vf assets --repo "$REPO" --at "$RELEASE" --json >"$ASSETS_JSON"; then
   fail "asset listing failed"
 fi
+SCENE2_LOGICAL_ID="$(node -e '
+const { execFileSync } = require("child_process");
+const repo = process.argv[1];
+const snapshot = process.argv[2];
+const order = Number(process.argv[3]);
+const list = execFileSync("git", ["-C", repo, "ls-tree", "-r", "--name-only", snapshot, "videoflow/identity"], { encoding: "utf8" })
+  .trim().split("\n").filter((p) => p.endsWith(".json"));
+for (const file of list) {
+  const raw = execFileSync("git", ["-C", repo, "show", `${snapshot}:${file}`], { encoding: "utf8" });
+  const doc = JSON.parse(raw);
+  const scenes = doc.scenes || [];
+  const match = scenes.find((s) => Number(s.order) === order) || scenes[order - 1];
+  if (match && match.logicalSceneId) {
+    process.stdout.write(match.logicalSceneId);
+    process.exit(0);
+  }
+}
+process.exit(1);
+' "$REPO" "$SNAPSHOT" "$SCENE_ORDER")" || fail "could not resolve logicalSceneId for scene order $SCENE_ORDER from identity records"
+
 SCENE2_PATH="$(node -e '
 const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
-const item=(j.items||[]).find((row)=>row.logicalSceneId==="logical-sec_02" && (row.role==="narration" || row.kind==="narration") && row.path);
+const logicalId=process.argv[2];
+const item=(j.items||[]).find((row)=>row.logicalSceneId===logicalId && (row.role==="narration" || row.kind==="narration") && row.path);
 if(!item) process.exit(1);
 process.stdout.write(item.path);
-' "$ASSETS_JSON")" || fail "could not resolve scene-2 narration from logical-sec_02"
+' "$ASSETS_JSON" "$SCENE2_LOGICAL_ID")" || fail "could not resolve scene-$SCENE_ORDER narration from $SCENE2_LOGICAL_ID"
 
 TRACE_JSON="$WORKDIR_JSON/trace.json"
 if ! vf trace --repo "$REPO" --at "$RELEASE" --path "$SCENE2_PATH" --json >"$TRACE_JSON"; then
-  fail "scene-2 narration trace failed"
+  fail "scene-$SCENE_ORDER narration trace failed"
 fi
 node -e '
 const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
 const scene2=process.argv[2];
 const finalRel=process.argv[3];
+const logicalId=process.argv[4];
 const items=j.items||[];
 const paths=new Set(items.map((item)=>item.path));
 const pointers=(j.relations||[]).map((item)=>item.evidencePointer);
@@ -128,9 +173,9 @@ if (![...paths].some((p)=>p===scene2)) process.exit(1);
 if (![...paths].some((p)=>p==="artifacts/script.json")) process.exit(1);
 if (![...paths].some((p)=>p===finalRel)) process.exit(1);
 if (![...paths].some((p)=>p==="exports/run-01/video/output.mp4")) process.exit(1);
-if (!items.some((item)=>item.path===scene2 && item.logicalSceneId==="logical-sec_02")) process.exit(1);
+if (!items.some((item)=>item.path===scene2 && item.logicalSceneId===logicalId)) process.exit(1);
 if (!pointers.includes("/audio/narration/segments/1/asset_id")) process.exit(1);
-' "$TRACE_JSON" "$SCENE2_PATH" "$FINAL_REL" || fail "scene-2 narration chain is incomplete"
+' "$TRACE_JSON" "$SCENE2_PATH" "$FINAL_REL" "$SCENE2_LOGICAL_ID" || fail "scene-$SCENE_ORDER narration chain is incomplete"
 
 REVERSE_JSON="$WORKDIR_JSON/reverse.json"
 if ! vf assets --repo "$REPO" --at "$RELEASE" --stage edit --relation used --json >"$REVERSE_JSON"; then
@@ -139,9 +184,10 @@ fi
 node -e '
 const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));
 const scene2=process.argv[2];
-if (!(j.items||[]).some((item)=>item.path===scene2 && item.logicalSceneId==="logical-sec_02")) process.exit(1);
+const logicalId=process.argv[3];
+if (!(j.items||[]).some((item)=>item.path===scene2 && item.logicalSceneId===logicalId)) process.exit(1);
 if (!(j.relations||[]).some((item)=>item.evidencePointer==="/audio/narration/segments/1/asset_id")) process.exit(1);
-' "$REVERSE_JSON" "$SCENE2_PATH" || fail "reverse query did not find scene-2 narration"
+' "$REVERSE_JSON" "$SCENE2_PATH" "$SCENE2_LOGICAL_ID" || fail "reverse query did not find scene-$SCENE_ORDER narration"
 
 FINAL="$DEST/$FINAL_REL"
 if [[ ! -f "$FINAL" ]]; then
