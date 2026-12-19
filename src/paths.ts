@@ -1,13 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CasDigest } from './types.js';
 import {
   HomeInsideRepoError,
   InvalidIdError,
   InvalidPathError,
 } from './errors.js';
 
+export type ContentDigest = `sha256:${string}`;
+
 export const DEFAULT_HOME_DIRNAME = '.videoflow';
+export const CHECKOUT_PROJECTS_DIRNAME = 'projects';
 
 export const WORKFLOW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const STAGE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -17,6 +19,15 @@ export const GIT_COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 export function defaultHomeDir(userHome: string): string {
   return path.join(userHome, DEFAULT_HOME_DIRNAME);
+}
+
+export function checkoutProjectsDir(checkoutRoot: string): string {
+  return path.join(path.resolve(checkoutRoot), CHECKOUT_PROJECTS_DIRNAME);
+}
+
+export function checkoutProjectRepoDir(checkoutRoot: string, projectId: string): string {
+  assertProjectId(projectId);
+  return path.join(checkoutProjectsDir(checkoutRoot), projectId);
 }
 
 function isEnoent(err: unknown): boolean {
@@ -93,9 +104,10 @@ export function isPathEqualOrInside(child: string, parent: string): boolean {
 }
 
 export function assertHomeOutsideRepo(homeDir: string, repoDir: string): void {
-  const realHome = resolveThroughExistingAncestor(homeDir);
   const realRepo = resolveThroughExistingAncestor(repoDir);
-  if (isPathEqualOrInside(realHome, realRepo)) {
+  const realHome = resolveThroughExistingAncestor(homeDir);
+  const absoluteHome = path.resolve(homeDir);
+  if (isPathEqualOrInside(realHome, realRepo) || isPathEqualOrInside(absoluteHome, realRepo)) {
     throw new HomeInsideRepoError(realHome, realRepo);
   }
 }
@@ -129,14 +141,14 @@ export function assertProjectId(id: string): void {
   }
 }
 
-export function isCasDigest(value: string): value is CasDigest {
+export function isCasDigest(value: string): value is ContentDigest {
   return CAS_DIGEST_PATTERN.test(value);
 }
 
-export function assertCasDigest(value: string): asserts value is CasDigest {
+export function assertCasDigest(value: string): asserts value is ContentDigest {
   if (!isCasDigest(value)) {
     throw new InvalidIdError(
-      `Invalid CasDigest "${value}". Use sha256: followed by 64 lowercase hex characters.`,
+      `Invalid content digest "${value}". Use sha256: followed by 64 lowercase hex characters.`,
     );
   }
 }
