@@ -21,11 +21,12 @@ export function provisionAttemptWorktree(options: ProvisionWorktreeOptions): str
     lfsCheckout(dest, options.env);
   }
   const media = inspectRestoredMedia(dest, options.startSha, options.env);
-  if (media.missing.length > 0) {
+  const missing = media.filter((item) => item.availability !== 'present');
+  if (missing.length > 0) {
     throw new BlockedError(
       'LFS_MISSING',
-      media.missing.map((item) => `${item.path}:${item.oid}`),
-      `BLOCKED LFS_MISSING: ${media.missing.map((item) => `${item.path} (${item.oid})`).join(', ')}. Run git lfs fetch --all && git lfs checkout.`,
+      missing.map((item) => item.path),
+      `BLOCKED LFS_MISSING: ${missing.map((item) => `${item.path} (${item.availability})`).join(', ')}. Run git lfs fetch --all && git lfs checkout.`,
     );
   }
   return dest;

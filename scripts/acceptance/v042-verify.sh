@@ -139,8 +139,8 @@ const list = execFileSync("git", ["-C", repo, "ls-tree", "-r", "--name-only", sn
 for (const file of list) {
   const raw = execFileSync("git", ["-C", repo, "show", `${snapshot}:${file}`], { encoding: "utf8" });
   const doc = JSON.parse(raw);
-  const scenes = doc.scenes || [];
-  const match = scenes.find((s) => Number(s.order) === order) || scenes[order - 1];
+  const rows = doc.mappings || doc.scenes || [];
+  const match = rows.find((s) => Number(s.order) === order) || rows[order - 1];
   if (match && match.logicalSceneId) {
     process.stdout.write(match.logicalSceneId);
     process.exit(0);

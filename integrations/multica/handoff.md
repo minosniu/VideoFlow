@@ -24,7 +24,7 @@ An archive retry keeps `taskId`, `archiveTaskId`, and `runId`. Increase `retryCo
 
 ## v0.4.3 Continuation & Attempt Handoff
 
-When continuing from an existing release (`V1`, `V2`, ...), include these fields in the handoff comment (sourced from `vf attempt status`):
+When continuing from an existing release (`V1`, `V2`, ...), include these fields in the handoff comment (sourced from the attempt state record):
 
 ```md
 Project: <projectId>
@@ -42,10 +42,10 @@ Next: <continue|new-attempt|retry|pause|release>
 
 Decision table:
 - **Continue** the current attempt: reuse the existing worktree and `generation`.
-- **New attempt** from a release: `vf attempt start --repo <main> --project <id> --attempt <id> --from <Vn|sha> --task <taskId> --issue <ref> --requirement-file <file>`.
+- **New attempt** from a release: create an isolated worktree branched from the target release SHA (via `startAttempt`).
 - **Retry** an interrupted save/archive: keep `taskId`, `attemptId`, `branch`, and increase `retryCount` only.
-- **Pause / abandon**: `vf attempt pause|abandon` (keeps branch and worktree for audit).
-- **Release**: `vf release create --release auto --approval-file <approval.json>` after explicit user approval bound to `snapshotSha` and `finalSha256`.
+- **Pause / abandon**: mark the attempt paused or abandoned (keeps branch and worktree for audit).
+- **Release**: `vf release create --release auto` after explicit user approval bound to `snapshotSha` and `finalSha256`.
 
 Production rework rules:
 - Set `OPENMONTAGE_PROJECTS_DIR=<attempt root>` for each task.

@@ -1,4 +1,4 @@
-import { readSnapshotGraph } from './read.js';
+import { listAssets } from './query.js';
 
 export type DiffChangeType =
   | 'content-replaced'
@@ -38,8 +38,8 @@ export function diffSnapshots(options: {
   regeneratedPaths?: Set<string>;
   env?: NodeJS.ProcessEnv;
 }): DiffResult {
-  const fromGraph = readSnapshotGraph(options.repoDir, options.fromSha, options.env);
-  const toGraph = readSnapshotGraph(options.repoDir, options.toSha, options.env);
+  const fromGraph = listAssets({ repoDir: options.repoDir, at: options.fromSha, env: options.env });
+  const toGraph = listAssets({ repoDir: options.repoDir, at: options.toSha, env: options.env });
   const fromByPath = new Map(fromGraph.items.filter((i) => i.path).map((i) => [i.path!, i]));
   const toByPath = new Map(toGraph.items.filter((i) => i.path).map((i) => [i.path!, i]));
   const fromByContent = new Map(

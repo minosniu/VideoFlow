@@ -80,13 +80,17 @@ export function buildScenePlanIdentity(options: {
     logicalIds.add(mapping.logicalSceneId);
   }
 
-  return validateIdentity({
+  const validated = validateIdentity({
     format: 1,
     projectId: options.projectId,
     changeId: options.changeId,
     runId: options.runId,
     mappings,
   });
+  return {
+    ...validated,
+    mappings,
+  };
 }
 
 export function listIdentityRecordsAt(
@@ -184,11 +188,15 @@ export function resolveInheritedIdentity(options: {
     seen.add(m.logicalSceneId);
   }
 
-  return validateIdentity({
+  const validated = validateIdentity({
     format: 1,
     projectId: options.projectId,
     changeId: options.changeId,
     runId: options.runId,
     mappings,
   });
+  return {
+    ...validated,
+    mappings,
+  };
 }

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { validateReleaseBody } from '../contract/index.js';
 import type { ReleaseApproval, ReleaseBody } from '../contract/types.js';
-import { BlockedError, VideoFlowError } from '../errors.js';
+import { BlockedError, ConflictError, VideoFlowError } from '../errors.js';
 import {
   createAnnotatedTag,
   headSha,
@@ -150,10 +150,8 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
           body,
         };
       }
-      throw new BlockedError(
-        'RELEASE_ID_TAKEN',
-        [releaseId, existingTag.targetSha],
-        `BLOCKED RELEASE_ID_TAKEN: release ${releaseId} already points at ${existingTag.targetSha}`,
+      throw new ConflictError(
+        `CONFLICT RELEASE_ID_TAKEN: release ${releaseId} already points at ${existingTag.targetSha}`,
       );
     }
 

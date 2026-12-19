@@ -1,5 +1,5 @@
 import type { ChangeTodoItem } from '../contract/types.js';
-import { readSnapshotGraph } from './read.js';
+import { listAssets } from './query.js';
 
 export interface ImpactEdit {
   scene: string | number;
@@ -40,7 +40,7 @@ export function analyzeImpact(options: {
   request: ImpactRequest;
   env?: NodeJS.ProcessEnv;
 }): ImpactResult {
-  const { items } = readSnapshotGraph(options.repoDir, options.snapshotSha, options.env);
+  const { items } = listAssets({ repoDir: options.repoDir, at: options.snapshotSha, env: options.env });
   const modify: ChangeTodoItem[] = [];
   const reuse: ChangeTodoItem[] = [];
   const reverify: ChangeTodoItem[] = [];

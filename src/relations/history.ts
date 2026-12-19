@@ -2,7 +2,7 @@ import type { AttemptStateRecord } from '../state/store.js';
 import { listAttemptStates } from '../state/store.js';
 import { listTags } from '../git/repo.js';
 import { verifyRelease } from '../release/release.js';
-import { readSnapshotGraph } from './read.js';
+import { listAssets } from './query.js';
 
 export interface ReleasesQueryResult {
   format: 1;
@@ -128,7 +128,7 @@ export function traceSceneHistory(options: {
   const relations: SceneHistoryResult['relations'] = [];
 
   for (const rel of releases.items) {
-    const graph = readSnapshotGraph(options.repoDir, rel.snapshotSha, options.env);
+    const graph = listAssets({ repoDir: options.repoDir, at: rel.snapshotSha, env: options.env });
     const assets = graph.items
       .filter((i) => i.logicalSceneId === options.logicalSceneId)
       .map((i) => ({
