@@ -171,9 +171,10 @@ export function buildStageEvents(options: {
 
   if (options.stage === 'edit') {
     const uses = parseEditUses(readWorktreeJson(options.repoDir, 'artifacts/edit_decisions.json'));
+    const refEvents: StageEvent[] = [];
     uses.forEach((use, index) => {
       const producer = findProducer(prior, use.assetKey);
-      events.push({
+      const refEvent: StageEvent = {
         eventId: `${options.runId}:ref-${index + 1}`,
         action: 'reference',
         inputs: producer
@@ -188,15 +189,43 @@ export function buildStageEvents(options: {
         logicalSceneId: producer?.logicalSceneId,
         sectionId: producer?.sectionId,
         evidence: [`${use.referrerPath}#${use.pointer}`],
-      });
+      };
+      refEvents.push(refEvent);
+      events.push(refEvent);
+    });
+    const editOutputs = [
+      ...new Set(
+        options.paths.filter(
+          (rel) =>
+            rel !== 'artifacts/edit_decisions.json' &&
+            !rel.startsWith('videoflow/') &&
+            (isLfsPath(rel) || rel.startsWith('edit/')),
+        ),
+      ),
+    ];
+    editOutputs.forEach((rel, index) => {
+      const event: StageEvent = {
+        eventId: `${options.runId}:out-${index + 1}`,
+        action: 'derive',
+        inputs: refEvents.map((item) => ({
+          eventId: item.eventId,
+          contentId: item.inputs[0]?.contentId ?? item.eventId,
+        })),
+        path: rel,
+        evidence: [rel, `videoflow/receipts/${options.runId}`],
+      };
+      const content = contentFor(options.repoDir, rel, options.env);
+      if (content !== undefined) event.content = content;
+      events.push(event);
     });
   }
 
   if (options.stage === 'compose') {
     const outputs = parseRenderOutputs(readWorktreeJson(options.repoDir, 'artifacts/render_report.json'));
-    const targets = outputs.length > 0 ? outputs : options.paths.filter((rel) => isLfsPath(rel));
+    const targets = [...new Set([...outputs, ...options.paths.filter((rel) => isLfsPath(rel))])];
     const editRefs = prior.filter((event) => event.action === 'reference' && event.referrerPath === 'artifacts/edit_decisions.json');
     targets.forEach((rel, index) => {
+      const outputIndex = outputs.indexOf(rel);
       const event: StageEvent = {
         eventId: `${options.runId}:final-${index + 1}`,
         action: 'derive',
@@ -207,7 +236,7 @@ export function buildStageEvents(options: {
         path: rel,
         role: 'final',
         evidence: [
-          outputs.length > 0 ? `artifacts/render_report.json#/outputs/${index}/path` : rel,
+          outputIndex >= 0 ? `artifacts/render_report.json#/outputs/${outputIndex}/path` : rel,
           `videoflow/receipts/${options.runId}`,
         ],
       };
