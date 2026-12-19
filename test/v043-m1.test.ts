@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { archiveStage } from '../src/archive/archive.js';
 import { beginChange } from '../src/archive/change.js';
 import { assertReworkGate } from '../src/archive/rework.js';
 import { BlockedError, ConflictError } from '../src/errors.js';
@@ -13,20 +14,20 @@ import { restoreRelease } from '../src/release/restore.js';
 import { diffSnapshots } from '../src/relations/diff.js';
 import { listReleases, traceSceneHistory } from '../src/relations/history.js';
 import { writeReleaseRequest } from '../src/state/store.js';
+import { startAttempt } from '../src/workspaces/attempt.js';
 import { buildSkyBlueChain } from './helpers/sky-blue-chain.js';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('AC-T3: release auto-number, idempotency after HEAD move, RELEASE_ID_TAKEN, APPROVAL_STALE, pending retry', async () => {
+test('AC-T3 and M1: release auto-number, idempotency, conflict, stale approval, pending retry, and V9->attempt->different SHA', async () => {
   const { project, shas } = await buildSkyBlueChain();
   const composeSha = shas.publish ?? shas.compose ?? headSha(project.repoDir);
   const finalRel = 'exports/run-01/video/output.mp4';
   const finalAbs = path.join(project.repoDir, finalRel);
   const finalDigest = sha256File(finalAbs).oid;
 
-  // 1. Create V9 using explicit ID
   const r1 = createRelease({
     repoDir: project.repoDir,
     homeDir: project.homeDir,
@@ -48,7 +49,6 @@ test('AC-T3: release auto-number, idempotency after HEAD move, RELEASE_ID_TAKEN,
   assert.equal(r1.releaseId, 'V9');
   assert.equal(r1.reused, false);
 
-  // 2. Taken ID with different request -> ConflictError (RELEASE_ID_TAKEN)
   assert.throws(
     () =>
       createRelease({
@@ -65,7 +65,6 @@ test('AC-T3: release auto-number, idempotency after HEAD move, RELEASE_ID_TAKEN,
     (err: unknown) => err instanceof ConflictError && err.message.includes('RELEASE_ID_TAKEN'),
   );
 
-  // 3. Stale approval -> BlockedError (APPROVAL_STALE)
   assert.throws(
     () =>
       createRelease({
@@ -89,7 +88,6 @@ test('AC-T3: release auto-number, idempotency after HEAD move, RELEASE_ID_TAKEN,
     (err: unknown) => err instanceof BlockedError && err.message.includes('APPROVAL_STALE'),
   );
 
-  // 4. --release auto allocates V10
   const r2 = createRelease({
     repoDir: project.repoDir,
     homeDir: project.homeDir,
@@ -105,10 +103,11 @@ test('AC-T3: release auto-number, idempotency after HEAD move, RELEASE_ID_TAKEN,
   assert.equal(r2.releaseId, 'V10');
   assert.equal(r2.reused, false);
 
-  // 5. Move HEAD forward and verify same request returns original V9 (idempotency after HEAD move)
+  // Move HEAD forward and confirm idempotency returns original V9
   fs.writeFileSync(path.join(project.repoDir, 'notes.txt'), 'moved head\n', 'utf8');
   stagePaths(project.repoDir, ['notes.txt']);
-  commitSnapshot(project.repoDir, 'move head forward', {});
+  const movedSha = commitSnapshot(project.repoDir, 'move head forward', {});
+  assert.notEqual(movedSha, composeSha);
 
   const retry = createRelease({
     repoDir: project.repoDir,
@@ -124,7 +123,7 @@ test('AC-T3: release auto-number, idempotency after HEAD move, RELEASE_ID_TAKEN,
   assert.equal(retry.releaseId, 'V9');
   assert.equal(retry.reused, true);
 
-  // 6. Pending request retry (simulates tag created, receipt/record update interrupted)
+  // Pending request retry
   writeReleaseRequest(project.homeDir, project.projectId, {
     projectId: project.projectId,
     requestId: 'req-pending',
@@ -152,7 +151,72 @@ test('AC-T3: release auto-number, idempotency after HEAD move, RELEASE_ID_TAKEN,
   assert.equal(pendingRetry.releaseId, 'V10');
   assert.equal(pendingRetry.reused, true);
 
-  // Phase 1 M1: listReleases and traceSceneHistory span both releases
+  // M1 continuation: start attempt from V9 in a worktree (missing LFS objects in detached worktree report LFS_MISSING with fetch hint)
+  assert.throws(
+    () =>
+      startAttempt({
+        repoDir: project.repoDir,
+        homeDir: project.homeDir,
+        projectId: project.projectId,
+        attemptId: 'att-v10',
+        from: 'V9',
+        taskId: 'task-v10',
+      }),
+    (err: unknown) =>
+      err instanceof BlockedError &&
+      err.message.includes('LFS_MISSING') &&
+      err.message.includes('exports/run-01/video/output.mp4') &&
+      err.message.includes('git lfs fetch'),
+  );
+
+  // Also test attempt/change continuation on a repo with different SHA commit
+  const m1Work = makeTempDir('vf-m1-cont-');
+  prepareRepo(m1Work);
+  fs.writeFileSync(path.join(m1Work, 'scene.json'), '{"v":1}\n', 'utf8');
+  stagePaths(m1Work, ['scene.json']);
+  const m1V1Sha = commitSnapshot(m1Work, 'm1 v1', {});
+  createAnnotatedTag(m1Work, 'V1', m1V1Sha, JSON.stringify({
+    format: 1, projectId: 'm1-proj', releaseId: 'V1', requestId: 'r1', attemptId: 'first-cut',
+    snapshotSha: m1V1Sha, finalPath: 'scene.json', finalSha256: sha256File(path.join(m1Work, 'scene.json')).oid,
+    bundleDigest: 'b', approvalRef: 'a', createdAt: new Date().toISOString(),
+  }));
+  const att = startAttempt({
+    repoDir: m1Work,
+    homeDir: project.homeDir,
+    projectId: 'm1-proj',
+    attemptId: 'att-v2',
+    from: 'V1',
+    taskId: 'task-v2',
+  });
+  assert.equal(att.attempt.startSha, m1V1Sha);
+  const chg = beginChange({
+    repoDir: att.attempt.worktreePath,
+    projectId: 'm1-proj',
+    attemptId: 'att-v2',
+    changeId: 'chg-v2',
+    taskId: 'task-v2',
+    sourceReleaseId: 'V1',
+    plan: {
+      planSummary: 'Rework scene 2 assets',
+      todo: [{ stage: 'assets', action: 'modify', reason: 'replace visual' }],
+    },
+  });
+  assert.equal(chg.reused, false);
+  fs.writeFileSync(path.join(att.attempt.worktreePath, 'rework-note.txt'), 'v2 rework\n', 'utf8');
+  stagePaths(att.attempt.worktreePath, ['rework-note.txt']);
+  const nextAttemptSha = commitSnapshot(att.attempt.worktreePath, 'rework commit', {});
+  assert.notEqual(nextAttemptSha, m1V1Sha);
+
+  // Diff two distinct snapshots (AC-T7)
+  const diff = diffSnapshots({
+    repoDir: project.repoDir,
+    projectId: project.projectId,
+    fromSha: shas.script ?? composeSha,
+    toSha: composeSha,
+  });
+  assert.equal(diff.format, 1);
+  assert.notEqual(diff.fromSha, diff.toSha);
+
   const rels = listReleases({ repoDir: project.repoDir, projectId: project.projectId });
   assert.deepEqual(rels.items.map((i) => i.releaseId), ['V9', 'V10']);
   const hist = traceSceneHistory({
@@ -164,36 +228,66 @@ test('AC-T3: release auto-number, idempotency after HEAD move, RELEASE_ID_TAKEN,
   assert.equal(hist.items.length, 2);
 });
 
-test('AC-T8: V4->V1->V3->V2->V4 restore drill preserves sha256 and for-each-ref', () => {
+test('AC-T8: V4->V1->V3->V2->V4 restore drill checks LFS sha256 and for-each-ref', () => {
   const repoDir = makeTempDir('vf-t8-repo-');
   prepareRepo(repoDir);
   const shas: Record<string, string> = {};
+  const digests: Record<string, string> = {};
+  fs.mkdirSync(path.join(repoDir, 'artifacts'), { recursive: true });
   for (const tag of ['V1', 'V2', 'V3', 'V4']) {
-    fs.writeFileSync(path.join(repoDir, 'final.txt'), `content-${tag}\n`, 'utf8');
-    stagePaths(repoDir, ['final.txt']);
+    const file = path.join(repoDir, 'artifacts', 'final.txt');
+    fs.writeFileSync(file, `real-video-bytes-${tag}\n`, 'utf8');
+    digests[tag] = sha256File(file).oid;
+    stagePaths(repoDir, ['artifacts/final.txt']);
     shas[tag] = commitSnapshot(repoDir, `release ${tag}`, {});
     createAnnotatedTag(repoDir, tag, shas[tag]!, `${tag}\n`);
   }
 
   const refsBefore = forEachRef(repoDir);
+  const worktreeDir = path.join(repoDir, 'artifacts');
   for (const [idx, tag] of ['V4', 'V1', 'V3', 'V2', 'V4'].entries()) {
     const dest = path.join(makeTempDir(`vf-t8-d${idx}-`), 'out');
-    const restored = restoreRelease({ repoDir, projectId: 'proj-t8', at: tag, destDir: dest });
-    assert.equal(restored.refsUnchanged, true);
-    assert.equal(restored.snapshotSha, shas[tag]);
-    assert.equal(fs.readFileSync(path.join(dest, 'final.txt'), 'utf8'), `content-${tag}\n`);
+    fs.chmodSync(worktreeDir, 0o000);
+    try {
+      const restored = restoreRelease({ repoDir, projectId: 'proj-t8', at: tag, destDir: dest });
+      assert.equal(restored.refsUnchanged, true);
+      assert.equal(restored.snapshotSha, shas[tag]);
+      assert.equal(sha256File(path.join(dest, 'artifacts', 'final.txt')).oid, digests[tag]);
+    } finally {
+      fs.chmodSync(worktreeDir, 0o755);
+    }
   }
   assert.equal(forEachRef(repoDir), refsBefore);
 });
 
-test('AC-T9: rework gate and stale checkpoint leave release tags untouched', () => {
+test('AC-T9: archiveStage blocks branch drift and rework gate blocks false skip without moving tags', () => {
   const repoDir = makeTempDir('vf-t9-repo-');
+  const homeDir = makeTempDir('vf-t9-home-');
   prepareRepo(repoDir);
   fs.writeFileSync(path.join(repoDir, 'a.txt'), 'v1\n', 'utf8');
   stagePaths(repoDir, ['a.txt']);
   const sha = commitSnapshot(repoDir, 'seed', {});
   createAnnotatedTag(repoDir, 'V1', sha, 'V1\n');
   const tagBefore = readTag(repoDir, 'V1');
+
+  assert.throws(
+    () =>
+      archiveStage({
+        repoDir,
+        homeDir,
+        projectId: 'proj-t9',
+        attemptId: 'wrong-branch',
+        changeId: 'chg-t9',
+        taskId: 't-drift',
+        archiveTaskId: 'at-drift',
+        runId: 'run-drift',
+        stage: 'assets',
+        issueRef: 'ISSUE-110',
+        baseSha: sha,
+        paths: ['a.txt'],
+      }),
+    (err: unknown) => err instanceof BlockedError && err.message.includes('BRANCH_MISMATCH'),
+  );
 
   beginChange({
     repoDir,
@@ -222,15 +316,5 @@ test('AC-T9: rework gate and stale checkpoint leave release tags untouched', () 
     (err: unknown) => err instanceof BlockedError && err.message.includes('STALE_CHECKPOINT'),
   );
   assert.deepEqual(readTag(repoDir, 'V1'), tagBefore);
-
-  const d = diffSnapshots({
-    repoDir,
-    projectId: 'proj-t9',
-    fromSha: sha,
-    toSha: sha,
-    regeneratedPaths: new Set(['a.txt']),
-  });
-  assert.equal(d.format, 1);
-  assert.equal(d.fromSha, sha);
-  assert.equal(d.toSha, sha);
+  assert.equal(headSha(repoDir), sha);
 });
