@@ -31,9 +31,11 @@ vf assets --repo <project> --at <snapshotSha> [--stage <stage>] [--relation prod
 
 Release `V1` stays reserved unless `--allow-v1` is set. The flag does not replace authorization, native decision, restore-check, or coverage checks.
 
+Read-only release acceptance: `scripts/acceptance/v042-verify.sh <repo> <releaseId> <empty-dir>`. See `docs/v0.4.2/p0-5.md`.
+
 ## CI
 
-`npm test` needs Git LFS on `PATH` and `$OPENMONTAGE_DIR` pointing at the pinned OpenMontage checkout. Without those, LFS tests fail and the native schema test skips.
+`npm test` needs Git LFS on `PATH`, `$OPENMONTAGE_DIR` pointing at the pinned OpenMontage checkout, and `ffmpeg`/`ffprobe` for the acceptance fixture. Without those, LFS tests fail, the native schema test skips, and the acceptance test fails.
 
 ## Requirements
 
