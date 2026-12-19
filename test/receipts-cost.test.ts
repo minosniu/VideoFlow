@@ -21,7 +21,7 @@ function receipt(projectId: string, runId: string, opId: string, extra: Record<s
     inputs: extra.inputs ?? [],
     outputs: extra.outputs ?? [{ path: 'assets/audio/voice_02.wav' }],
     status: extra.status ?? 'succeeded',
-    provider: extra.provider ?? 'local',
+    provider: extra.provider ?? 'local-ffmpeg',
     account: extra.account,
     cost: extra.cost ?? { status: 'known', amountMillionths: 0, currency: 'USD' },
   };
@@ -99,6 +99,10 @@ describe('R8 receipts and cost', () => {
   it('keeps cache reuse, two identical-content transactions, unsettled timeout, and redacts secrets', async () => {
     const project = makeTempProject();
     await initReadyProject(project);
+    const authPath = path.join(project.repoDir, 'videoflow/authorizations/auth-001.json');
+    const auth = JSON.parse(fs.readFileSync(authPath, 'utf8')) as { providers: string[] };
+    auth.providers = [...auth.providers, 'acme'];
+    fs.writeFileSync(authPath, `${JSON.stringify(auth, null, 2)}\n`);
     const first = receipt(project.projectId, 'assets-01', 'gen-1', {
       provider: 'acme',
       account: 'acct-1',

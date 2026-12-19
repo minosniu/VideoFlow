@@ -13,6 +13,7 @@ import {
 import { readJsonFile } from './contract/json.js';
 import { EXIT_CODE, NotImplementedError, VideoFlowError } from './errors.js';
 import { archiveStage, initProject, recoverTaskFromStageRecord } from './archive/index.js';
+import { verifyReceiptAuthorization } from './archive/providers.js';
 import {
   recordReceiptSideEffects,
   writeReceipt,
@@ -441,6 +442,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (parsed.subcommand === 'end' && receipt.status === 'started') {
         throw new VideoFlowError('receipt end requires a finished status.', EXIT_CODE.VALIDATION, 'VALIDATION');
       }
+      verifyReceiptAuthorization(repo, receipt);
       const written = writeReceipt(repo, receipt);
       recordReceiptSideEffects(homeDir, projectId, written);
       const receiptPathWritten = path.join(repo, 'videoflow', 'receipts', written.runId, `${written.opId}.json`);

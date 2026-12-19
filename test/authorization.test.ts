@@ -208,7 +208,7 @@ describe('R3 authorization and native gates', () => {
         inputs: [],
         outputs: [{ path: 'exports/run-01/video/output.mp4' }],
         status: 'succeeded',
-        provider: 'local',
+        provider: 'local-ffmpeg',
         cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
       })}\n`,
     );
@@ -340,7 +340,7 @@ describe('R3 authorization and native gates', () => {
         inputs: [],
         outputs: [{ path: 'exports/run-01/video/output.mp4' }],
         status: 'succeeded',
-        provider: 'local',
+        provider: 'local-ffmpeg',
         cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
       })}\n`,
     );

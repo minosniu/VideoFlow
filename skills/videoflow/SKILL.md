@@ -29,4 +29,5 @@ vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation p
 - Query a historical snapshot without switching the worktree.
 - Keep delivery files inside the project. Do not upload media unless a later authorization says so.
 - Archive generated media only after a finished `vf receipt end` covers those paths. A missing receipt is `RECEIPT_MISSING`. A receipt still `started` is `RECEIPT_UNFINISHED`.
+- `vf receipt begin` and `vf receipt end` refuse a provider that is not listed in `videoflow/authorizations/<id>.json`. Archive and release recheck those receipts. A known cost of zero does not authorize an unlisted provider.
 - Stop on unknown cost, a projected over-budget total, or an unsettled paid call. Do not automatically retry.

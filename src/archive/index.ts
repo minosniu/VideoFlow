@@ -7,3 +7,4 @@ export * from './native.js';
 export * from './digest.js';
 export * from './identity.js';
 export * from './approval.js';
+export * from './providers.js';

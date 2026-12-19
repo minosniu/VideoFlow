@@ -28,7 +28,7 @@ async function receipt(
         inputs: [],
         outputs: [{ path: outputPath }],
         status: 'succeeded',
-        provider: 'local',
+        provider: 'local-ffmpeg',
         cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
       },
       null,

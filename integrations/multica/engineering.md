@@ -12,10 +12,10 @@ vf trace --repo <project> --at <snapshotSha> --path <rel> --json
 vf assets --repo <project> --at <snapshotSha> --coverage --json
 ```
 
-Verify authorization scope, `approval_policy`, budget, gated checkpoints, and receipts. Do not sign for the production role.
+Verify authorization scope, `approval_policy`, budget, gated checkpoints, and receipts. Recheck every receipt `provider` against the authorization record at archive and again at release. A known cost of zero does not authorize an unlisted provider. Do not sign for the production role.
 
-Refuse a handoff whose generated media has no finished receipt. Production must run `vf receipt begin` before each service call and `vf receipt end` after it. A missing receipt is `RECEIPT_MISSING`. A receipt still `started` after `vf receipt begin` is `RECEIPT_UNFINISHED`. An unsettled paid call is `RECONCILIATION_REQUIRED`. Do not archive those handoffs.
+Refuse a handoff whose generated media has no finished receipt. Production must run `vf receipt begin` before each service call and `vf receipt end` after it. A missing receipt is `RECEIPT_MISSING`. A receipt still `started` after `vf receipt begin` is `RECEIPT_UNFINISHED`. An unlisted provider is `PROVIDER_UNAUTHORIZED`. An unsettled paid call is `RECONCILIATION_REQUIRED`. Do not archive those handoffs.
 
-Release `V1` needs a verified local-release authorization. A CLI flag is not enough.
+Release `V1` needs a verified local-release authorization. A CLI flag is not enough. Release also rechecks snapshot and worktree receipts against the authorization provider list.
 
 This project uses the Default Multica workflow. Hand off by assignment or mention.

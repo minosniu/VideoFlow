@@ -14,6 +14,7 @@ import { assertReleaseId } from '../contract/ids.js';
 import { acquireWriteLock, releaseWriteLock } from '../state/index.js';
 import { digestDirectory } from '../archive/digest.js';
 import { verifyReleaseAuthorization } from '../archive/approval.js';
+import { assertSnapshotReceiptProviders } from '../archive/providers.js';
 import { restoreCheck } from './restore.js';
 import { assertFullCoverage } from '../relations/coverage.js';
 
@@ -78,6 +79,12 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
         `BLOCKED RELEASE_SHA_MISMATCH: release target ${options.snapshotSha} is not HEAD ${head}`,
       );
     }
+    assertSnapshotReceiptProviders(
+      options.repoDir,
+      options.snapshotSha,
+      options.env,
+      options.approvalRef,
+    );
 
     const existing = readTag(options.repoDir, options.releaseId, options.env);
     if (existing !== null) {

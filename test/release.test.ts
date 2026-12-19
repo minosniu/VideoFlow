@@ -81,7 +81,7 @@ async function archiveFinal(project: ReturnType<typeof makeTempProject>): Promis
     inputs: [],
     outputs: [{ path: 'exports/run-01/video/output.mp4' }],
     status: 'succeeded',
-    provider: 'local',
+    provider: 'local-ffmpeg',
     cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
   };
   const exportFile = path.join(project.root, 'publish.json');

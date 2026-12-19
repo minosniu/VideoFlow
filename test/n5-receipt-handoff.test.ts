@@ -33,7 +33,7 @@ function receipt(
     inputs: extra.inputs ?? [],
     outputs: extra.outputs ?? [{ path: 'assets/audio/voice_02.wav' }],
     status: extra.status ?? 'succeeded',
-    provider: extra.provider ?? 'local',
+    provider: extra.provider ?? 'local-ffmpeg',
     cost: extra.cost ?? { status: 'known', amountMillionths: 0, currency: 'USD' },
   };
 }
@@ -179,6 +179,10 @@ describe('N5 receipt handoff', () => {
   it('blocks handoff archive when a paid call is unsettled', async () => {
     const project = makeTempProject();
     const base = await initReadyProject(project);
+    const authPath = path.join(project.repoDir, 'videoflow/authorizations/auth-001.json');
+    const auth = JSON.parse(fs.readFileSync(authPath, 'utf8')) as { providers: string[] };
+    auth.providers = [...auth.providers, 'acme'];
+    fs.writeFileSync(authPath, `${JSON.stringify(auth, null, 2)}\n`);
     writeCheckpoint(project.repoDir, project.projectId, 'assets');
     writeBytes(project.repoDir, 'assets/audio/voice_02.wav', Buffer.from('voice-two'));
 

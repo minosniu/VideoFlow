@@ -81,7 +81,7 @@ function receipt(homeDir, repo, projectId, root, runId, opId, outputPath) {
         inputs: [],
         outputs: [{ path: outputPath }],
         status: 'succeeded',
-        provider: 'local',
+        provider: 'local-ffmpeg',
         cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
       },
       null,

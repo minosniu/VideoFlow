@@ -78,7 +78,7 @@ describe('R7 export boundary', () => {
       inputs: [],
       outputs: [{ path: 'exports/run-01/video/output.mp4' }],
       status: 'succeeded',
-      provider: 'local',
+      provider: 'local-ffmpeg',
       cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
     };
     const receiptFile = path.join(project.root, 'receipt-export.json');

@@ -29,7 +29,7 @@ describe('R13 restore-check', () => {
       inputs: [],
       outputs: [{ path: 'assets/audio/voice_02.wav' }],
       status: 'succeeded',
-      provider: 'local',
+      provider: 'local-ffmpeg',
       cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
     };
     const receiptFile = path.join(project.root, 'receipt.json');

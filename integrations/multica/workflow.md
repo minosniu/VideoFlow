@@ -5,8 +5,8 @@ The Multica project stays on the Default workflow. Do not add custom columns.
 Handoff order for one Issue:
 
 1. Engineering initializes the project and stores `videoflow/authorizations/<id>.json`.
-2. Production runs one native stage. Each service call records `vf receipt begin` before the call and `vf receipt end` after it.
-3. Engineering verifies receipts, authorization, and archives that stage. A missing or unfinished receipt cannot hand off.
+2. Production runs one native stage. Each service call records `vf receipt begin` before the call and `vf receipt end` after it. The CLI refuses a provider that is not listed in the current authorization record.
+3. Engineering verifies receipts, authorization, and archives that stage. A missing or unfinished receipt cannot hand off. Archive and release recheck receipt providers.
 4. Repeat until local export is archived.
 5. Engineering creates a release only after authorization, restore-check, and coverage pass.
 

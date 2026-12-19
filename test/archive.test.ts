@@ -58,7 +58,7 @@ describe('R6 stage archive', () => {
       inputs: [],
       outputs: [{ path: 'assets/audio/voice_02.wav', contentId: 'sha256:pending' }],
       status: 'succeeded',
-      provider: 'local',
+      provider: 'local-ffmpeg',
       cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
     };
     const receiptFile = path.join(project.root, 'receipt-voice.json');
@@ -241,7 +241,7 @@ describe('R6 stage archive', () => {
       inputs: [],
       outputs: [{ path: 'assets/audio/voice_02.wav' }],
       status: 'succeeded',
-      provider: 'local',
+      provider: 'local-ffmpeg',
       cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
     };
     const receiptFile = path.join(project.root, 'receipt-env.json');

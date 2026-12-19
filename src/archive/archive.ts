@@ -24,6 +24,7 @@ import { verifyPublishBundle } from './export-guard.js';
 import { buildScenePlanIdentity, identityRel } from './identity.js';
 import { buildStageEvents } from '../relations/events.js';
 import { verifyStageAuthorization } from './approval.js';
+import { assertWorktreeReceiptProviders, listAllWorktreeReceipts } from './providers.js';
 import {
   assertNoNativeWrites,
   snapshotNativeFiles,
@@ -181,6 +182,7 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
       (rel) => isLfsPath(rel) && fs.existsSync(path.join(options.repoDir, rel)),
     );
     assertNoUnfinishedReceipts(options.repoDir, options.runId);
+    assertWorktreeReceiptProviders(options.repoDir, listAllWorktreeReceipts(options.repoDir));
     if (mediaPaths.length > 0) {
       assertReceiptsCoverMedia(options.repoDir, options.runId, mediaPaths);
     }
