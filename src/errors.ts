@@ -9,8 +9,10 @@ export const EXIT_CODE = {
   RECONCILIATION_REQUIRED: 24,
   LEDGER_CORRUPT: 25,
   OPENMONTAGE_PREFLIGHT: 26,
+  LOCKED: 27,
   BLOCKED: 28,
   NOT_IMPLEMENTED: 29,
+  CONFLICT: 30,
 } as const;
 
 export class VideoFlowError extends Error {
@@ -108,6 +110,31 @@ export class BlockedError extends VideoFlowError {
       'BLOCKED',
     );
     this.reasonCode = reasonCode;
+    this.items = items;
+  }
+}
+
+export class LockedError extends VideoFlowError {
+  constructor(message = 'LOCKED: repository write lock is held by another task.') {
+    super(message, EXIT_CODE.LOCKED, 'LOCKED');
+  }
+}
+
+export class ConflictError extends VideoFlowError {
+  constructor(message: string) {
+    super(message, EXIT_CODE.CONFLICT, 'CONFLICT');
+  }
+}
+
+export class ReconciliationRequiredError extends VideoFlowError {
+  readonly items: string[];
+
+  constructor(items: string[], message?: string) {
+    super(
+      message ?? `RECONCILIATION_REQUIRED: ${items.join(', ')}`,
+      EXIT_CODE.RECONCILIATION_REQUIRED,
+      'RECONCILIATION_REQUIRED',
+    );
     this.items = items;
   }
 }

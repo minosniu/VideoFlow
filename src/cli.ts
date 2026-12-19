@@ -12,7 +12,16 @@ import {
 } from './contract/index.js';
 import { readJsonFile } from './contract/json.js';
 import { EXIT_CODE, NotImplementedError, VideoFlowError } from './errors.js';
-import { runOpenMontagePreflight } from './openmontage.js';
+import { archiveStage, initProject, recoverTaskFromStageRecord } from './archive/index.js';
+import {
+  recordReceiptSideEffects,
+  writeReceipt,
+} from './archive/receipts.js';
+import { readTaskStatus } from './archive/status.js';
+import { redactValue, validateReceipt } from './contract/index.js';
+import { runOpenMontagePreflight, resolveOpenMontageRevision, computeManifestDigest } from './openmontage.js';
+import { createRelease, verifyRelease } from './release/index.js';
+import { restoreCheck } from './release/restore.js';
 import {
   assertHomeOutsideRepo,
   defaultHomeDir,
@@ -60,14 +69,8 @@ export interface CliResult {
 }
 
 const RESERVED_COMMANDS = new Set([
-  'project',
-  'receipt',
-  'archive',
-  'status',
-  'release',
   'trace',
   'assets',
-  'restore-check',
 ]);
 
 const REMOVED_COMMANDS = new Set([
@@ -112,14 +115,15 @@ Usage:
   vf --help
   vf --version
   vf preflight [--json]
-  vf project init
-  vf receipt begin|end
-  vf archive
-  vf status
-  vf release create|verify
+  vf project init --repo <project> --project <id> [--issue <ref>] [--json]
+  vf receipt begin|end --repo <project> --project <id> --file <receipt.json> [--json]
+  vf archive --repo <project> --project <id> --stage <stage> --task <id> --archive-task <id> --run <id> --base <sha> --paths <a,b> [--json]
+  vf status --repo <project> --project <id> --task <id> [--run <id>] [--json]
+  vf release create --repo <project> --project <id> --release <id> --request <id> --at <sha> --final-path <rel> [--json]
+  vf release verify --repo <project> --release <id> [--json]
   vf trace --repo <project> --at <snapshotSha|V1> --path <rel> [--json]
   vf assets --repo <project> --at <snapshotSha|V1> [--json]
-  vf restore-check
+  vf restore-check --repo <project> --at <sha> --dest <dir> [--json]
   vf contract check --repo <project> [--json]
   vf contract check --fixture <dir> [--json]
 
@@ -141,6 +145,26 @@ interface ParsedCli {
     kind?: string;
     at?: string;
     path?: string;
+    project?: string;
+    attempt?: string;
+    change?: string;
+    task?: string;
+    archiveTask?: string;
+    run?: string;
+    stage?: string;
+    issue?: string;
+    base?: string;
+    generation?: string;
+    paths?: string;
+    retry?: string;
+    release?: string;
+    request?: string;
+    authorization?: string;
+    finalPath?: string;
+    dest?: string;
+    op?: string;
+    tool?: string;
+    allowV1?: boolean;
   };
 }
 
@@ -165,17 +189,44 @@ export function parseArgs(argv: string[]): ParsedCli {
       flags.json = true;
       continue;
     }
-    if (arg === '--repo' || arg === '--fixture' || arg === '--file' || arg === '--kind' || arg === '--at' || arg === '--path') {
+    if (arg === '--allow-v1') {
+      flags.allowV1 = true;
+      continue;
+    }
+    const valueFlags: Record<string, keyof ParsedCli['flags']> = {
+      '--repo': 'repo',
+      '--fixture': 'fixture',
+      '--file': 'file',
+      '--kind': 'kind',
+      '--at': 'at',
+      '--path': 'path',
+      '--project': 'project',
+      '--attempt': 'attempt',
+      '--change': 'change',
+      '--task': 'task',
+      '--archive-task': 'archiveTask',
+      '--run': 'run',
+      '--stage': 'stage',
+      '--issue': 'issue',
+      '--base': 'base',
+      '--generation': 'generation',
+      '--paths': 'paths',
+      '--retry': 'retry',
+      '--release': 'release',
+      '--request': 'request',
+      '--authorization': 'authorization',
+      '--final-path': 'finalPath',
+      '--dest': 'dest',
+      '--op': 'op',
+      '--tool': 'tool',
+    };
+    if (arg in valueFlags) {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith('-')) {
         throw new VideoFlowError(`Flag ${arg} needs a value.`, EXIT_CODE.VALIDATION, 'VALIDATION');
       }
-      if (arg === '--repo') flags.repo = value;
-      if (arg === '--fixture') flags.fixture = value;
-      if (arg === '--file') flags.file = value;
-      if (arg === '--kind') flags.kind = value;
-      if (arg === '--at') flags.at = value;
-      if (arg === '--path') flags.path = value;
+      const key = valueFlags[arg]!;
+      (flags as Record<string, unknown>)[key] = value;
       i += 1;
       continue;
     }
@@ -193,6 +244,35 @@ export function parseArgs(argv: string[]): ParsedCli {
 
 function printJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function requireFlag(value: string | undefined, name: string): string {
+  if (value === undefined || value.trim() === '') {
+    throw new VideoFlowError(`Missing ${name}.`, EXIT_CODE.VALIDATION, 'VALIDATION');
+  }
+  return value;
+}
+
+function splitPaths(value: string | undefined): string[] {
+  if (value === undefined || value.trim() === '') {
+    return [];
+  }
+  return value.split(',').map((item) => item.trim()).filter(Boolean);
+}
+
+function omPins(env: NodeJS.ProcessEnv): { omRevision?: string; manifestDigest?: string } {
+  const omDir = env.OPENMONTAGE_DIR;
+  if (!omDir) {
+    return {
+      omRevision: env.VF_OM_REVISION,
+      manifestDigest: env.VF_OM_MANIFEST_DIGEST,
+    };
+  }
+  const manifest = `${omDir}/pipeline_defs/animated-explainer.yaml`;
+  return {
+    omRevision: resolveOpenMontageRevision(omDir) ?? env.VF_OM_REVISION,
+    manifestDigest: fs.existsSync(manifest) ? computeManifestDigest(manifest) : env.VF_OM_MANIFEST_DIGEST,
+  };
 }
 
 function runContractCheck(parsed: ParsedCli): CliResult {
@@ -318,6 +398,157 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         );
       }
       return runContractCheck(parsed);
+    }
+
+    if (parsed.command === 'project') {
+      if (parsed.subcommand !== 'init') {
+        throw new VideoFlowError('Usage: vf project init --repo <project> --project <id>', EXIT_CODE.VALIDATION, 'VALIDATION');
+      }
+      const pins = omPins(env);
+      const result = initProject({
+        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        homeDir,
+        projectId: requireFlag(parsed.flags.project, '--project'),
+        issueRef: parsed.flags.issue,
+        omRevision: pins.omRevision,
+        manifestDigest: pins.manifestDigest,
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.attemptSha}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'receipt') {
+      if (parsed.subcommand !== 'begin' && parsed.subcommand !== 'end') {
+        throw new VideoFlowError('Usage: vf receipt begin|end --repo <project> --file <receipt.json>', EXIT_CODE.VALIDATION, 'VALIDATION');
+      }
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      const receipt = validateReceipt(redactValue(readJsonFile(requireFlag(parsed.flags.file, '--file'))));
+      if (parsed.subcommand === 'begin' && receipt.status !== 'started') {
+        throw new VideoFlowError('receipt begin requires status started.', EXIT_CODE.VALIDATION, 'VALIDATION');
+      }
+      if (parsed.subcommand === 'end' && receipt.status === 'started') {
+        throw new VideoFlowError('receipt end requires a finished status.', EXIT_CODE.VALIDATION, 'VALIDATION');
+      }
+      const written = writeReceipt(repo, receipt);
+      recordReceiptSideEffects(homeDir, projectId, written);
+      const receiptPathWritten = path.join(repo, 'videoflow', 'receipts', written.runId, `${written.opId}.json`);
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json
+          ? printJson({ ok: true, path: receiptPathWritten, receipt: written })
+          : `${receiptPathWritten}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'archive') {
+      const pins = omPins(env);
+      const result = archiveStage({
+        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        homeDir,
+        projectId: requireFlag(parsed.flags.project, '--project'),
+        attemptId: parsed.flags.attempt ?? 'first-cut',
+        changeId: parsed.flags.change ?? 'initial-production',
+        taskId: requireFlag(parsed.flags.task, '--task'),
+        archiveTaskId: requireFlag(parsed.flags.archiveTask, '--archive-task'),
+        runId: requireFlag(parsed.flags.run, '--run'),
+        stage: requireFlag(parsed.flags.stage, '--stage'),
+        issueRef: parsed.flags.issue ?? 'ISSUE-local',
+        baseSha: requireFlag(parsed.flags.base, '--base'),
+        generation: parsed.flags.generation ? Number(parsed.flags.generation) : undefined,
+        paths: splitPaths(parsed.flags.paths),
+        retryCount: parsed.flags.retry ? Number(parsed.flags.retry) : undefined,
+        omRevision: pins.omRevision,
+        manifestDigest: pins.manifestDigest,
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.snapshotSha}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'status') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      const taskId = requireFlag(parsed.flags.task, '--task');
+      try {
+        const result = readTaskStatus(repo, homeDir, projectId, taskId, env);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.snapshotSha}\n`,
+          stderr: '',
+        };
+      } catch (err) {
+        if (parsed.flags.run) {
+          const snapshotSha = recoverTaskFromStageRecord(repo, parsed.flags.run, env);
+          return {
+            exitCode: 0,
+            stdout: parsed.flags.json
+              ? printJson({ ok: true, taskId, snapshotSha, runId: parsed.flags.run, recovered: true })
+              : `${snapshotSha}\n`,
+            stderr: '',
+          };
+        }
+        throw err;
+      }
+    }
+
+    if (parsed.command === 'release') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      if (parsed.subcommand === 'create') {
+        const result = createRelease({
+          repoDir: repo,
+          homeDir,
+          projectId: requireFlag(parsed.flags.project, '--project'),
+          releaseId: requireFlag(parsed.flags.release, '--release'),
+          requestId: requireFlag(parsed.flags.request, '--request'),
+          attemptId: parsed.flags.attempt ?? 'first-cut',
+          snapshotSha: requireFlag(parsed.flags.at, '--at'),
+          finalPath: requireFlag(parsed.flags.finalPath, '--final-path'),
+          approvalRef: parsed.flags.authorization ?? 'auth-001',
+          allowRealV1: parsed.flags.allowV1 === true,
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.tagObjectId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'verify') {
+        const result = verifyRelease({
+          repoDir: repo,
+          releaseId: requireFlag(parsed.flags.release, '--release'),
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.snapshotSha}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError('Usage: vf release create|verify', EXIT_CODE.VALIDATION, 'VALIDATION');
+    }
+
+    if (parsed.command === 'restore-check') {
+      const result = restoreCheck({
+        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        snapshotSha: requireFlag(parsed.flags.at, '--at'),
+        destDir: path.resolve(requireFlag(parsed.flags.dest, '--dest')),
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : 'restore ok\n',
+        stderr: '',
+      };
     }
 
     if (RESERVED_COMMANDS.has(parsed.command)) {

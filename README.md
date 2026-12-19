@@ -18,15 +18,18 @@ Software numbers such as `v0.4.2` are not release IDs.
 vf --help
 vf preflight --json
 vf contract check --repo <project> --json
-vf project init
-vf archive
+vf project init --repo <project> --project <id> --json
+vf receipt begin|end --repo <project> --project <id> --file <receipt.json>
+vf archive --repo <project> --project <id> --stage <stage> --task <id> --archive-task <id> --run <id> --base <sha> --paths <a,b> --json
+vf status --repo <project> --project <id> --task <id> --json
+vf release create --repo <project> --project <id> --release <id> --request <id> --at <sha> --final-path <rel>
+vf release verify --repo <project> --release <id>
+vf restore-check --repo <project> --at <sha> --dest <dir> --json
 vf trace --repo <project> --at <snapshotSha> --path <rel> --json
 vf assets --repo <project> --at <snapshotSha> --json
-vf release create
-vf restore-check
 ```
 
-`project init`, `archive`, `trace`, `assets`, `release`, and `restore-check` are reserved for later v0.4.2 phases.
+`trace` and `assets` stay reserved for the later query phase. P0-2 refuses the real release ID `V1` unless `--allow-v1` is set.
 
 ## Requirements
 
