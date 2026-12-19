@@ -41,6 +41,24 @@ export interface AttemptRecord extends ContractRecordBase {
   createdAt: string;
 }
 
+export interface ChangeTodoItem {
+  stage: string;
+  action: 'modify' | 'reuse' | 'reverify' | 'rebuild';
+  path?: string;
+  logicalSceneId?: string;
+  nativeId?: string;
+  contentId?: string;
+  reason: string;
+  expectedPaidCalls?: number;
+  done?: boolean;
+}
+
+export interface InvalidatedRef {
+  path: string;
+  oid?: string;
+  reason?: string;
+}
+
 export interface ChangeRecord extends ContractRecordBase {
   changeId: string;
   attemptId: string;
@@ -49,6 +67,12 @@ export interface ChangeRecord extends ContractRecordBase {
   objectScope: string[];
   dependsOn: string[];
   planSummary: string;
+  todo?: ChangeTodoItem[];
+  invalidates?: InvalidatedRef[];
+  identityMap?: Record<string, unknown>;
+  planDigest?: string;
+  taskId?: string;
+  sourceReleaseId?: string;
   createdAt: string;
 }
 
@@ -59,6 +83,9 @@ export interface IdentityMapping {
   path: string;
   pointer: string;
   evidence: string[];
+  order?: number;
+  predecessors?: string[];
+  relation?: 'renumber' | 'split' | 'merge';
 }
 
 export interface IdentityRecord extends ContractRecordBase {
@@ -122,6 +149,17 @@ export interface ReceiptRecord extends ContractRecordBase {
   cost?: ReceiptCost;
 }
 
+export interface ReleaseApproval {
+  approvalRef: string;
+  issueRef?: string;
+  commentId?: string;
+  approver?: string;
+  projectId: string;
+  attemptId: string;
+  snapshotSha: string;
+  finalSha256: string;
+}
+
 export interface ReleaseBody extends ContractRecordBase {
   releaseId: string;
   requestId: string;
@@ -131,6 +169,8 @@ export interface ReleaseBody extends ContractRecordBase {
   finalSha256: string;
   bundleDigest: string;
   approvalRef: string;
+  approval?: ReleaseApproval;
+  sourceReleaseId?: string;
   createdAt: string;
 }
 

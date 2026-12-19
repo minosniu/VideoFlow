@@ -29,3 +29,24 @@ export function unsettledPath(homeDir: string, projectId: string): string {
 export function reservationsPath(homeDir: string, projectId: string): string {
   return path.join(projectStateDir(homeDir, projectId), 'reservations.json');
 }
+
+export function attemptsDir(homeDir: string, projectId: string): string {
+  return path.join(projectStateDir(homeDir, projectId), 'attempts');
+}
+
+export function attemptStatePath(homeDir: string, projectId: string, attemptId: string): string {
+  return path.join(attemptsDir(homeDir, projectId), `${attemptId}.json`);
+}
+
+export function releaseRequestsDir(homeDir: string, projectId: string): string {
+  return path.join(projectStateDir(homeDir, projectId), 'release-requests');
+}
+
+export function releaseRequestPath(homeDir: string, projectId: string, requestId: string): string {
+  return path.join(releaseRequestsDir(homeDir, projectId), `${requestId}.json`);
+}
+
+export function workspaceDir(homeDir: string, projectId: string, attemptId: string): string {
+  assertProjectId(projectId);
+  return path.join(homeDir, 'workspaces', projectId, attemptId, projectId);
+}
