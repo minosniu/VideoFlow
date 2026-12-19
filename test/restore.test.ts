@@ -12,6 +12,7 @@ import {
   writeBytes,
   writeCheckpoint,
 } from './helpers/archive.js';
+import { buildSkyBlueChain } from './helpers/sky-blue-chain.js';
 
 describe('R13 restore-check', () => {
   it('restores media bytes into a fresh root and reports a missing LFS object', async () => {
@@ -95,5 +96,31 @@ describe('R13 restore-check', () => {
     const items = inspectRestoredMedia(dest, sha, project.env);
     assert.equal(items.some((item) => item.availability !== 'present'), true);
     fs.renameSync(sourceRenamed, project.repoDir);
+  });
+
+  it('restores script, assets, and final snapshots into a fresh root', async () => {
+    const { project, shas } = await buildSkyBlueChain();
+    const cases = [
+      { sha: shas.script!, file: 'artifacts/script.json' },
+      { sha: shas.assets!, file: 'assets/audio/voice_02.wav' },
+      { sha: shas.compose!, file: 'renders/output.mp4' },
+    ];
+    for (const item of cases) {
+      const dest = path.join(project.root, `restore-${item.sha.slice(0, 8)}`);
+      const restored = await vf(project, [
+        'restore-check',
+        '--repo',
+        project.repoDir,
+        '--at',
+        item.sha,
+        '--dest',
+        dest,
+        '--json',
+      ]);
+      assert.equal(restored.exitCode, 0, restored.stderr);
+      assert.equal(fs.existsSync(path.join(dest, item.file)), true, item.file);
+    }
+    assert.equal(fs.readFileSync(path.join(project.root, `restore-${shas.assets!.slice(0, 8)}`, 'assets/audio/voice_02.wav'), 'utf8'), 'voice-two');
+    assert.equal(fs.readFileSync(path.join(project.root, `restore-${shas.compose!.slice(0, 8)}`, 'renders/output.mp4'), 'utf8'), 'final-bytes');
   });
 });

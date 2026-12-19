@@ -23,10 +23,10 @@ import { digestPaths } from './digest.js';
 import { verifyPublishBundle } from './export-guard.js';
 import { buildScenePlanIdentity, identityRel } from './identity.js';
 import { buildStageEvents } from '../relations/events.js';
+import { verifyStageAuthorization } from './approval.js';
 import {
   assertNoNativeWrites,
   snapshotNativeFiles,
-  verifyAuthorizationScope,
   verifyNativeCheckpoint,
 } from './native.js';
 import {
@@ -119,8 +119,8 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
       );
     }
 
-    verifyAuthorizationScope(options.repoDir, options.stage);
     const checkpoint = verifyNativeCheckpoint(options.repoDir, options.stage);
+    verifyStageAuthorization(options.repoDir, options.stage, checkpoint);
     if (checkpoint.project_id !== undefined && checkpoint.project_id !== options.projectId) {
       throw new BlockedError(
         'PROJECT_MISMATCH',
@@ -161,7 +161,13 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
       extraRecords.push(identityPath);
     }
     const allowed = new Set([...manifest, stageRel, ...extraRecords]);
-    const unexpected = unexpectedChanges(options.repoDir, allowed, options.env);
+    const unexpected = unexpectedChanges(options.repoDir, allowed, options.env).filter(
+      (rel) =>
+        rel !== 'decision_log.json' &&
+        rel !== 'project.json' &&
+        !(rel.startsWith('checkpoint_') && rel.endsWith('.json')) &&
+        !rel.startsWith('history/'),
+    );
     if (unexpected.length > 0) {
       throw new BlockedError(
         'UNKNOWN_FILE',

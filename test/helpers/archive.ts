@@ -111,6 +111,49 @@ export function git(repoDir: string, args: string[], env: NodeJS.ProcessEnv): st
   return result.stdout.trim();
 }
 
+export function writeApprovalPolicy(
+  repoDir: string,
+  projectId: string,
+  selected = 'preauth',
+): void {
+  fs.writeFileSync(
+    path.join(repoDir, 'decision_log.json'),
+    `${JSON.stringify(
+      {
+        version: '1.0',
+        project_id: projectId,
+        decisions: [
+          {
+            decision_id: 'd-approval-001',
+            stage: 'proposal',
+            category: 'approval_policy',
+            subject: 'Full-run production authorization',
+            options_considered: [
+              {
+                option_id: 'preauth',
+                label: 'Authorize the confirmed plan and local release',
+                score: 1,
+                reason: 'Creator authorized the confirmed plan',
+              },
+              {
+                option_id: 'continue_only',
+                label: 'Generic continue',
+                score: 0,
+                reason: 'A generic continue is not full-run authorization',
+                rejected_because: 'Does not cover later gates',
+              },
+            ],
+            selected,
+            reason: 'Record the creator authorization before gated stages complete',
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
 export async function initReadyProject(project: TempProject): Promise<string> {
   const init = await vf(project, [
     'project',
@@ -126,6 +169,7 @@ export async function initReadyProject(project: TempProject): Promise<string> {
   if (init.exitCode !== 0) {
     throw new Error(init.stderr);
   }
+  writeApprovalPolicy(project.repoDir, project.projectId);
   const payload = JSON.parse(init.stdout) as { attemptSha: string };
   return payload.attemptSha;
 }

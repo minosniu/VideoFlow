@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "projectId": "sky-blue",
+  "authorizationId": "auth-001",
+  "issueRef": "ISSUE-108",
+  "authorizedBy": "creator",
+  "planVersion": "plan-1",
+  "scope": [
+    "research",
+    "proposal",
+    "script",
+    "scene_plan",
+    "assets",
+    "edit",
+    "compose",
+    "publish"
+  ],
+  "providers": ["local-ffmpeg"],
+  "budgetUsd": 0,
+  "localRelease": true,
+  "createdAt": "2026-12-19T00:00:00Z"
+}

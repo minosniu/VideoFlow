@@ -60,7 +60,64 @@ async function archiveFinal(project: ReturnType<typeof makeTempProject>): Promis
     '--json',
   ]);
   assert.equal(archived.exitCode, 0, archived.stderr);
-  return (JSON.parse(archived.stdout) as { snapshotSha: string }).snapshotSha;
+  base = (JSON.parse(archived.stdout) as { snapshotSha: string }).snapshotSha;
+
+  writeCheckpoint(project.repoDir, project.projectId, 'publish');
+  writeBytes(project.repoDir, 'exports/run-01/video/output.mp4', Buffer.from('final-bytes'));
+  writeBytes(
+    project.repoDir,
+    'artifacts/publish_log.json',
+    `${JSON.stringify({
+      version: '1.0',
+      entries: [{ platform: 'local', status: 'exported', timestamp: '2026-12-19T00:00:00Z', export_path: 'exports/run-01' }],
+    })}\n`,
+  );
+  const exportReceipt = {
+    format: 1,
+    projectId: project.projectId,
+    runId: 'publish-01',
+    opId: 'export-01',
+    tool: 'export_bundle',
+    inputs: [],
+    outputs: [{ path: 'exports/run-01/video/output.mp4' }],
+    status: 'succeeded',
+    provider: 'local',
+    cost: { status: 'known', amountMillionths: 0, currency: 'USD' },
+  };
+  const exportFile = path.join(project.root, 'publish.json');
+  fs.writeFileSync(exportFile, `${JSON.stringify(exportReceipt, null, 2)}\n`);
+  await vf(project, [
+    'receipt',
+    'end',
+    '--repo',
+    project.repoDir,
+    '--project',
+    project.projectId,
+    '--file',
+    exportFile,
+  ]);
+  const published = await vf(project, [
+    'archive',
+    '--repo',
+    project.repoDir,
+    '--project',
+    project.projectId,
+    '--stage',
+    'publish',
+    '--task',
+    'task-publish-01',
+    '--archive-task',
+    'archive-publish-01',
+    '--run',
+    'publish-01',
+    '--base',
+    base,
+    '--paths',
+    'exports/run-01/video/output.mp4,artifacts/publish_log.json,checkpoint_publish.json,videoflow/receipts/publish-01/export-01.json',
+    '--json',
+  ]);
+  assert.equal(published.exitCode, 0, published.stderr);
+  return (JSON.parse(published.stdout) as { snapshotSha: string }).snapshotSha;
 }
 
 describe('R12 test release', () => {

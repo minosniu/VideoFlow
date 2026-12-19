@@ -128,6 +128,7 @@ Usage:
 
 VideoFlow reads OpenMontage results and stores snapshots in Git.
 It does not launch agents. Home: $VIDEOFLOW_HOME (default ~/.videoflow).
+Release V1 stays reserved unless --allow-v1 is set, and still requires verified authorization.
 `;
 }
 

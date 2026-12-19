@@ -13,7 +13,7 @@ import {
 import { assertReleaseId } from '../contract/ids.js';
 import { acquireWriteLock, releaseWriteLock } from '../state/index.js';
 import { digestDirectory } from '../archive/digest.js';
-import { readAuthorizations } from '../archive/native.js';
+import { verifyReleaseAuthorization } from '../archive/approval.js';
 import { restoreCheck } from './restore.js';
 import { assertFullCoverage } from '../relations/coverage.js';
 
@@ -64,18 +64,18 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
     throw new BlockedError(
       'REAL_V1_RESERVED',
       ['V1'],
-      'BLOCKED REAL_V1_RESERVED: P0-2 tests must use a test release ID, not V1',
+      'BLOCKED REAL_V1_RESERVED: tests must use a test release ID, not V1',
     );
   }
   const lock = acquireWriteLock(options.homeDir, options.projectId, options.requestId);
   try {
-    const authorizations = readAuthorizations(options.repoDir);
-    const auth = authorizations[0];
-    if (!auth || auth.localRelease !== true) {
+    verifyReleaseAuthorization(options.repoDir, options.approvalRef);
+    const head = headSha(options.repoDir, options.env);
+    if (head !== options.snapshotSha) {
       throw new BlockedError(
-        'LOCAL_RELEASE_UNAUTHORIZED',
-        [options.releaseId],
-        'BLOCKED LOCAL_RELEASE_UNAUTHORIZED: export-only authorization cannot create a release',
+        'RELEASE_SHA_MISMATCH',
+        [options.snapshotSha, head],
+        `BLOCKED RELEASE_SHA_MISMATCH: release target ${options.snapshotSha} is not HEAD ${head}`,
       );
     }
 

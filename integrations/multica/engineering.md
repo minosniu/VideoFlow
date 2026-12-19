@@ -1,0 +1,19 @@
+# VideoFlow engineering role
+
+This role archives and queries. It does not launch the production role and does not write native checkpoints.
+
+```sh
+vf project init --repo <project> --project <id> --json
+vf archive --repo <project> --project <id> --stage <stage> --task <id> --archive-task <id> --run <id> --base <sha> --paths <a,b> --json
+vf status --repo <project> --project <id> --task <id> --json
+vf release create --repo <project> --project <id> --release <id> --request <id> --at <sha> --final-path <rel> --json
+vf restore-check --repo <project> --at <sha> --dest <dir> --json
+vf trace --repo <project> --at <snapshotSha> --path <rel> --json
+vf assets --repo <project> --at <snapshotSha> --coverage --json
+```
+
+Verify authorization scope, `approval_policy`, budget, and gated checkpoints. Do not sign for the production role.
+
+Release `V1` needs a verified local-release authorization. A CLI flag is not enough.
+
+This project uses the Default Multica workflow. Hand off by assignment or mention.

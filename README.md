@@ -29,7 +29,11 @@ vf trace --repo <project> --at <snapshotSha> --path <rel> --json
 vf assets --repo <project> --at <snapshotSha> [--stage <stage>] [--relation produced|imported|used|derived] [--coverage] --json
 ```
 
-P0-2 refuses the real release ID `V1` unless `--allow-v1` is set.
+Release `V1` stays reserved unless `--allow-v1` is set. The flag does not replace authorization, native decision, restore-check, or coverage checks.
+
+## CI
+
+`npm test` needs Git LFS on `PATH` and `$OPENMONTAGE_DIR` pointing at the pinned OpenMontage checkout. Without those, LFS tests fail and the native schema test skips.
 
 ## Requirements
 
