@@ -2,16 +2,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { validateReleaseBody } from '../contract/index.js';
-import type { ReleaseBody } from '../contract/types.js';
+import type { ReleaseApproval, ReleaseBody } from '../contract/types.js';
 import { BlockedError, ConflictError, VideoFlowError } from '../errors.js';
 import {
   createAnnotatedTag,
   headSha,
+  listTags,
   readTag,
   sha256File,
 } from '../git/index.js';
 import { assertReleaseId } from '../contract/ids.js';
-import { acquireWriteLock, releaseWriteLock } from '../state/index.js';
+import {
+  acquireWriteLock,
+  readReleaseRequest,
+  releaseWriteLock,
+  writeReleaseRequest,
+} from '../state/index.js';
 import { digestDirectory } from '../archive/digest.js';
 import { verifyReleaseAuthorization } from '../archive/approval.js';
 import { assertSnapshotReceiptProviders } from '../archive/providers.js';
@@ -28,6 +34,8 @@ export interface ReleaseCreateOptions {
   snapshotSha: string;
   finalPath: string;
   approvalRef: string;
+  approval?: ReleaseApproval;
+  sourceReleaseId?: string;
   allowRealV1?: boolean;
   env?: NodeJS.ProcessEnv;
 }
@@ -38,6 +46,21 @@ export interface ReleaseResult {
   snapshotSha: string;
   reused: boolean;
   body: ReleaseBody;
+}
+
+const RELEASE_TAG_RE = /^V([1-9][0-9]*)$/;
+
+function allocateNextReleaseId(repoDir: string, env?: NodeJS.ProcessEnv): string {
+  const tags = listTags(repoDir, env);
+  let max = 0;
+  for (const tag of tags) {
+    const match = RELEASE_TAG_RE.exec(tag);
+    if (match) {
+      const n = Number(match[1]);
+      if (n > max) max = n;
+    }
+  }
+  return `V${max + 1}`;
 }
 
 function parseTagBody(body: string): ReleaseBody {
@@ -60,17 +83,81 @@ function parseTagBody(body: string): ReleaseBody {
 }
 
 export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
-  assertReleaseId(options.releaseId);
-  if (options.releaseId === 'V1' && options.allowRealV1 !== true) {
-    throw new BlockedError(
-      'REAL_V1_RESERVED',
-      ['V1'],
-      'BLOCKED REAL_V1_RESERVED: tests must use a test release ID, not V1',
-    );
-  }
   const lock = acquireWriteLock(options.homeDir, options.projectId, options.requestId);
   try {
-    verifyReleaseAuthorization(options.repoDir, options.approvalRef);
+    // 1. Idempotency check FIRST (before HEAD==sha), using persisted request record
+    const existingReq = readReleaseRequest(options.homeDir, options.projectId, options.requestId);
+    if (existingReq !== null) {
+      const tag = readTag(options.repoDir, existingReq.releaseId, options.env);
+      if (tag !== null) {
+        const body = parseTagBody(tag.body);
+        if (existingReq.status !== 'created') {
+          writeReleaseRequest(options.homeDir, options.projectId, {
+            ...existingReq,
+            status: 'created',
+            tagObjectId: tag.objectId,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+        return {
+          releaseId: existingReq.releaseId,
+          tagObjectId: tag.objectId,
+          snapshotSha: tag.targetSha,
+          reused: true,
+          body,
+        };
+      }
+    }
+
+    // 2. Resolve releaseId (auto or explicit)
+    const releaseId =
+      options.releaseId === 'auto'
+        ? allocateNextReleaseId(options.repoDir, options.env)
+        : options.releaseId;
+    assertReleaseId(releaseId);
+    if (releaseId === 'V1' && options.allowRealV1 !== true) {
+      throw new BlockedError(
+        'REAL_V1_RESERVED',
+        ['V1'],
+        'BLOCKED REAL_V1_RESERVED: tests must use a test release ID, not V1',
+      );
+    }
+
+    // 3. Check if explicit tag is already taken by a different request
+    const existingTag = readTag(options.repoDir, releaseId, options.env);
+    if (existingTag !== null) {
+      const body = parseTagBody(existingTag.body);
+      if (body.requestId === options.requestId && body.snapshotSha === options.snapshotSha) {
+        writeReleaseRequest(options.homeDir, options.projectId, {
+          projectId: options.projectId,
+          requestId: options.requestId,
+          releaseId,
+          attemptId: options.attemptId,
+          snapshotSha: options.snapshotSha,
+          finalPath: options.finalPath,
+          finalSha256: body.finalSha256,
+          approvalRef: body.approvalRef,
+          status: 'created',
+          tagObjectId: existingTag.objectId,
+          createdAt: body.createdAt,
+          updatedAt: new Date().toISOString(),
+        });
+        return {
+          releaseId,
+          tagObjectId: existingTag.objectId,
+          snapshotSha: existingTag.targetSha,
+          reused: true,
+          body,
+        };
+      }
+      throw new ConflictError(
+        `CONFLICT RELEASE_ID_TAKEN: release ${releaseId} already points at ${existingTag.targetSha}`,
+      );
+    }
+
+    // 4. Only for a new release: verify auth, HEAD, receipts, final, approval binding
+    const approvalRef = options.approval?.approvalRef ?? options.approvalRef;
+    verifyReleaseAuthorization(options.repoDir, approvalRef);
     const head = headSha(options.repoDir, options.env);
     if (head !== options.snapshotSha) {
       throw new BlockedError(
@@ -83,25 +170,8 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       options.repoDir,
       options.snapshotSha,
       options.env,
-      options.approvalRef,
+      approvalRef,
     );
-
-    const existing = readTag(options.repoDir, options.releaseId, options.env);
-    if (existing !== null) {
-      const body = parseTagBody(existing.body);
-      if (body.requestId === options.requestId && body.snapshotSha === options.snapshotSha) {
-        return {
-          releaseId: options.releaseId,
-          tagObjectId: existing.objectId,
-          snapshotSha: existing.targetSha,
-          reused: true,
-          body,
-        };
-      }
-      throw new ConflictError(
-        `CONFLICT: release ${options.releaseId} already points at ${existing.targetSha}`,
-      );
-    }
 
     const finalAbs = path.join(options.repoDir, options.finalPath);
     if (!fs.existsSync(finalAbs)) {
@@ -112,6 +182,21 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       );
     }
     const finalSha256 = sha256File(finalAbs).oid;
+
+    if (options.approval !== undefined) {
+      if (
+        options.approval.snapshotSha !== options.snapshotSha ||
+        options.approval.finalSha256 !== finalSha256 ||
+        options.approval.projectId !== options.projectId
+      ) {
+        throw new BlockedError(
+          'APPROVAL_STALE',
+          [options.approval.snapshotSha, options.snapshotSha],
+          `BLOCKED APPROVAL_STALE: approval does not match snapshotSha=${options.snapshotSha} finalSha256=${finalSha256}`,
+        );
+      }
+    }
+
     const exportRoot = path.join(options.repoDir, 'exports');
     const bundleDigest = fs.existsSync(exportRoot)
       ? digestDirectory(exportRoot)
@@ -128,28 +213,62 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
     fs.rmSync(restoreDir, { recursive: true, force: true });
     assertFullCoverage(options.repoDir, options.snapshotSha, options.env);
 
+    const now = new Date().toISOString();
+    // 5. Persist request BEFORE creating the tag
+    writeReleaseRequest(options.homeDir, options.projectId, {
+      projectId: options.projectId,
+      requestId: options.requestId,
+      releaseId,
+      attemptId: options.attemptId,
+      snapshotSha: options.snapshotSha,
+      finalPath: options.finalPath,
+      finalSha256,
+      approvalRef,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    });
+
     const body = validateReleaseBody({
       format: 1,
       projectId: options.projectId,
-      releaseId: options.releaseId,
+      releaseId,
       requestId: options.requestId,
       attemptId: options.attemptId,
       snapshotSha: options.snapshotSha,
       finalPath: options.finalPath,
       finalSha256,
       bundleDigest,
-      approvalRef: options.approvalRef,
-      createdAt: new Date().toISOString(),
+      approvalRef,
+      ...(options.approval ? { approval: options.approval } : {}),
+      ...(options.sourceReleaseId ? { sourceReleaseId: options.sourceReleaseId } : {}),
+      createdAt: now,
     });
     const tagObjectId = createAnnotatedTag(
       options.repoDir,
-      options.releaseId,
+      releaseId,
       options.snapshotSha,
       `${JSON.stringify(body, null, 2)}\n`,
       options.env,
     );
+
+    // 6. Mark request as created AFTER tag succeeds
+    writeReleaseRequest(options.homeDir, options.projectId, {
+      projectId: options.projectId,
+      requestId: options.requestId,
+      releaseId,
+      attemptId: options.attemptId,
+      snapshotSha: options.snapshotSha,
+      finalPath: options.finalPath,
+      finalSha256,
+      approvalRef,
+      status: 'created',
+      tagObjectId,
+      createdAt: now,
+      updatedAt: new Date().toISOString(),
+    });
     return {
-      releaseId: options.releaseId,
+      releaseId,
       tagObjectId,
       snapshotSha: options.snapshotSha,
       reused: false,
@@ -181,7 +300,6 @@ export function verifyRelease(options: {
       `BLOCKED RELEASE_MOVED: ${options.releaseId} no longer points at ${body.snapshotSha}`,
     );
   }
-  void headSha;
   return {
     releaseId: options.releaseId,
     tagObjectId: tag.objectId,
