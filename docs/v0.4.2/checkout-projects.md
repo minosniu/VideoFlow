@@ -16,16 +16,18 @@ Each inner project keeps its own Git and Git LFS repository. The outer checkout 
 
 ## Same checkout from different workdirs
 
-Each task workdir is different. Resolve the project from one absolute checkout path, not from the task workdir:
+Each Multica role gets its own task checkout. Those task checkouts are different paths. Producer and Archivist must share one fixed absolute VideoFlow checkout. They must not each use their own task checkout as `CHECKOUT`.
+
+Resolve the project from that one absolute checkout path, not from the task workdir:
 
 ```sh
-CHECKOUT=/absolute/path/to/VideoFlow
+CHECKOUT=/absolute/path/to/the-shared-VideoFlow-checkout
 export OPENMONTAGE_PROJECTS_DIR="$CHECKOUT/projects"
 # project repo: $CHECKOUT/projects/<projectId>
 # VIDEOFLOW_HOME must stay outside $CHECKOUT
 ```
 
-From any workdir, those absolute paths name the same inner project and the same outer ledger.
+From any workdir, those absolute paths name the same inner project and the same outer ledger. `vf` refuses a `VIDEOFLOW_HOME` inside the checkout before it writes a ledger, including a missing path and a symlink that resolves inside the checkout.
 
 ## Rerun
 
@@ -42,3 +44,5 @@ npm test
 - the inner project can commit in its own Git repository
 - the ledger stays outside the inner project
 - two different workdirs resolve the same absolute checkout project path
+- a home inside the checkout is refused before any ledger write, including a missing path and a symlink
+- a legal external home is allowed

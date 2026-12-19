@@ -19,6 +19,23 @@ describe('paths and config', () => {
     assert.throws(() => assertHomeOutsideRepo(path.join(repo, '.videoflow'), repo), HomeInsideRepoError);
   });
 
+  it('rejects a missing home path and a symlink that resolve inside the checkout', () => {
+    const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-checkout-home-'));
+    const missing = path.join(checkout, '.videoflow');
+    assert.equal(fs.existsSync(missing), false);
+    assert.throws(() => assertHomeOutsideRepo(missing, checkout), HomeInsideRepoError);
+
+    const inside = path.join(checkout, 'inside-home');
+    fs.mkdirSync(inside);
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-home-link-'));
+    const link = path.join(outside, 'home');
+    fs.symlinkSync(inside, link);
+    assert.throws(() => assertHomeOutsideRepo(link, checkout), HomeInsideRepoError);
+
+    const external = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-home-ok-'));
+    assertHomeOutsideRepo(external, checkout);
+  });
+
   it('keeps relative POSIX paths inside the project', () => {
     assert.equal(assertPosixRelativePath('assets/audio/voice_02.wav'), 'assets/audio/voice_02.wav');
     assert.throws(() => assertPosixRelativePath('../secret'), InvalidPathError);

@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { runCli } from '../src/cli.js';
 import { ledgerPath } from '../src/state/paths.js';
 import {
   checkoutProjectRepoDir,
   checkoutProjectsDir,
   isPathEqualOrInside,
 } from '../src/paths.js';
-import { git, initReadyProject, makeTempProject, VF_ROOT } from './helpers/archive.js';
+import { git, initReadyProject, makeTempProject, testEnv, VF_ROOT } from './helpers/archive.js';
 
 function gitOut(repoDir: string, args: string[], env: NodeJS.ProcessEnv): string {
   const result = spawnSync('git', args, { cwd: repoDir, env, encoding: 'utf8' });
@@ -84,5 +85,46 @@ describe('checkout project layout', () => {
     } finally {
       process.chdir(previous);
     }
+  });
+
+  it('refuses a home inside the checkout before writing a ledger', async () => {
+    const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-home-guard-'));
+    const env = testEnv();
+    const projectRepo = checkoutProjectRepoDir(checkout, 'sky-blue');
+    fs.mkdirSync(projectRepo, { recursive: true });
+
+    const missingHome = path.join(checkout, '.videoflow');
+    const missing = await runCli(
+      ['project', 'init', '--repo', projectRepo, '--project', 'sky-blue', '--json'],
+      { homeDir: missingHome, repoDir: checkout, env, pathEnv: env.PATH },
+    );
+    assert.equal(missing.exitCode, 2);
+    assert.match(missing.stderr, /HOME_INSIDE_REPO|must stay outside the VideoFlow checkout/);
+    assert.equal(fs.existsSync(missingHome), false);
+    assert.equal(fs.existsSync(ledgerPath(missingHome, 'sky-blue')), false);
+    assert.equal(fs.existsSync(path.join(projectRepo, '.git')), false);
+
+    const insideHome = path.join(checkout, 'inside-home');
+    fs.mkdirSync(insideHome);
+    const linkRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-home-symlink-'));
+    const linkedHome = path.join(linkRoot, 'home');
+    fs.symlinkSync(insideHome, linkedHome);
+    const linked = await runCli(
+      ['project', 'init', '--repo', projectRepo, '--project', 'sky-blue', '--json'],
+      { homeDir: linkedHome, repoDir: checkout, env, pathEnv: env.PATH },
+    );
+    assert.equal(linked.exitCode, 2);
+    assert.equal(fs.existsSync(ledgerPath(insideHome, 'sky-blue')), false);
+    assert.equal(fs.existsSync(path.join(insideHome, 'projects')), false);
+    assert.equal(fs.existsSync(path.join(projectRepo, '.git')), false);
+
+    const externalHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-home-external-'));
+    const allowed = await runCli(
+      ['project', 'init', '--repo', projectRepo, '--project', 'sky-blue', '--json'],
+      { homeDir: externalHome, repoDir: checkout, env, pathEnv: env.PATH },
+    );
+    assert.equal(allowed.exitCode, 0, allowed.stderr);
+    assert.equal(fs.existsSync(ledgerPath(externalHome, 'sky-blue')) || fs.existsSync(path.join(externalHome, 'projects', 'sky-blue')), true);
+    assert.equal(isPathEqualOrInside(externalHome, checkout), false);
   });
 });

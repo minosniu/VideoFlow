@@ -2,6 +2,8 @@
 
 This role archives and queries. It does not launch the production role and does not write native checkpoints.
 
+Use the same fixed absolute VideoFlow checkout as the production role. Do not use this role's task checkout. The project repo is `<shared checkout>/projects/<projectId>/`. Keep `$VIDEOFLOW_HOME` outside that checkout.
+
 ```sh
 vf project init --repo <project> --project <id> --json
 vf archive --repo <project> --project <id> --stage <stage> --task <id> --archive-task <id> --run <id> --base <sha> --paths <a,b> --json

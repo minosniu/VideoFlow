@@ -42,7 +42,7 @@ export class HomeInsideRepoError extends VideoFlowError {
 
   constructor(homeDir: string, repoDir: string) {
     super(
-      `VIDEOFLOW_HOME must stay outside the VideoFlow repository. home=${homeDir} repo=${repoDir}`,
+      `VIDEOFLOW_HOME must stay outside the VideoFlow checkout. home=${homeDir} repo=${repoDir}`,
       EXIT_CODE.HOME_INSIDE_REPO,
       'HOME_INSIDE_REPO',
     );

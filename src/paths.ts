@@ -104,9 +104,10 @@ export function isPathEqualOrInside(child: string, parent: string): boolean {
 }
 
 export function assertHomeOutsideRepo(homeDir: string, repoDir: string): void {
-  const realHome = resolveThroughExistingAncestor(homeDir);
   const realRepo = resolveThroughExistingAncestor(repoDir);
-  if (isPathEqualOrInside(realHome, realRepo)) {
+  const realHome = resolveThroughExistingAncestor(homeDir);
+  const absoluteHome = path.resolve(homeDir);
+  if (isPathEqualOrInside(realHome, realRepo) || isPathEqualOrInside(absoluteHome, realRepo)) {
     throw new HomeInsideRepoError(realHome, realRepo);
   }
 }
