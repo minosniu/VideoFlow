@@ -33,3 +33,6 @@ vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation p
 - `vf receipt begin` and `vf receipt end` refuse a provider that is not listed in `videoflow/authorizations/<id>.json`. Archive and release recheck those receipts. A known cost of zero does not authorize an unlisted provider.
 - `vf receipt begin` checks settled spend, unreleased reservations, and this call's estimate under the write lock. It refuses a paid unknown estimate, a prior unsettled paid call, or a projected total above the authorized budget, and writes no receipt.
 - Stop on unknown cost, a projected over-budget total, or an unsettled paid call. Do not automatically retry.
+- For v0.4.3 continuations, start attempts on isolated worktrees with `vf attempt start --from <Vn|sha>`, record changes with `vf change begin`, and never skip rework stages marked unresolved by `vf rework next`.
+- `vf release create` checks persisted request idempotency before `HEAD == snapshotSha`, supports `--release auto`, and binds `--approval-file` to `snapshotSha` and `finalSha256`.
+- `vf restore` is read-only and never creates an attempt, moves a tag, or invokes a model or renderer.
