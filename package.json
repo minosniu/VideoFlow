@@ -1,6 +1,6 @@
 {
   "name": "videoflow",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Lightweight workflow, snapshot, and CAS layer for OpenMontage-compatible video projects",
   "type": "module",
   "engines": {
@@ -11,6 +11,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"import fs from 'node:fs'; fs.cpSync('src/gui/public','dist/gui/public',{recursive:true})\"",
+    "gui": "node dist/cli.js gui",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'",
     "smoke:local": "npm run build && node dist/smoke-local.js"

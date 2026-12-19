@@ -1343,15 +1343,40 @@ async function dispatch(
   }
 
   if (command === 'gui') {
-    const handle = await startGuiServer({
-      engine,
-      host: parseListenHost(parsed.flags.host),
-      port: parseListenPort(parsed.flags.port),
-      selectedProjectId: parsed.flags.project,
-    });
+    const host = parseListenHost(parsed.flags.host);
+    const port = parseListenPort(parsed.flags.port);
+    let handle;
+    try {
+      handle = await startGuiServer({
+        engine,
+        host,
+        port,
+        selectedProjectId: parsed.flags.project,
+      });
+    } catch (err) {
+      if (
+        err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        (err as { code?: unknown }).code === 'EADDRINUSE'
+      ) {
+        throw new Error(
+          `Port ${port} on ${host} is already in use (EADDRINUSE). Try:\n` +
+            `  node dist/cli.js gui --port 3457\n` +
+            `  npm run gui -- --port 0`,
+        );
+      }
+      throw err;
+    }
     const line = `VideoFlow GUI listening at http://${handle.host}:${handle.port}/\n`;
     io.stdout.write(line);
     writeOut(line);
+    const stderrWithTty = io.stderr as
+      | (NodeJS.WritableStream & { isTTY?: boolean })
+      | undefined;
+    if (stderrWithTty?.isTTY === true) {
+      stderrWithTty.write('请在浏览器打开上述地址。按 Ctrl+C 停止服务。\n');
+    }
     await new Promise<void>((resolve, reject) => {
       handle.server.once('error', reject);
       handle.server.once('close', () => resolve());
