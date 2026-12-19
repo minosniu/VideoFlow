@@ -37,6 +37,7 @@ test('AC-T7: diffSnapshots detects content-replaced, renamed, derived-rebuild, r
       { eventId: 'e-rep', action: 'generate', inputs: [], path: 'assets/replaced.txt', content: { storage: 'git', blobId: '3'.repeat(40), bytes: 1 }, evidence: [] },
       { eventId: 'e-ren', action: 'generate', inputs: [], path: 'assets/old-name.txt', content: { storage: 'git', blobId: '4'.repeat(40), bytes: 1 }, evidence: [] },
       { eventId: 'e-mix', action: 'derive', inputs: [], path: 'assets/mix.wav', role: 'other', content: { storage: 'git', blobId: '5'.repeat(40), bytes: 1 }, evidence: [] },
+      { eventId: 'e-ord', action: 'generate', inputs: [], path: 'assets/ord.txt', logicalSceneId: 'logical-s01', content: { storage: 'git', blobId: '8'.repeat(40), bytes: 1 }, evidence: [] },
     ],
   }), 'utf8');
   stagePaths(repoDir, ['videoflow/stages/s1.json']);
@@ -60,6 +61,7 @@ test('AC-T7: diffSnapshots detects content-replaced, renamed, derived-rebuild, r
       { eventId: 'e-rep', action: 'generate', inputs: [], path: 'assets/replaced.txt', content: { storage: 'git', blobId: '6'.repeat(40), bytes: 1 }, evidence: [] },
       { eventId: 'e-ren', action: 'generate', inputs: [], path: 'assets/new-name.txt', content: { storage: 'git', blobId: '4'.repeat(40), bytes: 1 }, evidence: [] },
       { eventId: 'e-mix', action: 'derive', inputs: [], path: 'assets/mix.wav', role: 'other', content: { storage: 'git', blobId: '7'.repeat(40), bytes: 1 }, evidence: [] },
+      { eventId: 'e-ord', action: 'generate', inputs: [], path: 'assets/ord.txt', logicalSceneId: 'logical-s02', content: { storage: 'git', blobId: '8'.repeat(40), bytes: 1 }, evidence: [] },
     ],
   }), 'utf8');
   stagePaths(repoDir, ['videoflow/stages/s1.json']);
@@ -80,6 +82,7 @@ test('AC-T7: diffSnapshots detects content-replaced, renamed, derived-rebuild, r
   assert.equal(byPath.get('assets/replaced.txt'), 'content-replaced');
   assert.equal(byPath.get('assets/new-name.txt'), 'renamed');
   assert.equal(byPath.get('assets/mix.wav'), 'derived-rebuild');
+  assert.equal(byPath.get('assets/ord.txt'), 'reordered');
 });
 
 test('AC-T8: real Git LFS tracked final retains OID and sha256 across V4->V1->V3->V2->V4 tags', () => {

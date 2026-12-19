@@ -56,7 +56,9 @@ export function diffSnapshots(options: {
       if (fromItem.contentId === toItem.contentId) {
         const changeType: DiffChangeType = options.regeneratedPaths?.has(pathKey)
           ? 'regenerated-identical'
-          : 'reused';
+          : fromItem.logicalSceneId && toItem.logicalSceneId && fromItem.logicalSceneId !== toItem.logicalSceneId
+            ? 'reordered'
+            : 'reused';
         items.push({
           changeType,
           path: pathKey,
