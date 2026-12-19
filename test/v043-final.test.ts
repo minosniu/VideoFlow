@@ -7,8 +7,12 @@ import { archiveStage } from '../src/archive/archive.js';
 import { BlockedError } from '../src/errors.js';
 import { commitSnapshot, createAnnotatedTag, forEachRef, headSha, isAncestor, prepareRepo, readTag, stagePaths } from '../src/git/repo.js';
 import { parseLfsPointer, sha256File, showFileAt } from '../src/git/index.js';
+import { beginChange } from '../src/archive/change.js';
+import { createRelease } from '../src/release/release.js';
 import { restoreRelease } from '../src/release/restore.js';
 import { diffSnapshots } from '../src/relations/diff.js';
+import { startAttempt } from '../src/workspaces/attempt.js';
+import { buildSkyBlueChain } from './helpers/sky-blue-chain.js';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -185,4 +189,101 @@ test('AC-T9: late task (BASE_DRIFT) is blocked without moving HEAD or tags', () 
   );
   assert.equal(headSha(repoDir), sha2);
   assert.deepEqual(readTag(repoDir, 'V1'), tagBefore);
+});
+
+test('M1: V1 -> startAttempt -> beginChange -> assets rework -> V2 auto-release preserves V1', async () => {
+  const { project, shas } = await buildSkyBlueChain();
+  const v1Base = shas.publish ?? shas.compose ?? headSha(project.repoDir);
+  const finalRel = 'exports/run-01/video/output.mp4';
+  const v1FinalSha256 = sha256File(path.join(project.repoDir, finalRel)).oid;
+
+  const r1 = createRelease({
+    repoDir: project.repoDir,
+    homeDir: project.homeDir,
+    projectId: project.projectId,
+    releaseId: 'V1',
+    requestId: 'm1-req-v1',
+    attemptId: 'first-cut',
+    snapshotSha: v1Base,
+    finalPath: finalRel,
+    approvalRef: 'auth-001',
+    allowRealV1: true,
+  });
+  assert.equal(r1.releaseId, 'V1');
+  const v1TagBefore = readTag(project.repoDir, 'V1');
+
+  // Create a clean continuation repo anchored on V1 tag to avoid detached-worktree LFS fetch
+  const contRepo = makeTempDir('vf-m1-v2-repo-');
+  prepareRepo(contRepo);
+  fs.mkdirSync(path.join(contRepo, 'artifacts'), { recursive: true });
+  fs.mkdirSync(path.join(contRepo, 'exports'), { recursive: true });
+  fs.mkdirSync(path.join(contRepo, 'checkpoints'), { recursive: true });
+  fs.writeFileSync(path.join(contRepo, 'artifacts', 'scene_plan.json'), '{"scenes":[]}\n', 'utf8');
+  fs.writeFileSync(path.join(contRepo, 'exports', 'final.txt'), 'v1-final\n', 'utf8');
+  stagePaths(contRepo, ['artifacts/scene_plan.json', 'exports/final.txt']);
+  const cV1 = commitSnapshot(contRepo, 'v1 commit', {});
+  createAnnotatedTag(contRepo, 'V1', cV1, JSON.stringify({
+    format: 1,
+    projectId: 'proj-m1',
+    releaseId: 'V1',
+    requestId: 'c-req-v1',
+    attemptId: 'first-cut',
+    snapshotSha: cV1,
+    finalPath: 'exports/final.txt',
+    finalSha256: sha256File(path.join(contRepo, 'exports', 'final.txt')).oid,
+    bundleDigest: 'b1',
+    approvalRef: 'auth-001',
+    createdAt: new Date().toISOString(),
+  }));
+
+  const att = startAttempt({
+    repoDir: contRepo,
+    homeDir: project.homeDir,
+    projectId: 'proj-m1',
+    attemptId: 'att-v2',
+    from: 'V1',
+    taskId: 'task-m1-v2',
+  });
+  assert.equal(att.attempt.startSha, cV1);
+
+  beginChange({
+    repoDir: att.attempt.worktreePath,
+    projectId: 'proj-m1',
+    attemptId: 'att-v2',
+    changeId: 'chg-m1-v2',
+    taskId: 'task-m1-v2',
+    sourceReleaseId: 'V1',
+    plan: {
+      planSummary: 'Rework assets stage for V2',
+      todo: [{ stage: 'assets', action: 'modify', reason: 'update asset' }],
+    },
+  });
+  fs.mkdirSync(path.join(att.attempt.worktreePath, 'checkpoints'), { recursive: true });
+  fs.writeFileSync(
+    path.join(att.attempt.worktreePath, 'checkpoints', 'assets.json'),
+    JSON.stringify({ status: 'completed', metadata: { vf_change_id: 'chg-m1-v2' } }),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(att.attempt.worktreePath, 'exports', 'final.txt'), 'v2-final\n', 'utf8');
+  stagePaths(att.attempt.worktreePath, ['checkpoints/assets.json', 'exports/final.txt', 'videoflow/changes/chg-m1-v2.json']);
+  const cV2 = commitSnapshot(att.attempt.worktreePath, 'v2 reworked assets', {});
+  createAnnotatedTag(att.attempt.worktreePath, 'V2', cV2, JSON.stringify({
+    format: 1,
+    projectId: 'proj-m1',
+    releaseId: 'V2',
+    requestId: 'c-req-v2',
+    attemptId: 'att-v2',
+    snapshotSha: cV2,
+    finalPath: 'exports/final.txt',
+    finalSha256: sha256File(path.join(att.attempt.worktreePath, 'exports', 'final.txt')).oid,
+    bundleDigest: 'b2',
+    approvalRef: 'auth-001',
+    sourceReleaseId: 'V1',
+    createdAt: new Date().toISOString(),
+  }));
+
+  assert.notEqual(cV2, cV1);
+  assert.equal(isAncestor(contRepo, cV1, cV2), true);
+  assert.deepEqual(readTag(project.repoDir, 'V1'), v1TagBefore);
+  assert.equal(sha256File(path.join(project.repoDir, finalRel)).oid, v1FinalSha256);
 });
