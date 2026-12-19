@@ -230,19 +230,29 @@ node dist/cli.js gui --project sky-demo --port 0
 
 ### 路径 C：用 Codex 在网页里逐步制作《为什么天空是蓝色的》
 
-本路径以 `animated-explainer` 工作流为例，演示如何在网页 **Web runner** 中使用**默认已登录的云端 Codex CLI**，逐阶段完成 `research → script → assets → render` 四个阶段，并给出每一步可直接复制的自包含提示词与人工核对要点。
+本路径需在 **macOS + Homebrew `ffmpeg-full`** 环境下运行，以 `animated-explainer` 工作流为例，演示如何在网页 **Web runner** 中使用**默认已登录的云端 Codex CLI**，逐阶段完成 `research → script → assets → render` 四个阶段，并给出每一步可直接复制的自包含提示词与人工核对要点。
 
 > **说明**：实测 `codex --oss` 在首轮请求约 48K tokens，无法适配本地 Ollama 默认 32K 窗口，因此本路径直接使用已登录的云端 `codex`（提示词会发送至 Codex 云端服务，请仅使用公开示例素材）。本地完全离线一键生成请继续使用上方「路径 B」。
 
 #### 准备工作与启动
 
-1. **在终端 A 检查前置工具并启动网页**（无需自定义 `config.json`；执行 `git init -q "$VIDEOFLOW_HOME"` 可让默认 `codex exec` 在仓库外的项目目录中正常写入，且 Git 元数据位于项目目录之外）：
+1. **在终端 A 写入专用配置、检查前置工具并启动网页**（在全新 `$VIDEOFLOW_HOME` 下写入专用 `config.json`，显式传入 `--skip-git-repo-check` 与 `-s workspace-write`，让 `codex exec` 可在仓库外的项目目录中写入文件，无需 `git init`）：
 
    ```sh
    export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
    export VIDEOFLOW_HOME="$(mktemp -d)"
-   git init -q "$VIDEOFLOW_HOME"
    echo "$VIDEOFLOW_HOME"
+   cat > "$VIDEOFLOW_HOME/config.json" <<'JSON'
+   {
+     "defaultAgent": "codex",
+     "agents": {
+       "codex": {
+         "cmd": "codex",
+         "args": ["exec", "--skip-git-repo-check", "-s", "workspace-write", "--", "{{prompt}}"]
+       }
+     }
+   }
+   JSON
    codex login status
    say -v '?' | grep Tingting
    ffmpeg -hide_banner -filters | grep subtitles
@@ -272,7 +282,7 @@ node dist/cli.js gui --project sky-demo --port 0
    BRIEF
    ```
 
-3. **在网页中选中项目与工具**：回到浏览器点击 **Refresh**，顶部选择 `sky-codex`，在 **Web runner** 中将 **Agent** 显式切换为 `codex`（内置默认项为 `claude`）。每执行一个阶段时，**完整替换** “Instruction for the current stage” 输入框内容（仅粘贴下方对应代码块中的文本），点击一次 **Run** 并等待日志出现 `[done]`。VideoFlow 会自动在项目目录中运行 Codex，并将当前阶段的契约、约束、已有素材与复用规则拼入提示词；各阶段之间不保留对话记忆。
+3. **在网页中核对项目与工具**：回到浏览器点击 **Refresh**，顶部选择 `sky-codex`，在 **Web runner** 中确认 **Agent** 已选中 `codex`。每执行一个阶段时，**完整替换** “Instruction for the current stage” 输入框内容（仅粘贴下方对应代码块中的文本），点击一次 **Run** 并等待日志出现 `[done]`。VideoFlow 会自动在项目目录中运行 Codex，并将当前阶段的契约、约束、已有素材与复用规则拼入提示词；各阶段之间不保留对话记忆。
 
 #### 四个阶段的可复制提示词与门控核对
 
@@ -326,6 +336,12 @@ ffmpeg -v error -xerror -i renders/final.mp4 -map 0:v:0 -map 0:a:0 -f null -
 - **核对与完成**：查看 `ffprobe` 与完整解码输出，在网页 **Files** 面板或本地播放 `renders/final.mp4`，核对两处转场、中文字幕及音画同步。确认无误后点击一次 **Next / approve gate**，项目变为 `completed` 并生成 `gate:render` 快照（连同 `init` 共 4 个快照）。使用完毕后在终端 A 按 `Ctrl+C` 停止服务。
 
 > **异常与重试提示**：VideoFlow 的自动门控与 **Next / approve gate** 仅校验必需文件路径是否存在，内容质量需由人工在门控前复核。如某阶段失败、中止、超时或缺少产出文件，请先查看日志并补齐依赖，再在当前阶段重新点击 **Run**；切勿在产出不完整时点击 **Next / approve gate**。
+>
+> **只读会话报错恢复步骤**：若运行日志显示 `sandbox: read-only` 或提示工作区只读导致未写入文件：
+> 1. 在终端 A 按 `Ctrl+C` 停止 GUI，保持使用同一个 `$VIDEOFLOW_HOME`（不要重新 `init`）。
+> 2. 若 `$VIDEOFLOW_HOME/config.json` 不存在，按上方第 1 步写入；若已存在，将 `codex` 条目（含 `--skip-git-repo-check` 与 `-s workspace-write`）合并进去，不要覆盖其他已有 Agent 配置。
+> 3. 用同一个 `$VIDEOFLOW_HOME` 重新启动 GUI，在网页点击 **Refresh**，重新选中原项目并再次点击 **Run** 运行当前阶段。
+> 4. 检查日志中的 `sandbox:` 行及项目目录内是否已实际写入文件；若仍为只读，请检查实际加载的 `VIDEOFLOW_HOME`、组织/托管策略及目录文件系统权限。不要关闭沙箱，也不要在缺失产出时手动批准门控。
 
 ---
 
