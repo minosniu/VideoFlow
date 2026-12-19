@@ -1,7 +1,7 @@
 {
   "name": "videoflow",
   "version": "0.4.1",
-  "description": "Lightweight workflow, snapshot, and CAS layer for OpenMontage-compatible video projects",
+  "description": "Deterministic Git snapshot, provenance, and query tool for OpenMontage video projects",
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
@@ -10,25 +10,19 @@
     "vf": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node -e \"import fs from 'node:fs'; fs.cpSync('src/gui/public','dist/gui/public',{recursive:true})\"",
-    "gui": "node dist/cli.js gui",
+    "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "npm run build && tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'",
-    "smoke:local": "npm run build && node dist/smoke-local.js"
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'"
   },
   "files": [
-    "dist",
-    "workflows"
+    "dist"
   ],
   "license": "UNLICENSED",
   "dependencies": {
-    "mdast-util-from-markdown": "^2.0.2",
-    "picomatch": "^4.0.3",
     "yaml": "^2.8.2"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
-    "@types/picomatch": "^4.0.2",
     "typescript": "^5.9.3"
   }
 }

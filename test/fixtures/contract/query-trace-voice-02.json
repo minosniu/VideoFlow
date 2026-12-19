@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "projectId": "sky-blue",
+  "snapshotSha": "2222222222222222222222222222222222222222",
+  "items": [
+    {
+      "id": "voice_02",
+      "kind": "audio",
+      "path": "assets/audio/voice_02.wav",
+      "contentId": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "availability": "present",
+      "stage": "assets",
+      "logicalSceneId": "sky-scattering",
+      "role": "narration"
+    }
+  ],
+  "relations": [
+    {
+      "type": "generate",
+      "fromEventId": "script-01:section-02",
+      "toEventId": "assets-01:voice-02",
+      "evidencePath": "artifacts/asset_manifest.json",
+      "evidencePointer": "/assets/1",
+      "evidenceSha": "2222222222222222222222222222222222222222",
+      "current": true
+    }
+  ],
+  "issues": []
+}

@@ -4,6 +4,9 @@ All notable changes to VideoFlow are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- Started the v0.4.2 rewrite: freeze format-1 contract records, remove the old engine/GUI/TUI entry points, and keep native OpenMontage schema validation on `$OPENMONTAGE_DIR/schemas/`.
+
 ## [0.4.0] - 2026-12-18
 
 ### Added

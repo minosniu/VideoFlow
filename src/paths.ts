@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CasDigest } from './types.js';
 import {
   HomeInsideRepoError,
   InvalidIdError,
   InvalidPathError,
 } from './errors.js';
+
+export type ContentDigest = `sha256:${string}`;
 
 export const DEFAULT_HOME_DIRNAME = '.videoflow';
 
@@ -129,14 +130,14 @@ export function assertProjectId(id: string): void {
   }
 }
 
-export function isCasDigest(value: string): value is CasDigest {
+export function isCasDigest(value: string): value is ContentDigest {
   return CAS_DIGEST_PATTERN.test(value);
 }
 
-export function assertCasDigest(value: string): asserts value is CasDigest {
+export function assertCasDigest(value: string): asserts value is ContentDigest {
   if (!isCasDigest(value)) {
     throw new InvalidIdError(
-      `Invalid CasDigest "${value}". Use sha256: followed by 64 lowercase hex characters.`,
+      `Invalid content digest "${value}". Use sha256: followed by 64 lowercase hex characters.`,
     );
   }
 }

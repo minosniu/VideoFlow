@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "projectId": "sky-blue",
+  "changeId": "initial-production",
+  "attemptId": "first-cut",
+  "startSha": "1111111111111111111111111111111111111111",
+  "authorizationId": "auth-001",
+  "objectScope": ["scene:sky-why", "scene:sky-scattering", "scene:sky-sunset"],
+  "dependsOn": [],
+  "planSummary": "Initial production of the three-scene sky-blue explainer.",
+  "createdAt": "2026-12-19T00:00:00Z"
+}
