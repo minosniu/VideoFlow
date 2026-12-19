@@ -19,7 +19,8 @@ A local eight-stage rehearsal on a temporary repository is a simulation. It is n
 These apply to every real run, independent of which production option was selected:
 
 - Two bound roles: production writes native artifacts; engineering archives and queries
-- Runtime `OPENMONTAGE_DIR` and `OPENMONTAGE_PROJECTS_DIR` for the pinned OpenMontage checkout
+- Runtime `OPENMONTAGE_DIR` for the pinned OpenMontage checkout
+- Runtime `OPENMONTAGE_PROJECTS_DIR` pointing at the same VideoFlow checkout `projects/` directory, so each project repo is `<checkout>/projects/<projectId>`
 - Git LFS available to the engineering role
 - Receipts around every service call
 - Stop on unknown cost, projected over-budget total, or unsettled paid calls

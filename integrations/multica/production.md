@@ -2,6 +2,8 @@
 
 This role produces native OpenMontage artifacts. It does not launch the engineering role.
 
+Write the local project at `<VideoFlow checkout>/projects/<projectId>/`. Use that absolute path from any task workdir. The inner directory is its own Git/LFS repository.
+
 1. Read the Issue authorization and the current native stage.
 2. Before gated work, record `decision_log.json` `category: "approval_policy"` with the native schema. Keep decision ID, options, selection, and reason. Do not add custom fields.
 3. A generic continue is not full-run authorization.

@@ -45,6 +45,12 @@ Read-only release acceptance: `scripts/acceptance/v042-verify.sh <repo> <release
 - A native OpenMontage checkout in `$OPENMONTAGE_DIR`
 - `$OPENMONTAGE_PROJECTS_DIR` for project roots
 
+## Local project layout
+
+Local production projects live in this VideoFlow checkout at `projects/<projectId>/`. The outer root `.gitignore` contains `/projects/`, so ordinary outer staging does not upload those projects. Each inner project keeps its own Git and Git LFS repository. `$VIDEOFLOW_HOME` stays outside the checkout and holds the ledger, locks, and reservations.
+
+Different task workdirs must use the same absolute checkout path. Set `$OPENMONTAGE_PROJECTS_DIR` to `<checkout>/projects` and pass `--repo <checkout>/projects/<projectId>`. Do not resolve those paths from the task workdir. See `docs/v0.4.2/checkout-projects.md`.
+
 Validate native artifacts only with `$OPENMONTAGE_DIR/schemas/`. Do not copy schemas into a project.
 
 ## Existing projects

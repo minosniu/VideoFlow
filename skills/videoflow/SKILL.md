@@ -28,6 +28,7 @@ vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation p
 - `--allow-v1` only lifts the reserved-ID guard. It does not replace authorization checks.
 - Query a historical snapshot without switching the worktree.
 - Keep delivery files inside the project. Do not upload media unless a later authorization says so.
+- Local production projects live at `<VideoFlow checkout>/projects/<projectId>/`. Use that absolute path from every workdir. The outer checkout ignores `/projects/`. The inner project keeps its own Git/LFS repo. Keep `$VIDEOFLOW_HOME` outside the checkout.
 - Archive generated media only after a finished `vf receipt end` covers those paths. A missing receipt is `RECEIPT_MISSING`. A receipt still `started` is `RECEIPT_UNFINISHED`.
 - `vf receipt begin` and `vf receipt end` refuse a provider that is not listed in `videoflow/authorizations/<id>.json`. Archive and release recheck those receipts. A known cost of zero does not authorize an unlisted provider.
 - `vf receipt begin` checks settled spend, unreleased reservations, and this call's estimate under the write lock. It refuses a paid unknown estimate, a prior unsettled paid call, or a projected total above the authorized budget, and writes no receipt.

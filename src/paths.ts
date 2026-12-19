@@ -9,6 +9,7 @@ import {
 export type ContentDigest = `sha256:${string}`;
 
 export const DEFAULT_HOME_DIRNAME = '.videoflow';
+export const CHECKOUT_PROJECTS_DIRNAME = 'projects';
 
 export const WORKFLOW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const STAGE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
@@ -18,6 +19,15 @@ export const GIT_COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 export function defaultHomeDir(userHome: string): string {
   return path.join(userHome, DEFAULT_HOME_DIRNAME);
+}
+
+export function checkoutProjectsDir(checkoutRoot: string): string {
+  return path.join(path.resolve(checkoutRoot), CHECKOUT_PROJECTS_DIRNAME);
+}
+
+export function checkoutProjectRepoDir(checkoutRoot: string, projectId: string): string {
+  assertProjectId(projectId);
+  return path.join(checkoutProjectsDir(checkoutRoot), projectId);
 }
 
 function isEnoent(err: unknown): boolean {
