@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateAuthorization, validateReceipt } from '../contract/index.js';
 import type { AuthorizationRecord, ReceiptRecord } from '../contract/types.js';
-import { BlockedError } from '../errors.js';
+import { BlockedError, EXIT_CODE, VideoFlowError } from '../errors.js';
 import { listTree, showFileAt } from '../git/index.js';
 import { readAuthorizations } from './native.js';
 
@@ -60,6 +60,22 @@ export function verifyReceiptAuthorization(
   const authorization = selectAuthorization(readAuthorizations(repoDir), authorizationId);
   verifyReceiptProvider(receipt, authorization);
   return authorization;
+}
+
+export function assertRepoProjectId(repoDir: string, projectId: string): void {
+  const records = readAuthorizations(repoDir);
+  if (records.length === 0) {
+    missingAuthorization();
+  }
+  for (const record of records) {
+    if (record.projectId !== projectId) {
+      throw new VideoFlowError(
+        `--project ${projectId} does not match authorization projectId ${record.projectId}`,
+        EXIT_CODE.VALIDATION,
+        'VALIDATION',
+      );
+    }
+  }
 }
 
 export function listAllWorktreeReceipts(repoDir: string): ReceiptRecord[] {

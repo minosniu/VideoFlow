@@ -6,6 +6,7 @@ import {
   generationPath,
   ledgerPath,
   projectStateDir,
+  reservationsPath,
   tasksDir,
   unsettledPath,
 } from './paths.js';
@@ -39,6 +40,16 @@ export interface LedgerEntry {
 
 export interface LedgerRecord {
   entries: LedgerEntry[];
+}
+
+export interface BudgetReservation {
+  opId: string;
+  runId: string;
+  amountMillionths: number;
+}
+
+export interface ReservationRecord {
+  reservations: BudgetReservation[];
 }
 
 function readJson<T>(filePath: string, fallback: T): T {
@@ -134,16 +145,71 @@ export function writeUnsettled(homeDir: string, projectId: string, opIds: string
   writeJsonDurable(unsettledPath(homeDir, projectId), { opIds });
 }
 
-export function markUnsettled(homeDir: string, projectId: string, opId: string): void {
+export function markUnsettled(
+  homeDir: string,
+  projectId: string,
+  runId: string,
+  opId: string,
+): void {
   const current = new Set(readUnsettled(homeDir, projectId));
-  current.add(opId);
+  current.add(reservationKey(runId, opId));
   writeUnsettled(homeDir, projectId, [...current]);
 }
 
-export function clearUnsettled(homeDir: string, projectId: string, opId: string): void {
+export function clearUnsettled(
+  homeDir: string,
+  projectId: string,
+  runId: string,
+  opId: string,
+): void {
+  const key = reservationKey(runId, opId);
   writeUnsettled(
     homeDir,
     projectId,
-    readUnsettled(homeDir, projectId).filter((item) => item !== opId),
+    readUnsettled(homeDir, projectId).filter((item) => item !== key),
+  );
+}
+
+export function reservationKey(runId: string, opId: string): string {
+  return `${runId}/${opId}`;
+}
+
+export function readReservations(homeDir: string, projectId: string): BudgetReservation[] {
+  return readJson<ReservationRecord>(reservationsPath(homeDir, projectId), { reservations: [] })
+    .reservations;
+}
+
+export function writeReservations(
+  homeDir: string,
+  projectId: string,
+  reservations: BudgetReservation[],
+): void {
+  writeJsonDurable(reservationsPath(homeDir, projectId), { reservations } satisfies ReservationRecord);
+}
+
+export function upsertReservation(
+  homeDir: string,
+  projectId: string,
+  reservation: BudgetReservation,
+): void {
+  const key = reservationKey(reservation.runId, reservation.opId);
+  const next = readReservations(homeDir, projectId).filter(
+    (item) => reservationKey(item.runId, item.opId) !== key,
+  );
+  next.push(reservation);
+  writeReservations(homeDir, projectId, next);
+}
+
+export function releaseReservation(
+  homeDir: string,
+  projectId: string,
+  runId: string,
+  opId: string,
+): void {
+  const key = reservationKey(runId, opId);
+  writeReservations(
+    homeDir,
+    projectId,
+    readReservations(homeDir, projectId).filter((item) => reservationKey(item.runId, item.opId) !== key),
   );
 }

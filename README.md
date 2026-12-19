@@ -29,7 +29,7 @@ vf trace --repo <project> --at <snapshotSha> --path <rel> --json
 vf assets --repo <project> --at <snapshotSha> [--stage <stage>] [--relation produced|imported|used|derived] [--coverage] --json
 ```
 
-Release `V1` stays reserved unless `--allow-v1` is set. The flag does not replace authorization, native decision, restore-check, or coverage checks. Receipt `provider` values must be listed in the current authorization record; a known cost of zero does not authorize an unlisted provider.
+Release `V1` stays reserved unless `--allow-v1` is set. The flag does not replace authorization, native decision, restore-check, or coverage checks. Receipt `provider` values must be listed in the current authorization record; a known cost of zero does not authorize an unlisted provider. `vf receipt begin` also refuses a paid unknown estimate, a prior unsettled paid call, or a projected total above the authorized budget.
 
 Read-only release acceptance: `scripts/acceptance/v042-verify.sh <repo> <releaseId> <empty-dir>`. See `docs/v0.4.2/p0-5.md`.
 

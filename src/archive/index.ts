@@ -8,3 +8,4 @@ export * from './digest.js';
 export * from './identity.js';
 export * from './approval.js';
 export * from './providers.js';
+export * from './budget-gate.js';

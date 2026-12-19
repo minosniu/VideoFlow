@@ -13,11 +13,18 @@ import {
 import { readJsonFile } from './contract/json.js';
 import { EXIT_CODE, NotImplementedError, VideoFlowError } from './errors.js';
 import { archiveStage, initProject, recoverTaskFromStageRecord } from './archive/index.js';
-import { verifyReceiptAuthorization } from './archive/providers.js';
 import {
+  assertBeginBudget,
+  reserveBeginBudget,
+  settleBeginBudget,
+} from './archive/budget-gate.js';
+import { assertRepoProjectId, verifyReceiptAuthorization } from './archive/providers.js';
+import {
+  readReceipt,
   recordReceiptSideEffects,
   writeReceipt,
 } from './archive/receipts.js';
+import { acquireWriteLock, releaseWriteLock } from './state/index.js';
 import { readTaskStatus } from './archive/status.js';
 import { redactValue, validateReceipt } from './contract/index.js';
 import { runOpenMontagePreflight, resolveOpenMontageRevision, computeManifestDigest } from './openmontage.js';
@@ -436,23 +443,97 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
       const projectId = requireFlag(parsed.flags.project, '--project');
       const receipt = validateReceipt(redactValue(readJsonFile(requireFlag(parsed.flags.file, '--file'))));
+      if (receipt.projectId !== projectId) {
+        throw new VideoFlowError(
+          `receipt projectId ${receipt.projectId} does not match --project ${projectId}`,
+          EXIT_CODE.VALIDATION,
+          'VALIDATION',
+        );
+      }
+      assertRepoProjectId(repo, projectId);
       if (parsed.subcommand === 'begin' && receipt.status !== 'started') {
         throw new VideoFlowError('receipt begin requires status started.', EXIT_CODE.VALIDATION, 'VALIDATION');
       }
       if (parsed.subcommand === 'end' && receipt.status === 'started') {
         throw new VideoFlowError('receipt end requires a finished status.', EXIT_CODE.VALIDATION, 'VALIDATION');
       }
-      verifyReceiptAuthorization(repo, receipt);
-      const written = writeReceipt(repo, receipt);
-      recordReceiptSideEffects(homeDir, projectId, written);
-      const receiptPathWritten = path.join(repo, 'videoflow', 'receipts', written.runId, `${written.opId}.json`);
-      return {
-        exitCode: 0,
-        stdout: parsed.flags.json
-          ? printJson({ ok: true, path: receiptPathWritten, receipt: written })
-          : `${receiptPathWritten}\n`,
-        stderr: '',
-      };
+      const lock = acquireWriteLock(homeDir, projectId, `receipt-${receipt.opId}`);
+      try {
+        const authorization = verifyReceiptAuthorization(repo, receipt);
+        const receiptPathWritten = path.join(repo, 'videoflow', 'receipts', receipt.runId, `${receipt.opId}.json`);
+        if (parsed.subcommand === 'begin') {
+          const existing = readReceipt(repo, receipt.runId, receipt.opId);
+          if (existing !== null && existing.status !== 'started') {
+            throw new VideoFlowError(
+              `BLOCKED RECEIPT_EXISTS: ${receipt.opId} is already finished`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+          if (existing !== null && existing.status === 'started') {
+            const existingEstimate = assertBeginBudget(homeDir, projectId, repo, existing, authorization);
+            const retryEstimate = assertBeginBudget(homeDir, projectId, repo, receipt, authorization);
+            if (retryEstimate !== existingEstimate) {
+              throw new VideoFlowError(
+                `BLOCKED BUDGET_RETRY_MISMATCH: ${receipt.opId} retry estimate does not match the started receipt`,
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
+            reserveBeginBudget(homeDir, projectId, existing, existingEstimate);
+            return {
+              exitCode: 0,
+              stdout: parsed.flags.json
+                ? printJson({ ok: true, path: receiptPathWritten, receipt: existing, reused: true })
+                : `${receiptPathWritten}\n`,
+              stderr: '',
+            };
+          }
+          const estimate = assertBeginBudget(homeDir, projectId, repo, receipt, authorization);
+          reserveBeginBudget(homeDir, projectId, receipt, estimate);
+          const written = writeReceipt(repo, receipt);
+          recordReceiptSideEffects(homeDir, projectId, written);
+          return {
+            exitCode: 0,
+            stdout: parsed.flags.json
+              ? printJson({ ok: true, path: receiptPathWritten, receipt: written })
+              : `${receiptPathWritten}\n`,
+            stderr: '',
+          };
+        }
+        if (receipt.cost?.currency !== undefined && receipt.cost.currency !== 'USD') {
+          throw new VideoFlowError(
+            `BLOCKED BUDGET_CURRENCY: ${receipt.opId} settlement currency ${receipt.cost.currency} is not USD`,
+            EXIT_CODE.BLOCKED,
+            'BLOCKED',
+          );
+        }
+        if (receipt.cost?.status === 'known') {
+          if (
+            receipt.cost.amountMillionths === undefined ||
+            !Number.isSafeInteger(receipt.cost.amountMillionths) ||
+            receipt.cost.amountMillionths < 0
+          ) {
+            throw new VideoFlowError(
+              `BLOCKED COST_UNKNOWN: settled amount for ${receipt.opId} must be a non-negative integer of millionths`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+        }
+        const written = writeReceipt(repo, receipt);
+        recordReceiptSideEffects(homeDir, projectId, written);
+        settleBeginBudget(homeDir, projectId, written.runId, written.opId);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json
+            ? printJson({ ok: true, path: receiptPathWritten, receipt: written })
+            : `${receiptPathWritten}\n`,
+          stderr: '',
+        };
+      } finally {
+        releaseWriteLock(homeDir, projectId, lock.token);
+      }
     }
 
     if (parsed.command === 'archive') {

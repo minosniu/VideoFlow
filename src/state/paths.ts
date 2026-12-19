@@ -25,3 +25,7 @@ export function ledgerPath(homeDir: string, projectId: string): string {
 export function unsettledPath(homeDir: string, projectId: string): string {
   return path.join(projectStateDir(homeDir, projectId), 'unsettled.json');
 }
+
+export function reservationsPath(homeDir: string, projectId: string): string {
+  return path.join(projectStateDir(homeDir, projectId), 'reservations.json');
+}

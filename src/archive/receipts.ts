@@ -74,10 +74,10 @@ export function recordReceiptSideEffects(
   });
   if (receipt.status === 'timeout' || costStatus === 'unsettled' || costStatus === 'unknown') {
     if (receipt.provider && receipt.provider !== 'local' && receipt.provider !== 'local-ffmpeg') {
-      markUnsettled(homeDir, projectId, receipt.opId);
+      markUnsettled(homeDir, projectId, receipt.runId, receipt.opId);
     }
   } else {
-    clearUnsettled(homeDir, projectId, receipt.opId);
+    clearUnsettled(homeDir, projectId, receipt.runId, receipt.opId);
   }
 }
 

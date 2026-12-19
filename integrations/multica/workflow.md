@@ -10,7 +10,7 @@ Handoff order for one Issue:
 4. Repeat until local export is archived.
 5. Engineering creates a release only after authorization, restore-check, and coverage pass.
 
-Do not start a paid call when cost is unknown, the projected total would exceed the authorized budget, or a paid call is unsettled. Stop and do not automatically retry.
+Do not start a paid call when cost is unknown, the projected total would exceed the authorized budget, or a paid call is unsettled. `vf receipt begin` enforces that check under the write lock and writes no receipt when it refuses. Stop and do not automatically retry.
 
 A local eight-stage rehearsal on a temporary repository is a simulation. It is not Multica scheduling.
 
