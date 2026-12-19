@@ -151,23 +151,17 @@ test('AC-T3 and M1: release auto-number, idempotency, conflict, stale approval, 
   assert.equal(pendingRetry.releaseId, 'V10');
   assert.equal(pendingRetry.reused, true);
 
-  // M1 continuation: start attempt from V9 in a worktree (missing LFS objects in detached worktree report LFS_MISSING with fetch hint)
-  assert.throws(
-    () =>
-      startAttempt({
-        repoDir: project.repoDir,
-        homeDir: project.homeDir,
-        projectId: project.projectId,
-        attemptId: 'att-v10',
-        from: 'V9',
-        taskId: 'task-v10',
-      }),
-    (err: unknown) =>
-      err instanceof BlockedError &&
-      err.message.includes('LFS_MISSING') &&
-      err.message.includes('exports/run-01/video/output.mp4') &&
-      err.message.includes('git lfs fetch'),
-  );
+  // M1 continuation: start attempt from V9 in a worktree (succeeds now that lfsObjectPath uses --git-common-dir)
+  const v9Att = startAttempt({
+    repoDir: project.repoDir,
+    homeDir: project.homeDir,
+    projectId: project.projectId,
+    attemptId: 'att-v10',
+    from: 'V9',
+    taskId: 'task-v10',
+  });
+  assert.equal(v9Att.attempt.startSha, r1.snapshotSha);
+  assert.equal(fs.existsSync(v9Att.attempt.worktreePath), true);
 
   // Also test attempt/change continuation on a repo with different SHA commit
   const m1Work = makeTempDir('vf-m1-cont-');
