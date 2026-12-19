@@ -5,7 +5,16 @@ This role produces native OpenMontage artifacts. It does not launch the engineer
 1. Read the Issue authorization and the current native stage.
 2. Before gated work, record `decision_log.json` `category: "approval_policy"` with the native schema. Keep decision ID, options, selection, and reason. Do not add custom fields.
 3. A generic continue is not full-run authorization.
-4. Call native `write_checkpoint`. Gated `completed` writes need `human_approved=True`.
-5. If a sample needs its own review, write `awaiting_human` and stop.
-6. Hand the engineering role a path list and content digest. Do not run VideoFlow archive commands unless the Issue assigns that work.
-7. Do not call paid providers when cost is unknown or over the authorized budget.
+4. Before every service call, run `vf receipt begin --repo <project> --project <id> --file <receipt.json>` with `status: "started"`.
+5. After every service call, run `vf receipt end --repo <project> --project <id> --file <receipt.json>` with the finished status, outputs, and cost.
+6. Do not start a paid call when cost is unknown, the projected total would exceed the authorized budget, or a prior paid call is unsettled. Stop and do not hand off.
+7. Do not automatically retry a paid call whose receipt is missing, unknown, unfinished, or unsettled.
+8. Call native `write_checkpoint`. Gated `completed` writes need `human_approved=True`.
+9. If a sample needs its own review, write `awaiting_human` and stop.
+10. Hand the engineering role a path list, content digest, and receipt paths. Do not run VideoFlow archive commands unless the Issue assigns that work.
+11. Use only providers listed in the current authorization record. A selected production option does not add providers that are not yet authorized.
+
+```sh
+vf receipt begin --repo <project> --project <id> --file <receipt.json>
+vf receipt end --repo <project> --project <id> --file <receipt.json>
+```

@@ -28,3 +28,5 @@ vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation p
 - `--allow-v1` only lifts the reserved-ID guard. It does not replace authorization checks.
 - Query a historical snapshot without switching the worktree.
 - Keep delivery files inside the project. Do not upload media unless a later authorization says so.
+- Archive generated media only after a finished `vf receipt end` covers those paths. A missing receipt is `RECEIPT_MISSING`. A receipt still `started` is `RECEIPT_UNFINISHED`.
+- Stop on unknown cost, a projected over-budget total, or an unsettled paid call. Do not automatically retry.

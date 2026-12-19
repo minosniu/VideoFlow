@@ -30,6 +30,7 @@ import {
   verifyNativeCheckpoint,
 } from './native.js';
 import {
+  assertNoUnfinishedReceipts,
   assertNoUnsettledPaidCalls,
   assertReceiptsCoverMedia,
 } from './receipts.js';
@@ -179,6 +180,7 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
     const mediaPaths = manifest.filter(
       (rel) => isLfsPath(rel) && fs.existsSync(path.join(options.repoDir, rel)),
     );
+    assertNoUnfinishedReceipts(options.repoDir, options.runId);
     if (mediaPaths.length > 0) {
       assertReceiptsCoverMedia(options.repoDir, options.runId, mediaPaths);
     }

@@ -12,7 +12,9 @@ vf trace --repo <project> --at <snapshotSha> --path <rel> --json
 vf assets --repo <project> --at <snapshotSha> --coverage --json
 ```
 
-Verify authorization scope, `approval_policy`, budget, and gated checkpoints. Do not sign for the production role.
+Verify authorization scope, `approval_policy`, budget, gated checkpoints, and receipts. Do not sign for the production role.
+
+Refuse a handoff whose generated media has no finished receipt. Production must run `vf receipt begin` before each service call and `vf receipt end` after it. A missing receipt is `RECEIPT_MISSING`. A receipt still `started` after `vf receipt begin` is `RECEIPT_UNFINISHED`. An unsettled paid call is `RECONCILIATION_REQUIRED`. Do not archive those handoffs.
 
 Release `V1` needs a verified local-release authorization. A CLI flag is not enough.
 

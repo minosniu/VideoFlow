@@ -36,6 +36,12 @@ describe('R15 skill and role briefs', () => {
       assert.equal(docs.includes(removed), false, removed);
     }
     assert.match(docs, /does not launch agents/i);
+    const production = fs.readFileSync(path.join(REPO_ROOT, 'integrations/multica/production.md'), 'utf8');
+    const handoff = fs.readFileSync(path.join(REPO_ROOT, 'integrations/multica/handoff.md'), 'utf8');
+    assert.match(production, /vf receipt begin/);
+    assert.match(production, /vf receipt end/);
+    assert.match(handoff, /vf receipt begin/);
+    assert.match(handoff, /vf receipt end/);
     assert.equal(/\b(launches agents|launch an agent|vf run)\b/i.test(docs), false);
     for (const head of commandHeads(docs)) {
       const token = head.split(' ')[0]!;

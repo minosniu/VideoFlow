@@ -81,14 +81,30 @@ export function recordReceiptSideEffects(
   }
 }
 
+export function assertNoUnfinishedReceipts(repoDir: string, runId: string): void {
+  const unfinished = listReceipts(repoDir, runId)
+    .filter((receipt) => receipt.status === 'started')
+    .map((receipt) => receipt.opId);
+  if (unfinished.length > 0) {
+    throw new BlockedError(
+      'RECEIPT_UNFINISHED',
+      unfinished,
+      `BLOCKED RECEIPT_UNFINISHED: ${unfinished.join(', ')}`,
+    );
+  }
+}
+
 export function assertReceiptsCoverMedia(
   repoDir: string,
   runId: string,
   mediaPaths: string[],
 ): void {
   const receipts = listReceipts(repoDir, runId);
+  assertNoUnfinishedReceipts(repoDir, runId);
   const covered = new Set(
-    receipts.flatMap((receipt) => receipt.outputs.map((item) => item.path)),
+    receipts
+      .filter((receipt) => receipt.status !== 'started')
+      .flatMap((receipt) => receipt.outputs.map((item) => item.path)),
   );
   const missing = mediaPaths.filter((rel) => !covered.has(rel));
   if (missing.length > 0) {
