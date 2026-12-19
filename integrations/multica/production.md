@@ -4,6 +4,14 @@ This role produces native OpenMontage artifacts. It does not launch the engineer
 
 Write the local project at `<shared VideoFlow checkout>/projects/<projectId>/`. Producer and Archivist must use that same fixed absolute checkout, not each role's task checkout. The inner directory is its own Git/LFS repository.
 
+```sh
+CHECKOUT=/absolute/path/to/the-shared-VideoFlow-checkout
+export VF_BIN="$CHECKOUT/dist/cli.js"
+export OPENMONTAGE_PROJECTS_DIR="$CHECKOUT/projects"
+# Run $CHECKOUT/dist/cli.js, or set VF_BIN=$CHECKOUT/dist/cli.js.
+# Never run a task checkout's vf: the home guard checks against the checkout of the running CLI.
+```
+
 1. Read the Issue authorization and the current native stage.
 2. Before gated work, record `decision_log.json` `category: "approval_policy"` with the native schema. Keep decision ID, options, selection, and reason. Do not add custom fields.
 3. A generic continue is not full-run authorization.

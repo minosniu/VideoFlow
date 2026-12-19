@@ -5,6 +5,14 @@ This role archives and queries. It does not launch the production role and does 
 Use the same fixed absolute VideoFlow checkout as the production role. Do not use this role's task checkout. The project repo is `<shared checkout>/projects/<projectId>/`. Keep `$VIDEOFLOW_HOME` outside that checkout.
 
 ```sh
+CHECKOUT=/absolute/path/to/the-shared-VideoFlow-checkout
+export VF_BIN="$CHECKOUT/dist/cli.js"
+export OPENMONTAGE_PROJECTS_DIR="$CHECKOUT/projects"
+# Run $CHECKOUT/dist/cli.js, or set VF_BIN=$CHECKOUT/dist/cli.js.
+# Never run a task checkout's vf: the home guard checks against the checkout of the running CLI.
+```
+
+```sh
 vf project init --repo <project> --project <id> --json
 vf archive --repo <project> --project <id> --stage <stage> --task <id> --archive-task <id> --run <id> --base <sha> --paths <a,b> --json
 vf status --repo <project> --project <id> --task <id> --json
