@@ -234,7 +234,7 @@ export function buildStageEvents(options: {
           contentId: item.inputs[0]?.contentId ?? item.eventId,
         })),
         path: rel,
-        role: 'final',
+        role: outputIndex >= 0 ? 'final' : 'other',
         evidence: [
           outputIndex >= 0 ? `artifacts/render_report.json#/outputs/${outputIndex}/path` : rel,
           `videoflow/receipts/${options.runId}`,

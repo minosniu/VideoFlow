@@ -143,12 +143,17 @@ describe('R10 events and relations', () => {
         changeId: 'chg-compose-01',
         paths: ['artifacts/render_report.json', 'renders/output.mp4', 'renders/check.jpg', 'renders/listen.wav'],
       });
-      const finalPaths = composeEvents.filter((e) => e.action === 'derive').map((e) => e.path);
-      assert.deepEqual(finalPaths, ['renders/output.mp4', 'renders/check.jpg', 'renders/listen.wav']);
+      const derivePaths = composeEvents.filter((e) => e.action === 'derive').map((e) => e.path);
+      assert.deepEqual(derivePaths, ['renders/output.mp4', 'renders/check.jpg', 'renders/listen.wav']);
+      const finalPaths = composeEvents.filter((e) => e.action === 'derive' && e.role === 'final').map((e) => e.path);
+      assert.deepEqual(finalPaths, ['renders/output.mp4']);
       const mainFinal = composeEvents.find((e) => e.path === 'renders/output.mp4');
       assert.equal(mainFinal?.evidence.includes('artifacts/render_report.json#/outputs/0/path'), true);
       const checkEvent = composeEvents.find((e) => e.path === 'renders/check.jpg');
+      assert.equal(checkEvent?.role, 'other');
       assert.equal(checkEvent?.evidence.includes('renders/check.jpg'), true);
+      const listenEvent = composeEvents.find((e) => e.path === 'renders/listen.wav');
+      assert.equal(listenEvent?.role, 'other');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
