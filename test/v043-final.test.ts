@@ -7,6 +7,7 @@ import { archiveStage } from '../src/archive/archive.js';
 import { BlockedError } from '../src/errors.js';
 import { commitSnapshot, createAnnotatedTag, forEachRef, headSha, isAncestor, prepareRepo, readTag, stagePaths } from '../src/git/repo.js';
 import { parseLfsPointer, sha256File, showFileAt } from '../src/git/index.js';
+import { restoreRelease } from '../src/release/restore.js';
 import { diffSnapshots } from '../src/relations/diff.js';
 
 function makeTempDir(prefix: string): string {
@@ -125,16 +126,24 @@ test('AC-T8: real Git LFS tracked final retains OID and sha256 across V4->V1->V3
   }
 
   const refsBefore = forEachRef(repoDir);
-  for (const tag of ['V4', 'V1', 'V3', 'V2', 'V4']) {
+  for (const [idx, tag] of ['V4', 'V1', 'V3', 'V2', 'V4'].entries()) {
     const pointer = parseLfsPointer(showFileAt(repoDir, shas[tag]!, 'exports/final.mp4'));
     assert.ok(pointer, `expected LFS pointer at ${tag}`);
     assert.equal(pointer.oid, oids[tag]);
-    // Verify restored real bytes match OID (not a pointer)
+    // Verify restored real bytes match OID (not a pointer) via object store + restoreRelease
     const objPath = path.join(repoDir, '.git', 'lfs', 'objects', pointer.oid.slice(0, 2), pointer.oid.slice(2, 4), pointer.oid);
     assert.equal(fs.existsSync(objPath), true, `expected LFS object for ${tag}`);
     assert.equal(sha256File(objPath).oid, oids[tag]);
     const headText = fs.readFileSync(objPath, 'utf8');
     assert.equal(headText.startsWith('version https://git-lfs.github.com/spec/v1'), false);
+
+    const dest = path.join(makeTempDir(`vf-t8-rest-${idx}-`), 'out');
+    const restored = restoreRelease({ repoDir, projectId: 'proj-t8', at: tag, destDir: dest });
+    assert.equal(restored.refsUnchanged, true);
+    assert.equal(restored.snapshotSha, shas[tag]);
+    const restoredFile = path.join(dest, 'exports', 'final.mp4');
+    assert.equal(sha256File(restoredFile).oid, oids[tag]);
+    assert.equal(fs.readFileSync(restoredFile, 'utf8').startsWith('version https://git-lfs.github.com/spec/v1'), false);
   }
   assert.equal(isAncestor(repoDir, shas.V1!, shas.V4!), true);
   assert.notEqual(shas.V4, shas.V1);
