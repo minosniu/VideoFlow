@@ -1,3 +1,4 @@
+import { listIdentityRecordsAt } from '../archive/identity.js';
 import { listAssets } from './query.js';
 
 export type DiffChangeType =
@@ -30,6 +31,21 @@ export interface DiffResult {
   issues: Array<{ code: string; message: string }>;
 }
 
+function sceneOrderMap(
+  repoDir: string,
+  sha: string,
+  env?: NodeJS.ProcessEnv,
+): Map<string, number> {
+  const orderMap = new Map<string, number>();
+  const records = listIdentityRecordsAt(repoDir, sha, env);
+  const latest = records[records.length - 1];
+  if (!latest) return orderMap;
+  latest.mappings.forEach((m, index) => {
+    orderMap.set(m.logicalSceneId, m.order ?? index + 1);
+  });
+  return orderMap;
+}
+
 export function diffSnapshots(options: {
   repoDir: string;
   projectId: string;
@@ -40,6 +56,8 @@ export function diffSnapshots(options: {
 }): DiffResult {
   const fromGraph = listAssets({ repoDir: options.repoDir, at: options.fromSha, env: options.env });
   const toGraph = listAssets({ repoDir: options.repoDir, at: options.toSha, env: options.env });
+  const fromOrders = sceneOrderMap(options.repoDir, options.fromSha, options.env);
+  const toOrders = sceneOrderMap(options.repoDir, options.toSha, options.env);
   const fromByPath = new Map(fromGraph.items.filter((i) => i.path).map((i) => [i.path!, i]));
   const toByPath = new Map(toGraph.items.filter((i) => i.path).map((i) => [i.path!, i]));
   const fromByContent = new Map(
@@ -54,9 +72,16 @@ export function diffSnapshots(options: {
     if (fromItem) {
       handledFromPaths.add(pathKey);
       if (fromItem.contentId === toItem.contentId) {
+        const sameLogicalId =
+          Boolean(fromItem.logicalSceneId) &&
+          fromItem.logicalSceneId === toItem.logicalSceneId;
+        const fromOrd = sameLogicalId ? fromOrders.get(fromItem.logicalSceneId!) : undefined;
+        const toOrd = sameLogicalId ? toOrders.get(toItem.logicalSceneId!) : undefined;
+        const isReordered =
+          sameLogicalId && fromOrd !== undefined && toOrd !== undefined && fromOrd !== toOrd;
         const changeType: DiffChangeType = options.regeneratedPaths?.has(pathKey)
           ? 'regenerated-identical'
-          : fromItem.logicalSceneId && toItem.logicalSceneId && fromItem.logicalSceneId !== toItem.logicalSceneId
+          : isReordered
             ? 'reordered'
             : 'reused';
         items.push({

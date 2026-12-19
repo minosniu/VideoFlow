@@ -19,6 +19,17 @@ test('AC-T7: diffSnapshots detects content-replaced, renamed, derived-rebuild, r
   fs.mkdirSync(path.join(repoDir, 'videoflow', 'stages'), { recursive: true });
   fs.mkdirSync(path.join(repoDir, 'assets'), { recursive: true });
 
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'identity', 'init'), { recursive: true });
+  fs.writeFileSync(path.join(repoDir, 'videoflow', 'identity', 'init', 'r1.json'), JSON.stringify({
+    format: 1,
+    projectId: 'proj-t7',
+    changeId: 'init',
+    runId: 'r1',
+    mappings: [
+      { logicalSceneId: 'logical-s01', sceneId: 's01', sectionId: 'sec_01', path: 'artifacts/scene_plan.json', pointer: '/scenes/0', evidence: ['e'] },
+      { logicalSceneId: 'logical-s02', sceneId: 's02', sectionId: 'sec_02', path: 'artifacts/scene_plan.json', pointer: '/scenes/1', evidence: ['e'] },
+    ],
+  }), 'utf8');
   fs.writeFileSync(path.join(repoDir, 'videoflow', 'stages', 's1.json'), JSON.stringify({
     format: 1,
     projectId: 'proj-t7',
@@ -38,11 +49,22 @@ test('AC-T7: diffSnapshots detects content-replaced, renamed, derived-rebuild, r
       { eventId: 'e-ren', action: 'generate', inputs: [], path: 'assets/old-name.txt', content: { storage: 'git', blobId: '4'.repeat(40), bytes: 1 }, evidence: [] },
       { eventId: 'e-mix', action: 'derive', inputs: [], path: 'assets/mix.wav', role: 'other', content: { storage: 'git', blobId: '5'.repeat(40), bytes: 1 }, evidence: [] },
       { eventId: 'e-ord', action: 'generate', inputs: [], path: 'assets/ord.txt', logicalSceneId: 'logical-s01', content: { storage: 'git', blobId: '8'.repeat(40), bytes: 1 }, evidence: [] },
+      { eventId: 'e-diffid', action: 'generate', inputs: [], path: 'assets/diffid.txt', logicalSceneId: 'logical-s01', content: { storage: 'git', blobId: '9'.repeat(40), bytes: 1 }, evidence: [] },
     ],
   }), 'utf8');
-  stagePaths(repoDir, ['videoflow/stages/s1.json']);
+  stagePaths(repoDir, ['videoflow/identity/init/r1.json', 'videoflow/stages/s1.json']);
   const sha1 = commitSnapshot(repoDir, 'snap 1', {});
 
+  fs.writeFileSync(path.join(repoDir, 'videoflow', 'identity', 'init', 'r1.json'), JSON.stringify({
+    format: 1,
+    projectId: 'proj-t7',
+    changeId: 'init',
+    runId: 'r1',
+    mappings: [
+      { logicalSceneId: 'logical-s02', sceneId: 's02', sectionId: 'sec_02', path: 'artifacts/scene_plan.json', pointer: '/scenes/0', evidence: ['e'] },
+      { logicalSceneId: 'logical-s01', sceneId: 's01', sectionId: 'sec_01', path: 'artifacts/scene_plan.json', pointer: '/scenes/1', evidence: ['e'] },
+    ],
+  }), 'utf8');
   fs.writeFileSync(path.join(repoDir, 'videoflow', 'stages', 's1.json'), JSON.stringify({
     format: 1,
     projectId: 'proj-t7',
@@ -61,10 +83,11 @@ test('AC-T7: diffSnapshots detects content-replaced, renamed, derived-rebuild, r
       { eventId: 'e-rep', action: 'generate', inputs: [], path: 'assets/replaced.txt', content: { storage: 'git', blobId: '6'.repeat(40), bytes: 1 }, evidence: [] },
       { eventId: 'e-ren', action: 'generate', inputs: [], path: 'assets/new-name.txt', content: { storage: 'git', blobId: '4'.repeat(40), bytes: 1 }, evidence: [] },
       { eventId: 'e-mix', action: 'derive', inputs: [], path: 'assets/mix.wav', role: 'other', content: { storage: 'git', blobId: '7'.repeat(40), bytes: 1 }, evidence: [] },
-      { eventId: 'e-ord', action: 'generate', inputs: [], path: 'assets/ord.txt', logicalSceneId: 'logical-s02', content: { storage: 'git', blobId: '8'.repeat(40), bytes: 1 }, evidence: [] },
+      { eventId: 'e-ord', action: 'generate', inputs: [], path: 'assets/ord.txt', logicalSceneId: 'logical-s01', content: { storage: 'git', blobId: '8'.repeat(40), bytes: 1 }, evidence: [] },
+      { eventId: 'e-diffid', action: 'generate', inputs: [], path: 'assets/diffid.txt', logicalSceneId: 'logical-s02', content: { storage: 'git', blobId: '9'.repeat(40), bytes: 1 }, evidence: [] },
     ],
   }), 'utf8');
-  stagePaths(repoDir, ['videoflow/stages/s1.json']);
+  stagePaths(repoDir, ['videoflow/identity/init/r1.json', 'videoflow/stages/s1.json']);
   const sha2 = commitSnapshot(repoDir, 'snap 2', {});
 
   const diff = diffSnapshots({
@@ -83,6 +106,7 @@ test('AC-T7: diffSnapshots detects content-replaced, renamed, derived-rebuild, r
   assert.equal(byPath.get('assets/new-name.txt'), 'renamed');
   assert.equal(byPath.get('assets/mix.wav'), 'derived-rebuild');
   assert.equal(byPath.get('assets/ord.txt'), 'reordered');
+  assert.notEqual(byPath.get('assets/diffid.txt'), 'reordered');
 });
 
 test('AC-T8: real Git LFS tracked final retains OID and sha256 across V4->V1->V3->V2->V4 tags', () => {
