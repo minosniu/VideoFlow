@@ -25,6 +25,20 @@ if [[ ! -d "$OPENMONTAGE_DIR" ]]; then
   exit 2
 fi
 
+EXPECTED_OM_SHA="f8caaff1a75e4ebd231748890d311dd7bed89e41"
+ACTUAL_OM_SHA="$(git -C "$OPENMONTAGE_DIR" rev-parse HEAD)"
+if [[ "$ACTUAL_OM_SHA" != "$EXPECTED_OM_SHA" ]]; then
+  echo "OpenMontage SHA mismatch: expected $EXPECTED_OM_SHA, got $ACTUAL_OM_SHA" >&2
+  exit 2
+fi
+
+EXPECTED_LFS_BIN_SHA="74af139fc6f9b039e50e5b860597881e19a2901c126a2ba301173cf784459269"
+ACTUAL_LFS_BIN_SHA="$(shasum -a 256 "$GIT_LFS_DIR/git-lfs" | awk '{print $1}')"
+if [[ "$ACTUAL_LFS_BIN_SHA" != "$EXPECTED_LFS_BIN_SHA" ]]; then
+  echo "Git LFS binary SHA-256 mismatch: expected $EXPECTED_LFS_BIN_SHA, got $ACTUAL_LFS_BIN_SHA" >&2
+  exit 2
+fi
+
 export OPENMONTAGE_DIR OPENMONTAGE_PROJECTS_DIR P0_EVIDENCE_PATH P0_RUN_ID
 export PATH="$GIT_LFS_DIR:$PATH"
 export PYTHONPATH="$OPENMONTAGE_DIR${PYTHONPATH:+:$PYTHONPATH}"

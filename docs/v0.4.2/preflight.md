@@ -4,6 +4,23 @@ P0-0 native round-trip ran on 2026-12-19 against an independent OpenMontage chec
 
 Redacted machine evidence: [preflight-evidence.json](preflight-evidence.json). Re-run with `scripts/preflight/om-roundtrip.sh` after setting the isolated paths below.
 
+## Setup before rerun
+
+The round-trip script does not clone OpenMontage or download Git LFS. Those artifacts must already exist beside the VideoFlow checkout:
+
+| Path | Requirement |
+|---|---|
+| `../p0-0/OpenMontage` | Independent checkout whose `HEAD` is exactly `f8caaff1a75e4ebd231748890d311dd7bed89e41` |
+| `../p0-0/.venv` | Isolated CPython with `jsonschema`; expose it as `$OPENMONTAGE_DIR/.venv` |
+| `../p0-0/tools/git-lfs-3.8.1/git-lfs` | Official v3.8.1 darwin-arm64 binary |
+
+`scripts/preflight/om-roundtrip.sh` now refuses to run unless:
+
+1. `git -C "$OPENMONTAGE_DIR" rev-parse HEAD` equals the full pin `f8caaff1a75e4ebd231748890d311dd7bed89e41`
+2. The isolated `git-lfs` binary SHA-256 equals `74af139fc6f9b039e50e5b860597881e19a2901c126a2ba301173cf784459269`
+
+Keep `~/code/OpenMontage` untouched. Do not install Git LFS system-wide or write global `filter.lfs` config.
+
 ## Result
 
 Native `research` → `proposal` advanced on `animated-explainer` v2.0 when the production writer recorded `human_approved=True` after an `approval_policy` decision. The native writer still rejects a gated `completed` write without that flag. A generic continue does not complete the gate.

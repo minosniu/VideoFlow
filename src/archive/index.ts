@@ -5,3 +5,4 @@ export * from './status.js';
 export * from './export-guard.js';
 export * from './native.js';
 export * from './digest.js';
+export * from './identity.js';

@@ -7,10 +7,8 @@ import { BlockedError } from '../errors.js';
 import {
   commitSnapshot,
   currentBranch,
-  gitBlobId,
   headSha,
   isLfsPath,
-  sha256File,
   stagePaths,
   verifyLfsPath,
 } from '../git/index.js';
@@ -23,6 +21,8 @@ import {
 } from '../state/index.js';
 import { digestPaths } from './digest.js';
 import { verifyPublishBundle } from './export-guard.js';
+import { buildScenePlanIdentity, identityRel } from './identity.js';
+import { buildStageEvents } from '../relations/events.js';
 import {
   assertNoNativeWrites,
   snapshotNativeFiles,
@@ -70,44 +70,6 @@ export interface ArchiveResult {
 
 function stageRecordRel(runId: string): string {
   return `videoflow/stages/${runId}.json`;
-}
-
-function buildEvents(
-  repoDir: string,
-  runId: string,
-  paths: string[],
-  provided?: StageEvent[],
-): StageEvent[] {
-  if (provided && provided.length > 0) {
-    return provided;
-  }
-  return paths
-    .filter((rel) => !rel.startsWith('videoflow/'))
-    .map((rel, index) => {
-      const abs = path.join(repoDir, rel);
-      const event: StageEvent = {
-        eventId: `${runId}:file-${index + 1}`,
-        action: 'import',
-        inputs: [],
-        path: rel,
-        evidence: [rel],
-      };
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        if (isLfsPath(rel)) {
-          const digest = sha256File(abs);
-          event.content = { storage: 'lfs', oid: `sha256:${digest.oid}`, bytes: digest.bytes };
-          event.action = 'generate';
-        } else {
-          const bytes = fs.statSync(abs).size;
-          event.content = {
-            storage: 'git',
-            blobId: gitBlobId(repoDir, rel),
-            bytes,
-          };
-        }
-      }
-      return event;
-    });
 }
 
 export function archiveStage(options: ArchiveOptions): ArchiveResult {
@@ -186,7 +148,19 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
     }
 
     const stageRel = stageRecordRel(options.runId);
-    const allowed = new Set([...manifest, stageRel]);
+    const extraRecords: string[] = [];
+    if (options.stage === 'scene_plan') {
+      const identity = buildScenePlanIdentity({
+        repoDir: options.repoDir,
+        projectId: options.projectId,
+        changeId: options.changeId,
+        runId: options.runId,
+      });
+      const identityPath = identityRel(options.changeId, options.runId);
+      writeJsonDurable(path.join(options.repoDir, identityPath), identity);
+      extraRecords.push(identityPath);
+    }
+    const allowed = new Set([...manifest, stageRel, ...extraRecords]);
     const unexpected = unexpectedChanges(options.repoDir, allowed, options.env);
     if (unexpected.length > 0) {
       throw new BlockedError(
@@ -224,7 +198,15 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
       runId: options.runId,
       retryCount: options.retryCount ?? 0,
       baseSha: options.baseSha,
-      events: buildEvents(options.repoDir, options.runId, manifest, options.events),
+      events: buildStageEvents({
+        repoDir: options.repoDir,
+        runId: options.runId,
+        stage: options.stage,
+        changeId: options.changeId,
+        paths: manifest,
+        provided: options.events,
+        env: options.env,
+      }),
     });
     writeJsonDurable(path.join(options.repoDir, stageRel), record);
 

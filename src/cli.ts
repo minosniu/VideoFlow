@@ -22,6 +22,8 @@ import { redactValue, validateReceipt } from './contract/index.js';
 import { runOpenMontagePreflight, resolveOpenMontageRevision, computeManifestDigest } from './openmontage.js';
 import { createRelease, verifyRelease } from './release/index.js';
 import { restoreCheck } from './release/restore.js';
+import { measureCoverage } from './relations/coverage.js';
+import { listAssets, tracePath, type AssetRelationFilter } from './relations/query.js';
 import {
   assertHomeOutsideRepo,
   defaultHomeDir,
@@ -68,10 +70,7 @@ export interface CliResult {
   stderr: string;
 }
 
-const RESERVED_COMMANDS = new Set([
-  'trace',
-  'assets',
-]);
+const RESERVED_COMMANDS = new Set<string>();
 
 const REMOVED_COMMANDS = new Set([
   'run',
@@ -122,7 +121,7 @@ Usage:
   vf release create --repo <project> --project <id> --release <id> --request <id> --at <sha> --final-path <rel> [--json]
   vf release verify --repo <project> --release <id> [--json]
   vf trace --repo <project> --at <snapshotSha|V1> --path <rel> [--json]
-  vf assets --repo <project> --at <snapshotSha|V1> [--json]
+  vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation produced|imported|used|derived] [--coverage] [--json]
   vf restore-check --repo <project> --at <sha> --dest <dir> [--json]
   vf contract check --repo <project> [--json]
   vf contract check --fixture <dir> [--json]
@@ -165,6 +164,8 @@ interface ParsedCli {
     op?: string;
     tool?: string;
     allowV1?: boolean;
+    relation?: string;
+    coverage?: boolean;
   };
 }
 
@@ -193,6 +194,10 @@ export function parseArgs(argv: string[]): ParsedCli {
       flags.allowV1 = true;
       continue;
     }
+    if (arg === '--coverage') {
+      flags.coverage = true;
+      continue;
+    }
     const valueFlags: Record<string, keyof ParsedCli['flags']> = {
       '--repo': 'repo',
       '--fixture': 'fixture',
@@ -219,6 +224,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--dest': 'dest',
       '--op': 'op',
       '--tool': 'tool',
+      '--relation': 'relation',
     };
     if (arg in valueFlags) {
       const value = argv[i + 1];
@@ -547,6 +553,59 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       return {
         exitCode: 0,
         stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : 'restore ok\n',
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'trace') {
+      const result = tracePath({
+        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        at: requireFlag(parsed.flags.at, '--at'),
+        path: requireFlag(parsed.flags.path, '--path'),
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.snapshotSha}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'assets') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const at = requireFlag(parsed.flags.at, '--at');
+      if (parsed.flags.coverage) {
+        const snapshotSha = /^[0-9a-f]{40}$/.test(at)
+          ? at
+          : verifyRelease({ repoDir: repo, releaseId: at, env }).snapshotSha;
+        const report = measureCoverage(repo, snapshotSha, env);
+        return {
+          exitCode: report.ratio === 1 ? 0 : EXIT_CODE.BLOCKED,
+          stdout: parsed.flags.json ? printJson({ format: 1, ...report }) : `${report.ratio}\n`,
+          stderr: report.ratio === 1 ? '' : `BLOCKED COVERAGE_INCOMPLETE: ${report.missing.join(', ')}\n`,
+        };
+      }
+      const relation = parsed.flags.relation as AssetRelationFilter | undefined;
+      if (
+        relation !== undefined &&
+        !['produced', 'imported', 'used', 'derived'].includes(relation)
+      ) {
+        throw new VideoFlowError(
+          'vf assets --relation must be produced, imported, used, or derived.',
+          EXIT_CODE.VALIDATION,
+          'VALIDATION',
+        );
+      }
+      const result = listAssets({
+        repoDir: repo,
+        at,
+        stage: parsed.flags.stage,
+        relation,
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
         stderr: '',
       };
     }

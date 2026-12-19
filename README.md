@@ -26,10 +26,10 @@ vf release create --repo <project> --project <id> --release <id> --request <id> 
 vf release verify --repo <project> --release <id>
 vf restore-check --repo <project> --at <sha> --dest <dir> --json
 vf trace --repo <project> --at <snapshotSha> --path <rel> --json
-vf assets --repo <project> --at <snapshotSha> --json
+vf assets --repo <project> --at <snapshotSha> [--stage <stage>] [--relation produced|imported|used|derived] [--coverage] --json
 ```
 
-`trace` and `assets` stay reserved for the later query phase. P0-2 refuses the real release ID `V1` unless `--allow-v1` is set.
+P0-2 refuses the real release ID `V1` unless `--allow-v1` is set.
 
 ## Requirements
 

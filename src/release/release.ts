@@ -15,6 +15,7 @@ import { acquireWriteLock, releaseWriteLock } from '../state/index.js';
 import { digestDirectory } from '../archive/digest.js';
 import { readAuthorizations } from '../archive/native.js';
 import { restoreCheck } from './restore.js';
+import { assertFullCoverage } from '../relations/coverage.js';
 
 export interface ReleaseCreateOptions {
   repoDir: string;
@@ -118,6 +119,7 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       env: options.env,
     });
     fs.rmSync(restoreDir, { recursive: true, force: true });
+    assertFullCoverage(options.repoDir, options.snapshotSha, options.env);
 
     const body = validateReleaseBody({
       format: 1,
