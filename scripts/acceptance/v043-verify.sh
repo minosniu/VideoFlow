@@ -46,9 +46,16 @@ for TAG in $TAGS; do
   BODY="$(git -C "$REPO" tag -l --format='%(contents)' "$TAG")"
   FINAL_PATH="$(node -e 'const s=process.argv[1]; const i=s.indexOf("{"); if(i<0) process.exit(1); const j=JSON.parse(s.slice(i)); process.stdout.write(j.finalPath||"");' "$BODY" 2>/dev/null || true)"
   FINAL_SHA="$(node -e 'const s=process.argv[1]; const i=s.indexOf("{"); if(i<0) process.exit(1); const j=JSON.parse(s.slice(i)); process.stdout.write(j.finalSha256||"");' "$BODY" 2>/dev/null || true)"
+  if ! command -v ffprobe >/dev/null 2>&1; then
+    echo "ACCEPTANCE_FAIL: ffprobe is required to measure duration for $TAG" >&2
+    exit 1
+  fi
   DURATION="unknown"
-  if [[ -n "$FINAL_PATH" && -f "$REPO/$FINAL_PATH" ]] && command -v ffprobe >/dev/null 2>&1; then
-    DURATION="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$REPO/$FINAL_PATH" 2>/dev/null || echo "unknown")"
+  if [[ -n "$FINAL_PATH" && -f "$REPO/$FINAL_PATH" ]]; then
+    DURATION="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$REPO/$FINAL_PATH")" || {
+      echo "ACCEPTANCE_FAIL: ffprobe failed for $FINAL_PATH" >&2
+      exit 1
+    }
   fi
   echo "${TAG},${SHA},${FINAL_PATH},${FINAL_SHA},${DURATION}" >>"$OUT/digests.csv"
 

@@ -371,7 +371,21 @@ NEG_REPO="$NEG_ROOT/repo"
 git clone --no-local "$REPO" "$NEG_REPO" >/dev/null 2>"$WORKDIR_JSON/lfs-clone.log"
 if [[ -d "$REPO/.git/lfs" ]]; then
   mkdir -p "$NEG_REPO/.git/lfs"
-  cp -R "$REPO/.git/lfs/." "$NEG_REPO/.git/lfs/"
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const [src, dst] = process.argv.slice(1);
+    function copyMissing(from, to) {
+      fs.mkdirSync(to, { recursive: true });
+      for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+        const s = path.join(from, entry.name);
+        const d = path.join(to, entry.name);
+        if (entry.isDirectory()) copyMissing(s, d);
+        else if (!fs.existsSync(d)) fs.copyFileSync(s, d);
+      }
+    }
+    copyMissing(src, dst);
+  ' "$REPO/.git/lfs" "$NEG_REPO/.git/lfs"
 fi
 git -C "$NEG_REPO" lfs install --local >/dev/null
 OID="$(node -e '
