@@ -304,12 +304,27 @@ node dist/cli.js gui --project sky-demo --port 0
 
 **3 · `assets`（人工门控 `gate: human`，批准时生成快照 `gate:assets`）**
 
-```text
-只做 assets。读两份脚本，按 ID 逐镜执行，已有合格素材复用。创建 assets/audio、assets/generated、assets/subtitles。设 id 为 scene_01 至 scene_03，text 为对应 narration。用下面的命令生成音频和示意图。按分镜改变 drawbox 参数，第一镜画太阳和白光，第二镜加散向多方的蓝光，第三镜画蓝天与绿色地面。任一旁白超过 10 秒就停止并报告，禁止截断。用 Node 的 fs.writeFileSync 写 assets/subtitles/captions.srt，三段编号从 1 开始，时间按 0、10、20 秒起，到各段旁白结束，格式 HH:MM:SS,mmm，字幕取 subtitle，段间空行。写 metadata/asset_manifest.json，记录每镜 ID、相对路径、实测时长和 SRT 路径。检查解码，不自行批准。
+批准 `gate:script` 后、在网页点击 **Run** 执行 `assets` 前，先在**终端 B**（沙箱外宿主机环境）运行以下命令生成 3 段旁白 WAV（macOS `say` 需要访问系统语音服务，在 Codex `workspace-write` 沙箱内会被系统拦截；临时 AIFF 放在 `${TMPDIR:-/tmp}` 以免污染 `assets/audio/`）：
 
-say -v Tingting -o "$id.aiff" "$text"
-ffmpeg -n -i "$id.aiff" -ar 48000 -ac 1 "assets/audio/$id.wav"
+```sh
+cd "$VIDEOFLOW_HOME/projects/sky-codex"
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
+mkdir -p assets/audio
+node -e 'for (const s of JSON.parse(require("fs").readFileSync("metadata/script.json","utf8"))) console.log(s.id + "\t" + s.narration)' |
+while IFS=$'\t' read -r id text; do
+  say -v Tingting -o "${TMPDIR:-/tmp}/$id.aiff" "$text" &&
+  ffmpeg -n -loglevel error -i "${TMPDIR:-/tmp}/$id.aiff" -ar 48000 -ac 1 "assets/audio/$id.wav" &&
+  echo "$id $(ffprobe -v error -show_entries format=duration -of csv=p=0 "assets/audio/$id.wav")s"
+done
+```
+
+确认终端 B 输出 3 段有效时长（均小于 10 秒）后，再将下方提示词复制到网页 **Web runner** 中执行 `assets`：
+
+```text
+只做 assets。读两份脚本，按 ID 逐镜执行，已有合格素材复用。assets/audio/scene_01.wav 至 scene_03.wav 已在宿主机生成，禁止运行 say；只用 ffprobe 和 ffmpeg 逐一校验这三段 WAV 存在、非空、可正常解码且时长小于 10 秒，若任一缺失、为空或超过 10 秒就立即停止并报告，禁止截断或伪造。创建 assets/generated、assets/subtitles。设 id 为 scene_01 至 scene_03，用下面的命令生成三张示意图并按分镜改变 drawbox 参数：第一镜画太阳和白光，第二镜加散向多方的蓝光，第三镜画蓝天与绿色地面。用 Node 的 fs.writeFileSync 写 assets/subtitles/captions.srt，三段编号从 1 开始，时间按 0、10、20 秒起，到各段旁白实测时长结束，格式 HH:MM:SS,mmm，字幕取 subtitle，段间空行。写 metadata/asset_manifest.json，记录每镜 ID、相对路径、实测时长和 SRT 路径。检查解码，不自行批准。
+
 ffprobe -v error -show_entries format=duration -of csv=p=0 "assets/audio/$id.wav"
+ffmpeg -v error -xerror -i "assets/audio/$id.wav" -f null -
 ffmpeg -n -f lavfi -i "color=c=skyblue:s=1280x720,drawbox=x=120:y=90:w=120:h=120:color=yellow:t=fill" -frames:v 1 "assets/generated/$id.png"
 ```
 
