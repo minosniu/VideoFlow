@@ -24,6 +24,7 @@ import { verifyPublishBundle } from './export-guard.js';
 import { buildScenePlanIdentity, identityRel } from './identity.js';
 import { buildStageEvents } from '../relations/events.js';
 import { verifyStageAuthorization } from './approval.js';
+import { assertReworkGate } from './rework.js';
 import { assertWorktreeReceiptProviders, listAllWorktreeReceipts } from './providers.js';
 import {
   assertNoNativeWrites,
@@ -122,6 +123,16 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
     }
 
     const checkpoint = verifyNativeCheckpoint(options.repoDir, options.stage);
+    assertReworkGate({
+      repoDir: options.repoDir,
+      changeId: options.changeId,
+      stage: options.stage,
+      checkpointMetadata:
+        checkpoint.metadata && typeof checkpoint.metadata === 'object'
+          ? (checkpoint.metadata as Record<string, unknown>)
+          : undefined,
+      referencedPaths: manifest.map((p) => ({ path: p })),
+    });
     verifyStageAuthorization(options.repoDir, options.stage, checkpoint);
     if (checkpoint.project_id !== undefined && checkpoint.project_id !== options.projectId) {
       throw new BlockedError(

@@ -42,10 +42,10 @@ Next: <continue|new-attempt|retry|pause|release>
 
 Decision table:
 - **Continue** the current attempt: reuse the existing worktree and `generation`.
-- **New attempt** from a release: create an isolated worktree branched from the target release SHA (via `startAttempt`).
+- **New attempt** from a release: `vf attempt start --repo <main> --project <id> --attempt <id> --from <Vn|sha> --task <taskId> --issue <ref> --requirement-file <file>`.
 - **Retry** an interrupted save/archive: keep `taskId`, `attemptId`, `branch`, and increase `retryCount` only.
-- **Pause / abandon**: mark the attempt paused or abandoned (keeps branch and worktree for audit).
-- **Release**: `vf release create --release auto` after explicit user approval bound to `snapshotSha` and `finalSha256`.
+- **Pause / abandon**: `vf attempt pause --project <id> --attempt <id>` or `vf attempt abandon --project <id> --attempt <id>` (keeps branch and worktree for audit).
+- **Release**: `vf release create --repo <ws> --project <id> --release auto --request <id> --at <sha> --final-path <rel> --approval-file <approval.json>` after explicit user approval bound to `snapshotSha` and `finalSha256`.
 
 Production rework rules:
 - Set `OPENMONTAGE_PROJECTS_DIR=<attempt root>` for each task.
