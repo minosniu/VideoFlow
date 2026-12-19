@@ -102,8 +102,15 @@ test('AC-T8: real Git LFS tracked final retains OID and sha256 across V4->V1->V3
     const pointer = parseLfsPointer(showFileAt(repoDir, shas[tag]!, 'exports/final.mp4'));
     assert.ok(pointer, `expected LFS pointer at ${tag}`);
     assert.equal(pointer.oid, oids[tag]);
+    // Verify restored real bytes match OID (not a pointer)
+    const objPath = path.join(repoDir, '.git', 'lfs', 'objects', pointer.oid.slice(0, 2), pointer.oid.slice(2, 4), pointer.oid);
+    assert.equal(fs.existsSync(objPath), true, `expected LFS object for ${tag}`);
+    assert.equal(sha256File(objPath).oid, oids[tag]);
+    const headText = fs.readFileSync(objPath, 'utf8');
+    assert.equal(headText.startsWith('version https://git-lfs.github.com/spec/v1'), false);
   }
   assert.equal(isAncestor(repoDir, shas.V1!, shas.V4!), true);
+  assert.notEqual(shas.V4, shas.V1);
   assert.equal(forEachRef(repoDir), refsBefore);
 });
 
