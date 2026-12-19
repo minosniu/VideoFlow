@@ -348,6 +348,11 @@ fi
 if ! grep -q 'RESTORE_MISSING\|missing' "$WORKDIR_JSON/lfs-missing.err"; then
   fail "missing LFS object did not report missing media"
 fi
+if ! grep -qF "$FINAL_REL" "$WORKDIR_JSON/lfs-missing.err" \
+  && ! grep -qF "$FINAL_REL" "$WORKDIR_JSON/lfs-missing.json" \
+  && ! grep -qF "$OID" "$WORKDIR_JSON/lfs-missing.err"; then
+  fail "missing LFS object did not identify the missing path or OID: $FINAL_REL ($OID)"
+fi
 if [[ -f "$NEG_DEST/$FINAL_REL" ]]; then
   if head -c 80 "$NEG_DEST/$FINAL_REL" | grep -q 'version https://git-lfs.github.com/spec/v1'; then
     : # pointer left in place is acceptable only if restore-check already failed

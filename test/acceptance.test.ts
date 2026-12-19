@@ -90,6 +90,7 @@ describe('P0-5 read-only acceptance script', () => {
     const placeholder = buildFixture(['--placeholder-mp4']);
     const placeholderResult = verify(placeholder.repo, placeholder.releaseId, emptyDest('vf-accept-placeholder-'));
     assert.notEqual(placeholderResult.status, 0);
+    assert.match(placeholderResult.stderr, /ACCEPTANCE_FAIL: (ffprobe found no (video|audio) stream|full decode failed|full decode produced error output)/);
 
     const missingLfs = buildFixture();
     const objects = path.join(missingLfs.repo, '.git', 'lfs', 'objects');
@@ -106,14 +107,17 @@ describe('P0-5 read-only acceptance script', () => {
     fs.rmSync(found[0]!);
     const missingResult = verify(missingLfs.repo, missingLfs.releaseId, emptyDest('vf-accept-lfs-miss-'));
     assert.notEqual(missingResult.status, 0);
+    assert.match(missingResult.stderr, /ACCEPTANCE_FAIL: restore-check (failed|reported missing media)/);
 
     const cut = buildFixture(['--cut-narration']);
     const cutResult = verify(cut.repo, cut.releaseId, emptyDest('vf-accept-cut-'));
     assert.notEqual(cutResult.status, 0);
+    assert.match(cutResult.stderr, /ACCEPTANCE_FAIL: duration, frame, audio, or narration checks failed/);
 
     const sped = buildFixture(['--sped-narration']);
     const spedResult = verify(sped.repo, sped.releaseId, emptyDest('vf-accept-sped-'));
     assert.notEqual(spedResult.status, 0);
+    assert.match(spedResult.stderr, /ACCEPTANCE_FAIL: duration, frame, audio, or narration checks failed/);
   });
 
   it('lists the V9 sample from a new Git/LFS root without the original worktree', () => {
