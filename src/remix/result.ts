@@ -15,6 +15,7 @@ export interface RemixResultRecord {
   format: 1;
   planId: string;
   resultId: string;
+  derivedMixOid?: string;
   entries: RemixResultEntry[];
   recordedAt: string;
 }
@@ -30,6 +31,7 @@ export function recordRemixResult(options: {
   repoDir: string;
   planId: string;
   resultId: string;
+  derivedMixOid?: string;
   entries: RemixResultEntry[];
 }): { recordPath: string; record: RemixResultRecord } {
   const recordRel = `videoflow/remixes/${options.planId}/results/${options.resultId}.json`;
@@ -38,6 +40,7 @@ export function recordRemixResult(options: {
     format: 1,
     planId: options.planId,
     resultId: options.resultId,
+    ...(options.derivedMixOid ? { derivedMixOid: options.derivedMixOid } : {}),
     entries: options.entries,
     recordedAt: new Date().toISOString(),
   };

@@ -26,6 +26,8 @@ export interface RemixApplyResult {
   patchedFiles: string[];
   reworkTodo: string[];
   protectedRefs: string[];
+  sourceLfsRetention: Array<{ sourceSha: string; sourcePath: string; blobId?: string }>;
+  changeRecordPath: string;
   recordPath: string;
   deduplicated: boolean;
   appliedAt: string;
@@ -210,6 +212,31 @@ export function applyRemix(options: {
       break;
     }
 
+    // Build source LFS retention list (T7)
+    const sourceLfsRetention = plan.selections
+      .filter((s) => !s.inherited)
+      .map((s) => ({
+        sourceSha: s.sourceSha,
+        sourcePath: s.sourcePath,
+        ...(s.blobId ? { blobId: s.blobId } : {}),
+      }));
+
+    // Write linked change record into videoflow/changes/ (T6)
+    const changeRecordRel = `videoflow/changes/${plan.planId}.json`;
+    const changeRecordAbs = path.join(repoDir, changeRecordRel);
+    fileBackups.set(changeRecordAbs, fs.existsSync(changeRecordAbs) ? fs.readFileSync(changeRecordAbs) : null);
+    writeJsonAtomic(changeRecordAbs, {
+      format: 1,
+      projectId: plan.projectId,
+      changeId: plan.planId,
+      planId: plan.planId,
+      baseSha: plan.baseSha,
+      reason: `remix apply for ${plan.planId}`,
+      reworkTodo: plan.rebuildScope,
+      createdAt: new Date().toISOString(),
+    });
+    patchedFiles.push(changeRecordRel);
+
     // Write remix record into repo
     const recordRel = `videoflow/remixes/${plan.planId}.json`;
     const recordAbs = path.join(repoDir, recordRel);
@@ -225,6 +252,8 @@ export function applyRemix(options: {
       patchedFiles,
       reworkTodo: plan.rebuildScope,
       protectedRefs: [...createdRefs],
+      sourceLfsRetention,
+      changeRecordPath: changeRecordRel,
       recordPath: recordRel,
       deduplicated: false,
       appliedAt: new Date().toISOString(),
