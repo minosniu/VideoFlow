@@ -19,6 +19,21 @@ function stageRank(stage: string): number {
   return idx === -1 ? STAGE_ORDER.length : idx;
 }
 
+export function readReverifiedStages(repoDir: string, changeId: string): Set<string> {
+  const dir = path.join(repoDir, 'videoflow', 'stages', changeId);
+  const done = new Set<string>();
+  if (!fs.existsSync(dir)) {
+    return done;
+  }
+  for (const name of fs.readdirSync(dir)) {
+    const match = /^reverify-(.+)\.json$/.exec(name);
+    if (match && match[1]) {
+      done.add(match[1]);
+    }
+  }
+  return done;
+}
+
 export interface ReworkNextResult {
   changeId: string;
   next: ChangeTodoItem | null;
@@ -41,7 +56,10 @@ export function reworkNext(options: {
       `BLOCKED CHANGE_NOT_FOUND: ${options.changeId}`,
     );
   }
-  const done = options.completedStages ?? new Set<string>();
+  const done = new Set<string>([
+    ...(options.completedStages ?? []),
+    ...readReverifiedStages(options.repoDir, options.changeId),
+  ]);
   const remaining = (change.todo ?? [])
     .filter((item) => item.action !== 'reuse' && !item.done && !done.has(item.stage))
     .sort((a, b) => stageRank(a.stage) - stageRank(b.stage));
@@ -71,7 +89,10 @@ export function assertReworkGate(options: {
   if (change === null) {
     return;
   }
-  const done = options.completedStages ?? new Set<string>();
+  const done = new Set<string>([
+    ...(options.completedStages ?? []),
+    ...readReverifiedStages(options.repoDir, options.changeId),
+  ]);
   const earlierUnresolved = (change.todo ?? []).find(
     (item) =>
       item.action !== 'reuse' &&

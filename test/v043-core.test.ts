@@ -231,3 +231,38 @@ test('AC-T5/T6: impact analysis, change begin idempotency, and rework gate block
   assert.equal(fs.existsSync(rev.path), true);
   assert.equal(headSha(repoDir), baseSha);
 });
+
+test('ISSUE-111: reworkReverify advances reworkNext and assertReworkGate from scene_plan to assets', () => {
+  const { repoDir } = makeSeedRepo();
+  beginChange({
+    repoDir,
+    projectId: 'sky-blue-109',
+    attemptId: 'att-v2',
+    changeId: 'v2-111',
+    taskId: 'task-111',
+    plan: {
+      planSummary: 'Rework scene_plan then assets',
+      todo: [
+        { stage: 'scene_plan', action: 'modify', reason: 'update scene plan' },
+        { stage: 'assets', action: 'modify', reason: 'update assets' },
+      ],
+    },
+  });
+
+  const before = reworkNext({ repoDir, changeId: 'v2-111' });
+  assert.equal(before.next?.stage, 'scene_plan');
+
+  reworkReverify({
+    repoDir,
+    projectId: 'sky-blue-109',
+    changeId: 'v2-111',
+    stage: 'scene_plan',
+    evidence: '53a46332a8cdb4d315b57224101b65c873bbaf5c',
+  });
+
+  const after = reworkNext({ repoDir, changeId: 'v2-111' });
+  assert.equal(after.next?.stage, 'assets');
+  assert.doesNotThrow(() =>
+    assertReworkGate({ repoDir, changeId: 'v2-111', stage: 'assets' }),
+  );
+});
