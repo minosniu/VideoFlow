@@ -27,6 +27,7 @@ export interface RemixApplyResult {
   requestId: string;
   planDigest: string;
   baseSha: string;
+  snapshotSha?: string;
   patchedFiles: string[];
   copiedAssets: Array<{ path: string; sha256: string; sourceSha: string }>;
   reworkTodo: string[];
@@ -201,13 +202,42 @@ export function applyRemix(options: {
         maxBuffer: 64 * 1024 * 1024,
         env: { ...process.env, ...env },
       });
-      const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
+      const maybeText = bytes.length < 256 ? bytes.toString('utf8') : '';
+      const ptrMatch = maybeText.startsWith('version https://git-lfs.github.com/spec/v1')
+        ? maybeText.match(/^oid sha256:([0-9a-f]{64})$/m)
+        : null;
+      const expectedSha256 = ptrMatch
+        ? ptrMatch[1]!
+        : createHash('sha256').update(bytes).digest('hex');
       const targetAbs = path.join(repoDir, sel.sourcePath);
       if (!fileBackups.has(targetAbs)) {
         fileBackups.set(targetAbs, fs.existsSync(targetAbs) ? fs.readFileSync(targetAbs) : null);
       }
       fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
-      fs.writeFileSync(targetAbs, bytes);
+      if (ptrMatch) {
+        const rawCommonDir = gitStdout(['rev-parse', '--git-common-dir'], { cwd: repoDir, env });
+        const commonDir = path.isAbsolute(rawCommonDir)
+          ? rawCommonDir
+          : path.resolve(repoDir, rawCommonDir);
+        const lfsObj = path.join(
+          commonDir,
+          'lfs',
+          'objects',
+          expectedSha256.slice(0, 2),
+          expectedSha256.slice(2, 4),
+          expectedSha256,
+        );
+        if (!fs.existsSync(lfsObj)) {
+          throw new BlockedError(
+            'LFS_MISSING',
+            [sel.sourcePath, expectedSha256],
+            `BLOCKED LFS_MISSING: LFS object ${expectedSha256} for ${sel.sourcePath} not found`,
+          );
+        }
+        fs.copyFileSync(lfsObj, targetAbs);
+      } else {
+        fs.writeFileSync(targetAbs, bytes);
+      }
       const actualSha256 = createHash('sha256').update(fs.readFileSync(targetAbs)).digest('hex');
       if (actualSha256 !== expectedSha256) {
         throw new BlockedError(
@@ -253,25 +283,42 @@ export function applyRemix(options: {
       break;
     }
 
-    // 3. Per-object patch of edit_decisions.json when present using mapped start_seconds (never hardcoded i * 10)
+    // 3. Per-object patch of edit_decisions.json (cuts[] + mapped narration start_seconds, never hardcoded i * 10)
     const narrationSel = plan.selections.find((s) => s.kind === 'fullNarration' || s.kind === 'shotNarration');
     const segById = new Map((narrationSel?.narrationSegments ?? []).map((s) => [s.id, s]));
     for (const edRel of ['artifacts/edit_decisions.json', 'edit_decisions.json']) {
       const edAbs = path.join(repoDir, edRel);
       if (!fs.existsSync(edAbs)) continue;
       const ed = JSON.parse(fs.readFileSync(edAbs, 'utf8')) as {
+        cuts?: Array<Record<string, unknown>>;
         audio?: { narration?: { segments?: Array<Record<string, unknown>> } };
         [k: string]: unknown;
       };
+      let edChanged = false;
+      if (Array.isArray(ed.cuts)) {
+        for (const cut of ed.cuts) {
+          const sid = typeof cut.scene_id === 'string' ? cut.scene_id : '';
+          const sel = plan.selections.find(
+            (s) => s.kind === 'shotClip' && !s.inherited && s.target === sid,
+          );
+          if (sel) {
+            cut.path = sel.sourcePath;
+            edChanged = true;
+          }
+        }
+      }
       if (narrationSel?.narrationSegments && Array.isArray(ed.audio?.narration?.segments)) {
-        fileBackups.set(edAbs, fs.readFileSync(edAbs));
         ed.audio!.narration!.segments.forEach((seg, i) => {
           const id = typeof seg.id === 'string' ? seg.id : '';
           const mapped = segById.get(id) ?? narrationSel.narrationSegments![i];
           if (mapped) {
             seg.start_seconds = mapped.startSeconds;
+            edChanged = true;
           }
         });
+      }
+      if (edChanged) {
+        fileBackups.set(edAbs, fs.readFileSync(edAbs));
         writeJsonAtomic(edAbs, ed);
         patchedFiles.push(edRel);
       }
@@ -355,12 +402,19 @@ export function applyRemix(options: {
     });
     writeJsonAtomic(reqPath, result);
 
-    // 8. Atomically update active workspace record
+    // 8. Commit the applied attempt changes
+    runGit(['add', '--', ...patchedFiles], { cwd: repoDir, env });
+    runGit(['commit', '-m', `remix: apply ${plan.planId} (${attemptId})`], { cwd: repoDir, env });
+    const snapshotSha = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env });
+    result.snapshotSha = snapshotSha;
+    writeJsonAtomic(reqPath, result);
+
+    // 9. Atomically update active workspace record
     writeJsonAtomic(activeWorkspacePath(homeDir, plan.projectId), {
       format: 1,
       projectId: plan.projectId,
       mode: 'writable',
-      snapshotSha: plan.baseSha,
+      snapshotSha,
       ref: attemptId,
       worktreeDir: repoDir,
       generation: currentGen,

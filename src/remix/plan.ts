@@ -156,7 +156,15 @@ export function planRemix(options: {
           sel.sourceSelector ?? { logicalSceneId: sel.target },
           env,
         );
-        const sourcePath = scene.thumbnailPath ?? scene.path;
+        let sourcePath = scene.thumbnailPath ?? scene.path;
+        if (sel.kind === 'shotClip') {
+          const sp = readJsonAtSafe(repoDir, sourceSha, ['artifacts/scene_plan.json', 'scene_plan.json'], env);
+          const scenes = Array.isArray(sp?.data.scenes) ? (sp!.data.scenes as Array<Record<string, unknown>>) : [];
+          const hit = scenes.find((sc) => sc.id === scene.nativeSceneId || sc.logical_scene_id === scene.logicalSceneId);
+          if (hit && typeof hit.clip === 'string') {
+            sourcePath = hit.clip;
+          }
+        }
         const blobId = getBlobId(repoDir, sourceSha, sourcePath, env);
         selections.push({
           index,
@@ -186,8 +194,19 @@ export function planRemix(options: {
 
     if (sel.kind === 'fullNarration' || sel.kind === 'shotNarration') {
       const manifest = readJsonAtSafe(repoDir, sourceSha, ['artifacts/asset_manifest.json', 'asset_manifest.json'], env);
-      const assets = (manifest?.data.assets ?? {}) as Record<string, unknown>;
-      const narration = Array.isArray(assets.narration) ? (assets.narration as Array<Record<string, unknown>>) : [];
+      const rawAssets = manifest?.data.assets;
+      let narration: Array<Record<string, unknown>> = [];
+      if (Array.isArray(rawAssets)) {
+        narration = (rawAssets as Array<Record<string, unknown>>).filter((a) => a.type === 'narration');
+      } else if (rawAssets && typeof rawAssets === 'object') {
+        const obj = rawAssets as Record<string, unknown>;
+        if (Array.isArray(obj.narration)) narration = obj.narration as Array<Record<string, unknown>>;
+      }
+      if (narration.length === 0) {
+        const ed = readJsonAtSafe(repoDir, sourceSha, ['artifacts/edit_decisions.json', 'edit_decisions.json'], env);
+        const segs = (ed?.data.audio as { narration?: { segments?: unknown } } | undefined)?.narration?.segments;
+        if (Array.isArray(segs)) narration = segs as Array<Record<string, unknown>>;
+      }
       if (!manifest || narration.length === 0) {
         blockers.push({
           code: 'MISSING_FILE',
@@ -240,8 +259,14 @@ export function planRemix(options: {
 
     if (sel.kind === 'music') {
       const manifest = readJsonAtSafe(repoDir, sourceSha, ['artifacts/asset_manifest.json', 'asset_manifest.json'], env);
-      const assets = (manifest?.data.assets ?? {}) as Record<string, unknown>;
-      const music = (assets.music ?? null) as Record<string, unknown> | null;
+      const rawAssets = manifest?.data.assets;
+      let music: Record<string, unknown> | null = null;
+      if (Array.isArray(rawAssets)) {
+        music = ((rawAssets as Array<Record<string, unknown>>).find((a) => a.type === 'music') ?? null);
+      } else if (rawAssets && typeof rawAssets === 'object') {
+        const obj = rawAssets as Record<string, unknown>;
+        music = (obj.music ?? null) as Record<string, unknown> | null;
+      }
       if (!manifest || !music || typeof music.path !== 'string') {
         blockers.push({
           code: 'MISSING_FILE',
