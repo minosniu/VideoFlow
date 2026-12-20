@@ -56,3 +56,100 @@ Validate native artifacts only with `$OPENMONTAGE_DIR/schemas/`. Do not copy sch
 ## Existing projects
 
 v0.4.1 `.vf` project directories and any existing CAS object stores are left untouched. New work uses Git and Git LFS.
+
+## Cross-version Remix Workflow (`vf remix`)
+
+End-to-end CLI workflow for reusing shots, narration, and music across released versions without paying for new generation (`$0` cost).
+
+### 1. Start an attempt from a base release
+
+```sh
+vf attempt start --repo "$REPO" --project "$PROJECT_ID" --from V4 --attempt "$ATTEMPT_ID" --task "$TASK_ID"
+```
+
+### 2. Plan the remix (read-only preflight)
+
+```sh
+vf remix plan --repo "$REPO" --file intent.json --json > plan.json
+```
+
+Resolves native OpenMontage artifacts (`asset_manifest.json` / `edit_decisions.json`), runs `ffprobe` on LFS store objects, checks `DECISION_UNRESOLVED` / `SCHEMA_MISMATCH` / `MIXED_TRACK_NARRATION` / `LFS_MISSING` blockers, and computes a deterministic `planId` and `planDigest`.
+
+### 3. Confirm the plan (acquires write lock)
+
+```sh
+vf remix confirm \
+  --repo "$REPO" \
+  --plan-file plan.json \
+  --issue ISSUE-115 \
+  --approver creator \
+  [--supersedes <oldPlanId>] \
+  --json
+```
+
+Passing `--supersedes <oldPlanId>` marks the old confirmation as `revoked` so applying it fails with `CONFIRMATION_REVOKED`.
+
+### 4. Apply the remix (and recover if interrupted)
+
+```sh
+vf remix apply \
+  --repo "$REPO" \
+  --plan-file plan.json \
+  --request req-001 \
+  --json
+```
+
+If an apply is interrupted mid-flight, run `vf recover` to restore touched files, delete temporary files, and remove created `refs/videoflow/sources/<planId>/*` refs before retrying.
+
+### 5. Local render (`$0` new generation)
+
+Render the updated `artifacts/edit_decisions.json` locally using OpenMontage / `ffmpeg` (preserving exact per-segment narration offsets and burning in subtitles when needed), then verify duration with `ffprobe`:
+
+```sh
+ffprobe -v error -show_entries format=duration -of csv=p=0 exports/publish-v5/video/output.mp4
+```
+
+### 6. Record the remix result
+
+```sh
+vf remix result \
+  --repo "$REPO" \
+  --file result.json \
+  [--mix-path edit/mix-v5.wav] \
+  --json
+```
+
+Automatically computes `derivedMixOid` from the committed mix file (`MIX_MISSING` if absent, `MIX_OID_MISMATCH` if caller-supplied OID differs).
+
+### 7. Create release, verify, and trace provenance
+
+```sh
+vf release create \
+  --repo "$REPO" \
+  --project "$PROJECT_ID" \
+  --release V5 \
+  --request release-v5 \
+  --attempt "$ATTEMPT_ID" \
+  --at "$(git -C "$REPO" rev-parse HEAD)" \
+  --final-path exports/publish-v5/video/output.mp4 \
+  [--remix-result res-v5] \
+  --json
+
+vf release verify --repo "$REPO" --release V5 --json
+
+vf trace --repo "$REPO" --project "$PROJECT_ID" --source scene-02 --direction both --depth 8 --json
+```
+
+`vf release create` automatically populates `ReleaseBody.remix` (`planId`, `planDigest`, `resultId`, `recordPath`, `resultPath`) when the snapshot's remix record matches `attemptId`.
+
+### Web UI API mapping & test fault injection
+
+`vf serve` exposes a Remix Grid UI backed directly by the same handlers:
+
+- **Refresh Plan / Intent change** → `POST /api/remix/plan`
+- **Confirm Remix** → `POST /api/remix/confirm`
+- **Execute Remix** → `POST /api/remix/apply`
+- **Plan Status** → `GET /api/remix/plan/:planId/status`
+- **Historical Media Preview (Range 206)** → `GET /api/media?path=<rel>&at=<sha>`
+
+For fault-injection testing only, `VF_TEST_FAULT=remix-apply:<after-refs|after-copy|after-patch>` forces an `OP_INTERRUPTED` abort at the named checkpoint. It is ignored when unset.
