@@ -429,8 +429,24 @@ function main() {
     v3,
   );
 
+  const args = process.argv.slice(2);
+  const variantIdx = args.indexOf('--variant');
+  const variant = variantIdx >= 0 ? args[variantIdx + 1] : undefined;
+  if (variant === 'source-missing') {
+    fs.rmSync(path.join(repo, 'assets', 'B2.mp4'), { force: true });
+    fs.rmSync(path.join(repo, 'assets', 'C3.mp4'), { force: true });
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-m', 'variant source-missing: remove B2 and C3']);
+    const v4b = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['tag', '-a', 'V4b', v4b, '-m', 'V4b source-missing variant']);
+  } else if (variant === 'same-path') {
+    makeClip(path.join(repo, 'assets', 'C3.mp4'), '0x993355', 10);
+    git(repo, ['add', 'assets/C3.mp4']);
+    git(repo, ['commit', '-m', 'variant same-path: re-render C3 with different bytes']);
+  }
+
   process.stdout.write(
-    `${JSON.stringify({ projectId: PROJECT_ID, repo, vfCli: VF, releases: { V1: v1, V2: v2, V3: v3, V4: v4 } }, null, 2)}\n`,
+    `${JSON.stringify({ projectId: PROJECT_ID, repo, vfCli: VF, releases: { V1: v1, V2: v2, V3: v3, V4: v4 }, ...(variant ? { variant } : {}) }, null, 2)}\n`,
   );
 }
 
