@@ -469,6 +469,12 @@ export function planRemix(options: {
         if (seg.sceneId && dur !== undefined) {
           const prevEnd = narrationDurations.get(seg.sceneId) ?? 0;
           const sceneDur = sceneDurations.get(seg.sceneId) ?? Number.POSITIVE_INFINITY;
+          let sourceSceneStart = seg.startSeconds ?? 0;
+          for (const other of resolvedSegs) {
+            if (other.sceneId === seg.sceneId && typeof other.startSeconds === 'number' && other.startSeconds < sourceSceneStart) {
+              sourceSceneStart = other.startSeconds;
+            }
+          }
           const segTimeline = computeSceneTimeline({
             sceneId: seg.sceneId,
             sceneDurationSeconds: sceneDur,
@@ -478,8 +484,8 @@ export function planRemix(options: {
                 sceneId: seg.sceneId,
                 startSeconds: seg.startSeconds ?? 0,
                 measuredDurationSeconds: dur,
-                sourceSceneStartSeconds: 0,
-                timeBase: 'relative',
+                sourceSceneStartSeconds: sourceSceneStart,
+                timeBase: 'absolute',
               } satisfies TimelineSegmentInput,
             ],
           });

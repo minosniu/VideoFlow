@@ -106,6 +106,8 @@ test('v0.5.3 T1: applyRemix reuses registered attemptId and does not overwrite e
     assert.ok(change);
     assert.equal(change.attemptId, 'att-001');
     assert.ok(Array.isArray(change.todo) && change.todo.length === 3);
+    const nextAfterApply = reworkNext({ repoDir, changeId: res.changeId });
+    assert.equal(nextAfterApply.next?.stage, 'edit');
   } finally {
     cleanupTemp(repoDir);
   }
