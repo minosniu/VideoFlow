@@ -250,13 +250,13 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
     });
   }
 
-  git(repo, ['add', '-A']);
-  git(repo, ['commit', '-m', `release ${releaseId}`]);
-  const sha = git(repo, ['rev-parse', 'HEAD']);
   const finalPath = 'assets/final.mp4';
   if (!fs.existsSync(path.join(repo, finalPath))) {
     makeClip(path.join(repo, finalPath), '0x112233', 30);
   }
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-m', `release ${releaseId}`]);
+  const sha = git(repo, ['rev-parse', 'HEAD']);
   const finalSha256 = createHash('sha256')
     .update(fs.readFileSync(path.join(repo, finalPath)))
     .digest('hex');
