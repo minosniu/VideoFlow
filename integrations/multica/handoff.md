@@ -48,6 +48,44 @@ Decision table:
 - **Release**: `vf release create --repo <ws> --project <id> --release auto --request <id> --at <sha> --final-path <rel> --approval-file <approval.json>` after explicit user approval bound to `snapshotSha` and `finalSha256`.
 
 Production rework rules:
+
+## v0.5.3 JSON Index Handoff Template
+
+Use this structured JSON index block for every Multica role handoff (Steps ①–⑦):
+
+```json
+{
+  "taskId": "<taskId>",
+  "attemptId": "<attemptId>",
+  "changeId": "<changeId>",
+  "generation": 1,
+  "handoffSeq": 0,
+  "stage": "<plan|confirm|apply|edit|compose|publish|release>",
+  "next": "<owner action>",
+  "owner": "<engineering|production|creator>",
+  "simulation": false
+}
+```
+
+### Steps ①–⑦
+1. **Plan** (`engineering`): `vf remix plan` → produce plan JSON & short code `P<n>`.
+2. **Confirm** (`creator` → adapter): verify comment via `integrations/multica/adapter/verify-approval.mjs`, then `vf remix confirm --credential-file`.
+3. **Apply** (`engineering`): `vf remix apply --attempt <id> --change <id> --request <id>`.
+4. **Produce** (`production`): native OpenMontage rebuild preserving segment offsets; run `vf receipt begin` / `vf receipt end` even at `$0`.
+5. **Record Result** (`engineering`): `vf remix result` saves a dedicated snapshot idempotent by `resultId`; create candidate `C<n>`.
+6. **Pre-tag Gate** (`creator` → adapter): verify approval credential for `pre_tag` bound to `snapshotSha`.
+7. **Release** (`engineering`): `vf release create --release auto --attempt <id> --remix-result <id> --approval-file <file> --credential-file <file> --candidate <C<n>>`.
+
+### Failure Reply Example
+```json
+{
+  "status": "BLOCKED",
+  "code": "EXTERNAL_OP_UNKNOWN",
+  "taskId": "<taskId>",
+  "handoffSeq": 1,
+  "next": "reconcile before retry; do not send a second time"
+}
+```
 - Set `OPENMONTAGE_PROJECTS_DIR=<attempt root>` for each task.
 - Write `in_progress` checkpoints with empty `artifacts` and `metadata.vf_change_id`; never fake `failed`; stop at `awaiting_human`.
 
