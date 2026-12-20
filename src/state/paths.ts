@@ -50,3 +50,11 @@ export function workspaceDir(homeDir: string, projectId: string, attemptId: stri
   assertProjectId(projectId);
   return path.join(homeDir, 'workspaces', projectId, attemptId, projectId);
 }
+
+export function activeWorkspacePath(homeDir: string, projectId: string): string {
+  return path.join(projectStateDir(homeDir, projectId), 'active-workspace.json');
+}
+
+export function opLogPath(homeDir: string, projectId: string): string {
+  return path.join(projectStateDir(homeDir, projectId), 'op-log.jsonl');
+}

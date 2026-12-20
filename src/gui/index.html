@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VideoFlow v0.5.0</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1.5rem; }
+    nav { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
+    section { display: none; border: 1px solid #ddd; padding: 1rem; border-radius: 6px; }
+    section.active { display: block; }
+    pre { background: #f6f8fa; padding: 0.75rem; overflow: auto; }
+  </style>
+</head>
+<body>
+  <h1>VideoFlow v0.5.0</h1>
+  <nav>
+    <button onclick="show('snapshots')">Snapshot Tree</button>
+    <button onclick="show('assets')">Asset Relations</button>
+    <button onclick="show('remix')">Remix Grid</button>
+  </nav>
+  <section id="snapshots" class="active">
+    <h2>Snapshot Tree</h2>
+    <pre id="snapshots-out">Loading...</pre>
+  </section>
+  <section id="assets">
+    <h2>Asset Relations</h2>
+    <pre id="assets-out">Click to load</pre>
+  </section>
+  <section id="remix">
+    <h2>Remix Grid</h2>
+    <p>Select sources per shot/narration/music. Confirm is disabled until blockers are resolved.</p>
+    <button id="confirm-btn" disabled>Confirm Remix</button>
+  </section>
+  <script>
+    async function show(id) {
+      document.querySelectorAll('section').forEach(s => s.classList.remove('active'));
+      document.getElementById(id).classList.add('active');
+      if (id === 'snapshots') {
+        const res = await fetch('/api/snapshots');
+        document.getElementById('snapshots-out').textContent = JSON.stringify(await res.json(), null, 2);
+      } else if (id === 'assets') {
+        const res = await fetch('/api/assets?at=HEAD');
+        document.getElementById('assets-out').textContent = JSON.stringify(await res.json(), null, 2);
+      }
+    }
+    show('snapshots');
+  </script>
+</body>
+</html>

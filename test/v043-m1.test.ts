@@ -238,17 +238,27 @@ test('AC-T8: V4->V1->V3->V2->V4 restore drill checks LFS sha256 and for-each-ref
   }
 
   const refsBefore = forEachRef(repoDir);
-  const worktreeDir = path.join(repoDir, 'artifacts');
+  const worktreeEntries = fs
+    .readdirSync(repoDir)
+    .filter((entry) => entry !== '.git')
+    .map((entry) => {
+      const full = path.join(repoDir, entry);
+      return { full, mode: fs.lstatSync(full).mode & 0o777 };
+    });
   for (const [idx, tag] of ['V4', 'V1', 'V3', 'V2', 'V4'].entries()) {
     const dest = path.join(makeTempDir(`vf-t8-d${idx}-`), 'out');
-    fs.chmodSync(worktreeDir, 0o000);
+    for (const entry of worktreeEntries) {
+      fs.chmodSync(entry.full, 0o000);
+    }
     try {
       const restored = restoreRelease({ repoDir, projectId: 'proj-t8', at: tag, destDir: dest });
       assert.equal(restored.refsUnchanged, true);
       assert.equal(restored.snapshotSha, shas[tag]);
       assert.equal(sha256File(path.join(dest, 'artifacts', 'final.txt')).oid, digests[tag]);
     } finally {
-      fs.chmodSync(worktreeDir, 0o755);
+      for (const entry of worktreeEntries) {
+        fs.chmodSync(entry.full, entry.mode);
+      }
     }
   }
   assert.equal(forEachRef(repoDir), refsBefore);

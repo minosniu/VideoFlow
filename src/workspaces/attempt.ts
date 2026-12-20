@@ -14,6 +14,7 @@ import {
   type AttemptStateRecord,
 } from '../state/index.js';
 import { provisionAttemptWorktree } from './worktree.js';
+import { assertWritableActiveWorkspace, readUnfinishedOps } from './switch.js';
 
 export interface AttemptStartOptions {
   repoDir: string;
@@ -37,6 +38,15 @@ const RELEASE_ID_RE = /^V[1-9][0-9]*$/;
 export function startAttempt(options: AttemptStartOptions): AttemptStartResult {
   const lock = acquireWriteLock(options.homeDir, options.projectId, `attempt-start:${options.attemptId}`);
   try {
+    const unfinished = readUnfinishedOps(options.homeDir, options.projectId);
+    if (unfinished.length > 0) {
+      throw new BlockedError(
+        'OP_INTERRUPTED',
+        unfinished.map((u) => `${u.op}:${u.ref ?? u.snapshotSha ?? ''}`),
+        `BLOCKED OP_INTERRUPTED: ${unfinished.length} unfinished operation(s) in op-log must be recovered before starting attempt`,
+      );
+    }
+    assertWritableActiveWorkspace(options.homeDir, options.projectId);
     ensureProjectState(options.homeDir, options.projectId);
     let startSha: string;
     let sourceReleaseId: string | undefined;

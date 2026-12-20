@@ -33,6 +33,21 @@ import { restoreCheck, restoreRelease } from './release/restore.js';
 import { measureCoverage } from './relations/coverage.js';
 import { listAssets, tracePath, type AssetRelationFilter } from './relations/query.js';
 import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
+import { listSnapshots, resolveParentSha } from './git/snapshots.js';
+import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
+import { switchWorkspace } from './workspaces/switch.js';
+import {
+  applyRemix,
+  confirmRemix,
+  planRemix,
+  recordRemixResult,
+  recoverOpLog,
+  traceRemixSource,
+  type RemixIntent,
+  type RemixPlan,
+  type RemixResultEntry,
+} from './remix/index.js';
+import { startLocalServer } from './service/server.js';
 import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
 import { diffSnapshots } from './relations/diff.js';
 import { beginChange, type ChangeBeginOptions } from './archive/change.js';
@@ -150,6 +165,16 @@ Usage:
   vf restore --repo <project> --project <id> --at <Vn|sha> --dest <dir> [--json]
   vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation produced|imported|used|derived] [--coverage] [--json]
   vf restore-check --repo <project> --at <sha> --dest <dir> [--json]
+  vf snapshots --repo <project> [--project <id>] [--json]
+  vf index rebuild --repo <project> --project <id> [--json]
+  vf index drop --project <id> [--json]
+  vf switch --repo <project> --project <id> --at <ref> [--expected-generation <n>] [--json]
+  vf recover --project <id> [--reason <text>] [--json]
+  vf remix plan --repo <project> --file <intent.json> [--json]
+  vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--json]
+  vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--json]
+  vf remix result --repo <project> --file <result.json> [--json]
+  vf serve --repo <project> [--project <id>] [--port <n>]
   vf contract check --repo <project> [--json]
   vf contract check --fixture <dir> [--json]
 
@@ -196,6 +221,8 @@ interface ParsedCli {
     coverage?: boolean;
     from?: string;
     to?: string;
+    parent?: string;
+    expectedGeneration?: string;
     requirementFile?: string;
     approvalFile?: string;
     planFile?: string;
@@ -204,6 +231,8 @@ interface ParsedCli {
     history?: boolean;
     reason?: string;
     sourceRelease?: string;
+    source?: string;
+    port?: string;
   };
 }
 
@@ -269,6 +298,10 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--relation': 'relation',
       '--from': 'from',
       '--to': 'to',
+      '--port': 'port',
+      '--parent': 'parent',
+      '--source': 'source',
+      '--expected-generation': 'expectedGeneration',
       '--requirement-file': 'requirementFile',
       '--approval-file': 'approvalFile',
       '--plan-file': 'planFile',
@@ -818,8 +851,19 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
 
     if (parsed.command === 'diff') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-      const fromSha = resolveCommitSha(repo, requireFlag(parsed.flags.from, '--from'), env);
-      const toSha = resolveCommitSha(repo, requireFlag(parsed.flags.to, '--to'), env);
+      let fromSha: string;
+      let toSha: string;
+      if (parsed.flags.at && parsed.flags.parent) {
+        toSha = resolveCommitSha(repo, parsed.flags.at, env);
+        const parentIndex = Number.parseInt(parsed.flags.parent, 10);
+        if (!Number.isInteger(parentIndex) || parentIndex < 1) {
+          throw new VideoFlowError('--parent must be a positive integer (1-based).', EXIT_CODE.VALIDATION, 'VALIDATION');
+        }
+        fromSha = resolveParentSha(repo, toSha, parentIndex, env);
+      } else {
+        fromSha = resolveCommitSha(repo, requireFlag(parsed.flags.from, '--from'), env);
+        toSha = resolveCommitSha(repo, requireFlag(parsed.flags.to, '--to'), env);
+      }
       const result = diffSnapshots({
         repoDir: repo,
         projectId: parsed.flags.project ?? 'unknown',
@@ -830,6 +874,76 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       return {
         exitCode: 0,
         stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'snapshots') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const result = parsed.flags.project
+        ? loadDerivedSnapshots({
+            homeDir,
+            repoDir: repo,
+            projectId: parsed.flags.project,
+            env,
+          })
+        : listSnapshots(repo, env);
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.snapshots.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'index') {
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      if (parsed.subcommand === 'rebuild') {
+        const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+        const info = rebuildDerivedIndex({
+          homeDir,
+          repoDir: repo,
+          projectId,
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(info) : `${info.backend}:${info.snapshotCount}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'drop') {
+        const dropped = dropDerivedIndex(homeDir, projectId);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(dropped) : `${dropped.removed.length}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError(
+        `Unknown index subcommand "${parsed.subcommand ?? ''}". Use rebuild or drop.`,
+        EXIT_CODE.VALIDATION,
+        'VALIDATION',
+      );
+    }
+
+    if (parsed.command === 'switch') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      const at = requireFlag(parsed.flags.at, '--at');
+      const expectedGeneration = parsed.flags.expectedGeneration
+        ? Number.parseInt(parsed.flags.expectedGeneration, 10)
+        : undefined;
+      const record = switchWorkspace({
+        homeDir,
+        repoDir: repo,
+        projectId,
+        at,
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(record) : `${record.worktreeDir}\n`,
         stderr: '',
       };
     }
@@ -865,6 +979,20 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
 
     if (parsed.command === 'trace') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      if (parsed.flags.source) {
+        const hits = traceRemixSource({
+          repoDir: repo,
+          sourceQuery: parsed.flags.source,
+          at: parsed.flags.at ?? 'HEAD',
+          includeUnknown: true,
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ format: 1, source: parsed.flags.source, hits }) : `${hits.length}\n`,
+          stderr: '',
+        };
+      }
       if (parsed.flags.scene && parsed.flags.history) {
         const result = traceSceneHistory({
           repoDir: repo,
@@ -928,6 +1056,106 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
         stderr: '',
       };
+    }
+
+    if (parsed.command === 'serve') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = parsed.flags.project ?? path.basename(repo);
+      const port = parsed.flags.port ? Number.parseInt(parsed.flags.port, 10) : 0;
+      const srv = await startLocalServer({
+        homeDir,
+        repoDir: repo,
+        projectId,
+        port,
+        env,
+      });
+      process.stdout.write(`${JSON.stringify({ ok: true, host: srv.host, port: srv.port, url: srv.url })}\n`);
+      await new Promise<void>((resolve) => {
+        const shutdown = () => {
+          void srv.close().finally(() => resolve());
+        };
+        process.once('SIGINT', shutdown);
+        process.once('SIGTERM', shutdown);
+      });
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }
+
+    if (parsed.command === 'recover') {
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      const result = recoverOpLog({
+        homeDir,
+        projectId,
+        ...(parsed.flags.reason ? { reason: parsed.flags.reason } : {}),
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.recovered}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'remix') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      if (parsed.subcommand === 'plan') {
+        const intentPath = path.resolve(requireFlag(parsed.flags.file, '--file'));
+        const intent = readJsonFile(intentPath) as RemixIntent;
+        const plan = planRemix({ repoDir: repo, intent, env });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(plan) : `${plan.planId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'confirm') {
+        const planPath = path.resolve(requireFlag(parsed.flags.planFile, '--plan-file'));
+        const plan = readJsonFile(planPath) as RemixPlan;
+        const confirmation = confirmRemix({
+          homeDir,
+          plan,
+          approver: parsed.flags.issue ?? 'creator',
+          issueRef: parsed.flags.issue ?? 'ISSUE-UNKNOWN',
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(confirmation) : `${confirmation.planId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'apply') {
+        const planPath = path.resolve(requireFlag(parsed.flags.planFile, '--plan-file'));
+        const plan = readJsonFile(planPath) as RemixPlan;
+        const requestId = requireFlag(parsed.flags.request, '--request');
+        const applied = applyRemix({ homeDir, repoDir: repo, plan, requestId, env });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(applied) : `${applied.recordPath}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'result') {
+        const filePath = path.resolve(requireFlag(parsed.flags.file, '--file'));
+        const payload = readJsonFile(filePath) as {
+          planId: string;
+          resultId: string;
+          entries: RemixResultEntry[];
+        };
+        const recorded = recordRemixResult({
+          repoDir: repo,
+          planId: payload.planId,
+          resultId: payload.resultId,
+          entries: payload.entries,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(recorded) : `${recorded.recordPath}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError(
+        `Unknown remix subcommand "${parsed.subcommand ?? ''}". Use plan, confirm, apply, or result.`,
+        EXIT_CODE.VALIDATION,
+        'VALIDATION',
+      );
     }
 
     if (RESERVED_COMMANDS.has(parsed.command)) {

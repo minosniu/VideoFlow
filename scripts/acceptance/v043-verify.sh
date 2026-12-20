@@ -64,6 +64,43 @@ for TAG in $TAGS; do
       echo "ACCEPTANCE_FAIL: $PREV_TAG ($PREV_SHA) is not an ancestor of $TAG ($SHA)" >&2
       exit 1
     fi
+    # C2: Verify startSha == prev.snapshotSha from the matching attempt record reachable at $SHA (or tag annotation).
+    START_SHA="$(node -e '
+      const { execFileSync } = require("node:child_process");
+      const [repo, sha, tag, body] = process.argv.slice(1);
+      let tagMeta = {};
+      const i = body.indexOf("{");
+      if (i >= 0) tagMeta = JSON.parse(body.slice(i));
+      const files = execFileSync("git", ["-C", repo, "ls-tree", "-r", "--name-only", sha], { encoding: "utf8" })
+        .split(/\r?\n/)
+        .filter((f) => f.startsWith("videoflow/attempts/") && f.endsWith(".json"));
+      const matched = [];
+      for (const f of files) {
+        const raw = execFileSync("git", ["-C", repo, "show", `${sha}:${f}`], { encoding: "utf8" });
+        const j = JSON.parse(raw);
+        const matchesRelease = j.releaseId === tag || f === `videoflow/attempts/${tag}.json`;
+        const matchesAttempt = typeof tagMeta.attemptId === "string" && j.attemptId === tagMeta.attemptId;
+        if ((matchesRelease || matchesAttempt) && typeof j.startSha === "string" && j.startSha) {
+          matched.push(j.startSha);
+        }
+      }
+      if (matched.length === 1) {
+        process.stdout.write(matched[0]);
+      } else if (typeof tagMeta.startSha === "string" && tagMeta.startSha) {
+        process.stdout.write(tagMeta.startSha);
+      }
+    ' "$REPO" "$SHA" "$TAG" "$BODY")" || {
+      echo "ACCEPTANCE_FAIL: failed to inspect startSha for $TAG" >&2
+      exit 1
+    }
+    if [[ -z "$START_SHA" ]]; then
+      echo "ACCEPTANCE_FAIL: $TAG is missing startSha in attempt records and tag annotation" >&2
+      exit 1
+    fi
+    if [[ "$START_SHA" != "$PREV_SHA" ]]; then
+      echo "ACCEPTANCE_FAIL: $TAG startSha ($START_SHA) != $PREV_TAG snapshotSha ($PREV_SHA)" >&2
+      exit 1
+    fi
   fi
   PREV_TAG="$TAG"
   PREV_SHA="$SHA"

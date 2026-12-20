@@ -34,3 +34,10 @@ These apply to every real run, independent of which production option was select
 The creator selected option B for this Issue: one-sentence production, a US$5 media cap, full-run preauthorization, and a local `V1` after checks pass. That selection is the authorization intent. It does not by itself configure providers, create roles, enter keys, or start paid production.
 
 Until providers are named in `videoflow/authorizations/<id>.json` and the generic prerequisites above are present, do not call paid services and do not create `V1`.
+
+## v0.5.0 Workflow
+
+1. Inspect snapshots with `vf snapshots` and `vf diff --at <ref> --parent <N>`.
+2. Switch read-only via `vf switch --at <ref>` when browsing historical releases.
+3. Run remix planning (`vf remix plan`), obtain creator confirmation (`vf remix confirm`), apply (`vf remix apply`), and record results (`vf remix result`).
+4. Verify provenance via `vf trace --source` and inspect in the local UI via `vf serve`.

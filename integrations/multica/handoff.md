@@ -50,3 +50,7 @@ Decision table:
 Production rework rules:
 - Set `OPENMONTAGE_PROJECTS_DIR=<attempt root>` for each task.
 - Write `in_progress` checkpoints with empty `artifacts` and `metadata.vf_change_id`; never fake `failed`; stop at `awaiting_human`.
+
+## v0.5.0 Handoff Fields
+
+Include when handing off remix tasks: `projectId`, `planId`, `planDigest`, `attemptId`, `baseSha`, `snapshotSha`, `generation`, `reworkTodo`, `protectedRefs`, `changeRecordPath`, and `next`.

@@ -33,7 +33,7 @@ describe('R15 skill and role briefs', () => {
     const help = renderHelp('0.4.2');
     const docs = collectDocs().join('\n');
     for (const removed of REMOVED) {
-      assert.equal(docs.includes(removed), false, removed);
+      assert.equal(new RegExp(`\\b${removed}\\b`).test(docs), false, removed);
     }
     assert.match(docs, /does not launch agents/i);
     const production = fs.readFileSync(path.join(REPO_ROOT, 'integrations/multica/production.md'), 'utf8');

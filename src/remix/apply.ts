@@ -1,0 +1,528 @@
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { readCommittedArchivedStages } from '../archive/rework.js';
+import { BlockedError } from '../errors.js';
+import { gitStdout, runGit } from '../git/exec.js';
+import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
+import { activeWorkspacePath, opLogPath, projectStateDir } from '../state/paths.js';
+import { readGeneration } from '../state/store.js';
+import { assertWritableActiveWorkspace, readUnfinishedOps } from '../workspaces/switch.js';
+import type { RemixPlan } from './plan.js';
+
+export interface RemixConfirmation {
+  format: 1;
+  planId: string;
+  planDigest: string;
+  approver: string;
+  issueRef: string;
+  confirmedAt: string;
+}
+
+export interface RemixApplyResult {
+  format: 1;
+  planId: string;
+  attemptId: string;
+  requestId: string;
+  planDigest: string;
+  baseSha: string;
+  snapshotSha?: string;
+  patchedFiles: string[];
+  copiedAssets: Array<{ path: string; sha256: string; sourceSha: string }>;
+  reworkTodo: string[];
+  protectedRefs: string[];
+  sourceLfsRetention: Array<{ sourceSha: string; sourcePath: string; blobId?: string }>;
+  attemptRecordPath: string;
+  changeRecordPath: string;
+  recordPath: string;
+  deduplicated: boolean;
+  appliedAt: string;
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+function appendOpLog(
+  homeDir: string,
+  projectId: string,
+  entry: Record<string, unknown>,
+): void {
+  const file = opLogPath(homeDir, projectId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(
+    file,
+    `${JSON.stringify({ ...entry, timestamp: new Date().toISOString() })}\n`,
+    'utf8',
+  );
+}
+
+function remixConfirmPath(homeDir: string, projectId: string, planId: string): string {
+  return path.join(projectStateDir(homeDir, projectId), 'remixes', `${planId}.confirm.json`);
+}
+
+function remixApplyRecordPath(homeDir: string, projectId: string, requestId: string): string {
+  return path.join(projectStateDir(homeDir, projectId), 'remixes', `apply-${requestId}.json`);
+}
+
+export function confirmRemix(options: {
+  homeDir: string;
+  plan: RemixPlan;
+  approver: string;
+  issueRef: string;
+}): RemixConfirmation {
+  if (options.plan.blockers.length > 0) {
+    throw new BlockedError(
+      'PLAN_HAS_BLOCKERS',
+      options.plan.blockers.map((b) => b.code),
+      `BLOCKED PLAN_HAS_BLOCKERS: cannot confirm plan ${options.plan.planId} with ${options.plan.blockers.length} blocker(s)`,
+    );
+  }
+  const confirmation: RemixConfirmation = {
+    format: 1,
+    planId: options.plan.planId,
+    planDigest: options.plan.planDigest,
+    approver: options.approver,
+    issueRef: options.issueRef,
+    confirmedAt: new Date().toISOString(),
+  };
+  writeJsonAtomic(
+    remixConfirmPath(options.homeDir, options.plan.projectId, options.plan.planId),
+    confirmation,
+  );
+  return confirmation;
+}
+
+export function applyRemix(options: {
+  homeDir: string;
+  repoDir: string;
+  plan: RemixPlan;
+  requestId: string;
+  env?: NodeJS.ProcessEnv;
+}): RemixApplyResult {
+  const { homeDir, repoDir, plan, requestId, env } = options;
+  const lock = acquireWriteLock(homeDir, plan.projectId, `remix-apply:${requestId}`);
+  const createdRefs: string[] = [];
+  const fileBackups = new Map<string, Buffer | null>();
+  let opStarted = false;
+  try {
+    // Write safety guards
+    const unfinished = readUnfinishedOps(homeDir, plan.projectId);
+    if (unfinished.length > 0) {
+      throw new BlockedError(
+        'OP_INTERRUPTED',
+        unfinished.map((u) => `${u.op}:${u.ref ?? u.snapshotSha ?? ''}`),
+        `BLOCKED OP_INTERRUPTED: ${unfinished.length} unfinished operation(s) must be recovered before applying remix`,
+      );
+    }
+    assertWritableActiveWorkspace(homeDir, plan.projectId);
+
+    // Idempotency check by requestId
+    const reqPath = remixApplyRecordPath(homeDir, plan.projectId, requestId);
+    if (fs.existsSync(reqPath)) {
+      const existing = JSON.parse(fs.readFileSync(reqPath, 'utf8')) as RemixApplyResult;
+      if (existing.planDigest !== plan.planDigest) {
+        throw new BlockedError(
+          'REQUEST_CONFLICT',
+          [requestId, existing.planDigest, plan.planDigest],
+          `BLOCKED REQUEST_CONFLICT: requestId ${requestId} already bound to digest ${existing.planDigest}`,
+        );
+      }
+      return { ...existing, deduplicated: true };
+    }
+
+    // Require confirmation matching planDigest
+    const confirmPath = remixConfirmPath(homeDir, plan.projectId, plan.planId);
+    if (!fs.existsSync(confirmPath)) {
+      throw new BlockedError(
+        'CONFIRMATION_MISSING',
+        [plan.planId],
+        `BLOCKED CONFIRMATION_MISSING: plan ${plan.planId} has not been confirmed`,
+      );
+    }
+    const confirmation = JSON.parse(fs.readFileSync(confirmPath, 'utf8')) as RemixConfirmation;
+    if (confirmation.planDigest !== plan.planDigest) {
+      throw new BlockedError(
+        'CONFIRMATION_DIGEST_MISMATCH',
+        [plan.planId, confirmation.planDigest, plan.planDigest],
+        `BLOCKED CONFIRMATION_DIGEST_MISMATCH: confirmation digest does not match plan digest`,
+      );
+    }
+
+    // Re-check generation (never skip generation === 0)
+    const currentGen = readGeneration(homeDir, plan.projectId);
+    if (currentGen !== plan.generation) {
+      throw new BlockedError(
+        'GENERATION_MISMATCH',
+        [String(plan.generation), String(currentGen)],
+        `BLOCKED GENERATION_MISMATCH: expected generation ${plan.generation}, current is ${currentGen}`,
+      );
+    }
+
+    // Re-check baseSha against current HEAD
+    const currentHead = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env });
+    if (currentHead !== plan.baseSha) {
+      throw new BlockedError(
+        'BASE_CHANGED',
+        [plan.baseSha, currentHead],
+        `BLOCKED BASE_CHANGED: baseSha ${plan.baseSha} no longer matches HEAD ${currentHead}`,
+      );
+    }
+
+    appendOpLog(homeDir, plan.projectId, {
+      op: 'remix-apply',
+      phase: 'started',
+      ref: plan.planId,
+      snapshotSha: plan.baseSha,
+    });
+    opStarted = true;
+
+    // Create protected source refs (T7)
+    const seenSources = new Set<string>();
+    let idx = 1;
+    for (const sel of plan.selections) {
+      if (sel.inherited || seenSources.has(sel.sourceSha)) continue;
+      seenSources.add(sel.sourceSha);
+      const refName = `refs/videoflow/sources/${plan.planId}/${idx++}`;
+      gitStdout(['update-ref', refName, sel.sourceSha], { cwd: repoDir, env });
+      createdRefs.push(refName);
+    }
+
+    const patchedFiles: string[] = [];
+    const copiedAssets: Array<{ path: string; sha256: string; sourceSha: string }> = [];
+
+    // 1. Copy & verify non-inherited source objects from sourceSha
+    for (const sel of plan.selections) {
+      if (sel.inherited || sel.kind === 'fullNarration' || sel.kind === 'shotNarration') continue;
+      const bytes = execFileSync('git', ['-C', repoDir, 'show', `${sel.sourceSha}:${sel.sourcePath}`], {
+        maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, ...env },
+      });
+      const maybeText = bytes.length < 256 ? bytes.toString('utf8') : '';
+      const ptrMatch = maybeText.startsWith('version https://git-lfs.github.com/spec/v1')
+        ? maybeText.match(/^oid sha256:([0-9a-f]{64})$/m)
+        : null;
+      const expectedSha256 = ptrMatch
+        ? ptrMatch[1]!
+        : createHash('sha256').update(bytes).digest('hex');
+      const targetAbs = path.join(repoDir, sel.sourcePath);
+      if (!fileBackups.has(targetAbs)) {
+        fileBackups.set(targetAbs, fs.existsSync(targetAbs) ? fs.readFileSync(targetAbs) : null);
+      }
+      fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+      if (ptrMatch) {
+        const rawCommonDir = gitStdout(['rev-parse', '--git-common-dir'], { cwd: repoDir, env });
+        const commonDir = path.isAbsolute(rawCommonDir)
+          ? rawCommonDir
+          : path.resolve(repoDir, rawCommonDir);
+        const lfsObj = path.join(
+          commonDir,
+          'lfs',
+          'objects',
+          expectedSha256.slice(0, 2),
+          expectedSha256.slice(2, 4),
+          expectedSha256,
+        );
+        if (!fs.existsSync(lfsObj)) {
+          throw new BlockedError(
+            'LFS_MISSING',
+            [sel.sourcePath, expectedSha256],
+            `BLOCKED LFS_MISSING: LFS object ${expectedSha256} for ${sel.sourcePath} not found`,
+          );
+        }
+        fs.copyFileSync(lfsObj, targetAbs);
+      } else {
+        fs.writeFileSync(targetAbs, bytes);
+      }
+      const actualSha256 = createHash('sha256').update(fs.readFileSync(targetAbs)).digest('hex');
+      if (actualSha256 !== expectedSha256) {
+        throw new BlockedError(
+          'LFS_OID_MISMATCH',
+          [sel.sourcePath, expectedSha256, actualSha256],
+          `BLOCKED LFS_OID_MISMATCH: copied ${sel.sourcePath} failed SHA-256 verification`,
+        );
+      }
+      copiedAssets.push({ path: sel.sourcePath, sha256: actualSha256, sourceSha: sel.sourceSha });
+      patchedFiles.push(sel.sourcePath);
+    }
+
+    // 2. Per-object patch of scene_plan.json when present (untouched scenes stay identical)
+    for (const spRel of ['artifacts/scene_plan.json', 'scene_plan.json']) {
+      const spAbs = path.join(repoDir, spRel);
+      if (!fs.existsSync(spAbs)) continue;
+      const sp = JSON.parse(fs.readFileSync(spAbs, 'utf8')) as {
+        scenes?: Array<Record<string, unknown>>;
+        [k: string]: unknown;
+      };
+      if (!Array.isArray(sp.scenes)) continue;
+      let changed = false;
+      for (const scene of sp.scenes) {
+        const sid = typeof scene.id === 'string' ? scene.id : '';
+        const lsid = typeof scene.logical_scene_id === 'string' ? scene.logical_scene_id : '';
+        const sel = plan.selections.find(
+          (s) => (s.kind === 'shotClip' || s.kind === 'shotVisual') && (s.target === sid || s.target === lsid),
+        );
+        if (!sel || sel.inherited) continue;
+        if (sel.kind === 'shotClip' && sel.sourcePath.endsWith('.mp4')) {
+          scene.clip = sel.sourcePath;
+          changed = true;
+        } else if (sel.kind === 'shotVisual') {
+          scene.visual = sel.sourcePath;
+          changed = true;
+        }
+      }
+      if (changed) {
+        fileBackups.set(spAbs, fs.readFileSync(spAbs));
+        writeJsonAtomic(spAbs, sp);
+        patchedFiles.push(spRel);
+      }
+      break;
+    }
+
+    // 3. Per-object patch of edit_decisions.json (cuts[] + mapped narration start_seconds, never hardcoded i * 10)
+    const narrationSel = plan.selections.find((s) => s.kind === 'fullNarration' || s.kind === 'shotNarration');
+    const segById = new Map((narrationSel?.narrationSegments ?? []).map((s) => [s.id, s]));
+    for (const edRel of ['artifacts/edit_decisions.json', 'edit_decisions.json']) {
+      const edAbs = path.join(repoDir, edRel);
+      if (!fs.existsSync(edAbs)) continue;
+      const ed = JSON.parse(fs.readFileSync(edAbs, 'utf8')) as {
+        cuts?: Array<Record<string, unknown>>;
+        audio?: { narration?: { segments?: Array<Record<string, unknown>> } };
+        [k: string]: unknown;
+      };
+      let edChanged = false;
+      if (Array.isArray(ed.cuts)) {
+        for (const cut of ed.cuts) {
+          const sid = typeof cut.scene_id === 'string' ? cut.scene_id : '';
+          const sel = plan.selections.find(
+            (s) => s.kind === 'shotClip' && !s.inherited && s.target === sid,
+          );
+          if (sel) {
+            cut.path = sel.sourcePath;
+            edChanged = true;
+          }
+        }
+      }
+      if (narrationSel?.narrationSegments && ed.audio?.narration) {
+        const cutStartBySceneId = new Map<string, number>();
+        if (Array.isArray(ed.cuts)) {
+          for (const cut of ed.cuts) {
+            const sid = typeof cut.scene_id === 'string' ? cut.scene_id : '';
+            if (sid && typeof cut.start_seconds === 'number') {
+              cutStartBySceneId.set(sid, cut.start_seconds);
+            }
+          }
+        }
+        ed.audio.narration.segments = narrationSel.narrationSegments.map((seg) => ({
+          id: seg.id,
+          scene_id: seg.sceneId,
+          path: seg.path,
+          start_seconds: cutStartBySceneId.get(seg.sceneId) ?? seg.startSeconds,
+          ...(seg.durationSeconds !== undefined ? { duration_seconds: seg.durationSeconds } : {}),
+        }));
+        edChanged = true;
+      }
+      if (edChanged) {
+        fileBackups.set(edAbs, fs.readFileSync(edAbs));
+        writeJsonAtomic(edAbs, ed);
+        patchedFiles.push(edRel);
+      }
+      break;
+    }
+
+    // Build source LFS retention list (T7) with each narration stem's own blobId
+    const resolveBlobId = (sha: string, relPath: string): string | undefined => {
+      try {
+        return gitStdout(['rev-parse', `${sha}:${relPath}`], { cwd: repoDir, env });
+      } catch {
+        return undefined;
+      }
+    };
+    const sourceLfsRetention = plan.selections
+      .filter((s) => !s.inherited)
+      .flatMap((s) => {
+        if ((s.kind === 'fullNarration' || s.kind === 'shotNarration') && s.narrationSegments?.length) {
+          return s.narrationSegments.map((seg) => {
+            const stemBlobId = resolveBlobId(s.sourceSha, seg.path);
+            return {
+              sourceSha: s.sourceSha,
+              sourcePath: seg.path,
+              ...(stemBlobId ? { blobId: stemBlobId } : {}),
+            };
+          });
+        }
+        return [
+          {
+            sourceSha: s.sourceSha,
+            sourcePath: s.sourcePath,
+            ...(s.blobId ? { blobId: s.blobId } : {}),
+          },
+        ];
+      });
+
+    // 4. Derive rework todo via src/archive/rework.ts (excluding already-archived stages)
+    const archivedStages = readCommittedArchivedStages(repoDir, plan.planId);
+    const reworkTodo = plan.rebuildScope.filter((stage) => !archivedStages.has(stage));
+
+    // 5. Write attempt record linked to baseSha
+    const attemptId = `rmx-${plan.planId.slice(4)}-${requestId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8)}`;
+    const attemptRecordRel = `videoflow/attempts/${attemptId}.json`;
+    const attemptRecordAbs = path.join(repoDir, attemptRecordRel);
+    fileBackups.set(attemptRecordAbs, fs.existsSync(attemptRecordAbs) ? fs.readFileSync(attemptRecordAbs) : null);
+    writeJsonAtomic(attemptRecordAbs, {
+      format: 1,
+      projectId: plan.projectId,
+      attemptId,
+      planId: plan.planId,
+      startSha: plan.baseSha,
+      createdAt: new Date().toISOString(),
+    });
+    patchedFiles.push(attemptRecordRel);
+
+    // 6. Write linked change record into videoflow/changes/ (T6)
+    const changeRecordRel = `videoflow/changes/${plan.planId}.json`;
+    const changeRecordAbs = path.join(repoDir, changeRecordRel);
+    fileBackups.set(changeRecordAbs, fs.existsSync(changeRecordAbs) ? fs.readFileSync(changeRecordAbs) : null);
+    writeJsonAtomic(changeRecordAbs, {
+      format: 1,
+      projectId: plan.projectId,
+      changeId: plan.planId,
+      planId: plan.planId,
+      attemptId,
+      baseSha: plan.baseSha,
+      reason: `remix apply for ${plan.planId}`,
+      reworkTodo,
+      createdAt: new Date().toISOString(),
+    });
+    patchedFiles.push(changeRecordRel);
+
+    // 7. Write remix record into repo
+    const recordRel = `videoflow/remixes/${plan.planId}.json`;
+    const recordAbs = path.join(repoDir, recordRel);
+    fileBackups.set(recordAbs, fs.existsSync(recordAbs) ? fs.readFileSync(recordAbs) : null);
+    patchedFiles.push(recordRel);
+
+    const result: RemixApplyResult = {
+      format: 1,
+      planId: plan.planId,
+      attemptId,
+      requestId,
+      planDigest: plan.planDigest,
+      baseSha: plan.baseSha,
+      patchedFiles,
+      copiedAssets,
+      reworkTodo,
+      protectedRefs: [...createdRefs],
+      sourceLfsRetention,
+      attemptRecordPath: attemptRecordRel,
+      changeRecordPath: changeRecordRel,
+      recordPath: recordRel,
+      deduplicated: false,
+      appliedAt: new Date().toISOString(),
+    };
+    writeJsonAtomic(recordAbs, {
+      ...result,
+      confirmation,
+      selections: plan.selections,
+      decisions: plan.decisions,
+    });
+    writeJsonAtomic(reqPath, result);
+
+    // 8. Commit the applied attempt changes and pin ref if HEAD is detached
+    runGit(['add', '--', ...patchedFiles], { cwd: repoDir, env });
+    runGit(['commit', '-m', `remix: apply ${plan.planId} (${attemptId})`], { cwd: repoDir, env });
+    const snapshotSha = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env });
+    const symRef = runGit(['symbolic-ref', '-q', 'HEAD'], { cwd: repoDir, env, allowFail: true });
+    if (symRef.status !== 0) {
+      gitStdout(['update-ref', `refs/videoflow/attempts/${attemptId}`, snapshotSha], { cwd: repoDir, env });
+    }
+    result.snapshotSha = snapshotSha;
+    writeJsonAtomic(reqPath, result);
+
+    // 9. Atomically update active workspace record
+    writeJsonAtomic(activeWorkspacePath(homeDir, plan.projectId), {
+      format: 1,
+      projectId: plan.projectId,
+      mode: 'writable',
+      snapshotSha,
+      ref: attemptId,
+      worktreeDir: repoDir,
+      generation: currentGen,
+      updatedAt: new Date().toISOString(),
+    });
+
+    appendOpLog(homeDir, plan.projectId, {
+      op: 'remix-apply',
+      phase: 'completed',
+      ref: plan.planId,
+      snapshotSha: plan.baseSha,
+    });
+    return result;
+  } catch (err) {
+    // Roll back any protected refs and patched/created files from this failed apply
+    for (const [abs, prev] of fileBackups) {
+      if (prev === null) {
+        if (fs.existsSync(abs)) fs.rmSync(abs, { force: true });
+      } else {
+        fs.writeFileSync(abs, prev);
+      }
+    }
+    for (const refName of createdRefs) {
+      runGit(['update-ref', '-d', refName], { cwd: repoDir, env, allowFail: true });
+    }
+    if (opStarted) {
+      appendOpLog(homeDir, plan.projectId, {
+        op: 'remix-apply',
+        phase: 'failed',
+        ref: plan.planId,
+        snapshotSha: plan.baseSha,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    throw err;
+  } finally {
+    releaseWriteLock(homeDir, plan.projectId, lock.token);
+  }
+}
+
+export function recoverOpLog(options: {
+  homeDir: string;
+  projectId: string;
+  reason?: string;
+}): { recovered: number } {
+  const file = opLogPath(options.homeDir, options.projectId);
+  if (!fs.existsSync(file)) return { recovered: 0 };
+  const started = new Map<string, Record<string, unknown>>();
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const e = JSON.parse(line) as Record<string, unknown>;
+      const key = `${String(e.op ?? '')}:${String(e.snapshotSha ?? '')}:${String(e.worktreeDir ?? '')}`;
+      if (e.phase === 'started') started.set(key, e);
+      else started.delete(key);
+    } catch {
+      continue;
+    }
+  }
+  const ts = new Date().toISOString();
+  for (const entry of started.values()) {
+    fs.appendFileSync(
+      file,
+      `${JSON.stringify({
+        op: entry.op,
+        phase: 'failed',
+        ref: entry.ref,
+        snapshotSha: entry.snapshotSha,
+        worktreeDir: entry.worktreeDir,
+        error: options.reason ?? 'recovered via vf recover',
+        timestamp: ts,
+      })}\n`,
+      'utf8',
+    );
+  }
+  return { recovered: started.size };
+}

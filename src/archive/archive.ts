@@ -20,6 +20,7 @@ import {
   writeTaskRecord,
 } from '../state/index.js';
 import { digestPaths } from './digest.js';
+import { assertWritableActiveWorkspace } from '../workspaces/switch.js';
 import { verifyPublishBundle } from './export-guard.js';
 import { buildScenePlanIdentity, identityRel } from './identity.js';
 import { buildStageEvents } from '../relations/events.js';
@@ -79,6 +80,7 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
   const lock = acquireWriteLock(options.homeDir, options.projectId, options.archiveTaskId);
   const nativeBefore = snapshotNativeFiles(options.repoDir);
   try {
+    assertWritableActiveWorkspace(options.homeDir, options.projectId);
     assertNoUnsettledPaidCalls(options.homeDir, options.projectId);
 
     const manifest = [...new Set(options.paths.map((item) => item.replace(/\\/g, '/')))].sort();
