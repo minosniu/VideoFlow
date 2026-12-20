@@ -2,6 +2,7 @@
 // Builds the compliant offline fixture `sky-ideal-050` (V1..V4) for v0.5.0 §9 acceptance.
 // Uses ffmpeg solid-colour video clips and sine-wave audio stems. Simulation only; not paid generation.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -183,18 +184,31 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
   git(repo, ['add', '-A']);
   git(repo, ['commit', '-m', `release ${releaseId}`]);
   const sha = git(repo, ['rev-parse', 'HEAD']);
+  const finalPath = scenes[0].clip;
+  const finalSha256 = createHash('sha256')
+    .update(fs.readFileSync(path.join(repo, finalPath)))
+    .digest('hex');
+  const tagBody = {
+    format: 1,
+    projectId: PROJECT_ID,
+    releaseId,
+    requestId: `req-${releaseId.toLowerCase()}`,
+    attemptId: `att-${releaseId.toLowerCase()}`,
+    snapshotSha: sha,
+    finalPath,
+    finalSha256,
+    bundleDigest: finalSha256,
+    approvalRef: `fixture-approval-${releaseId.toLowerCase()}`,
+    ...(startSha ? { startSha } : {}),
+    createdAt: new Date().toISOString(),
+  };
   git(repo, [
     'tag',
     '-a',
     releaseId,
     sha,
     '-m',
-    JSON.stringify({
-      releaseId,
-      projectId: PROJECT_ID,
-      snapshotSha: sha,
-      ...(startSha ? { startSha, attemptId: `att-${releaseId.toLowerCase()}` } : {}),
-    }),
+    `${JSON.stringify(tagBody, null, 2)}\n`,
   ]);
   return sha;
 }
