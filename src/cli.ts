@@ -42,6 +42,7 @@ import {
   planRemix,
   recordRemixResult,
   recoverOpLog,
+  traceRemixMultiLevel,
   traceRemixSource,
   type RemixIntent,
   type RemixPlan,
@@ -171,7 +172,7 @@ Usage:
   vf switch --repo <project> --project <id> --at <ref> [--expected-generation <n>] [--json]
   vf recover --project <id> [--reason <text>] [--json]
   vf remix plan --repo <project> --file <intent.json> [--json]
-  vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--json]
+  vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--approver <name>] [--supersedes <planId>] [--json]
   vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--json]
   vf remix result --repo <project> --file <result.json> [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
@@ -226,6 +227,12 @@ interface ParsedCli {
     requirementFile?: string;
     approvalFile?: string;
     planFile?: string;
+    approver?: string;
+    supersedes?: string;
+    mixPath?: string;
+    direction?: string;
+    depth?: string;
+    remixResult?: string;
     evidence?: string;
     scene?: string;
     history?: boolean;
@@ -305,6 +312,12 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--requirement-file': 'requirementFile',
       '--approval-file': 'approvalFile',
       '--plan-file': 'planFile',
+      '--approver': 'approver',
+      '--supersedes': 'supersedes',
+      '--mix-path': 'mixPath',
+      '--direction': 'direction',
+      '--depth': 'depth',
+      '--remix-result': 'remixResult',
       '--evidence': 'evidence',
       '--scene': 'scene',
       '--reason': 'reason',
@@ -683,6 +696,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           approvalRef: approval?.approvalRef ?? parsed.flags.authorization ?? 'auth-001',
           ...(approval ? { approval } : {}),
           ...(parsed.flags.sourceRelease ? { sourceReleaseId: parsed.flags.sourceRelease } : {}),
+          ...(parsed.flags.remixResult ? { remixResultId: parsed.flags.remixResult } : {}),
           allowRealV1: parsed.flags.allowV1 === true,
           env,
         });
@@ -979,11 +993,33 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
 
     if (parsed.command === 'trace') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = parsed.flags.project ?? path.basename(repo);
       if (parsed.flags.source) {
+        if (parsed.flags.direction || parsed.flags.depth) {
+          const dir = (parsed.flags.direction ?? 'both') as 'backward' | 'forward' | 'both';
+          const depth = parsed.flags.depth ? Number(parsed.flags.depth) : 8;
+          const result = traceRemixMultiLevel({
+            repoDir: repo,
+            sourceQuery: parsed.flags.source,
+            direction: dir,
+            depth,
+            at: parsed.flags.at ?? 'HEAD',
+            homeDir,
+            projectId,
+            env,
+          });
+          return {
+            exitCode: 0,
+            stdout: parsed.flags.json ? printJson(result) : `${result.levels.length}\n`,
+            stderr: '',
+          };
+        }
         const hits = traceRemixSource({
           repoDir: repo,
           sourceQuery: parsed.flags.source,
           at: parsed.flags.at ?? 'HEAD',
+          homeDir,
+          projectId,
           includeUnknown: true,
           env,
         });
@@ -1010,6 +1046,8 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         repoDir: repo,
         at: requireFlag(parsed.flags.at, '--at'),
         path: requireFlag(parsed.flags.path, '--path'),
+        homeDir,
+        projectId,
         env,
       });
       return {
@@ -1049,6 +1087,8 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         at,
         stage: parsed.flags.stage,
         relation,
+        homeDir,
+        projectId: parsed.flags.project ?? path.basename(repo),
         env,
       });
       return {
@@ -1099,7 +1139,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (parsed.subcommand === 'plan') {
         const intentPath = path.resolve(requireFlag(parsed.flags.file, '--file'));
         const intent = readJsonFile(intentPath) as RemixIntent;
-        const plan = planRemix({ repoDir: repo, intent, env });
+        const plan = planRemix({ repoDir: repo, homeDir, intent, env });
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(plan) : `${plan.planId}\n`,
@@ -1112,8 +1152,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const confirmation = confirmRemix({
           homeDir,
           plan,
-          approver: parsed.flags.issue ?? 'creator',
+          approver: parsed.flags.approver ?? parsed.flags.issue ?? 'creator',
           issueRef: parsed.flags.issue ?? 'ISSUE-UNKNOWN',
+          ...(parsed.flags.supersedes ? { supersedes: parsed.flags.supersedes } : {}),
         });
         return {
           exitCode: 0,
@@ -1143,7 +1184,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           repoDir: repo,
           planId: payload.planId,
           resultId: payload.resultId,
+          ...(parsed.flags.mixPath ? { mixPath: parsed.flags.mixPath } : {}),
           entries: payload.entries,
+          env,
         });
         return {
           exitCode: 0,

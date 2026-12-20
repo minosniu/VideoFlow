@@ -31,6 +31,10 @@ test('T5: planRemix on sky-ideal-050 flags +1.5s shot-3 AV_OVERRUN and marks A1 
         { kind: 'fullNarration', target: 'narration', sourceRef: 'V1' },
         { kind: 'music', target: 'music', sourceRef: 'V4' },
       ],
+      resolutions: {
+        'AV_OVERRUN:scene-03': 'extend_still',
+        TEXT_CHANGE: 'keep_source_text',
+      },
     },
   });
 
@@ -58,6 +62,9 @@ test('T6+T7: confirmRemix, applyRemix idempotency, protected refs, result trace,
         { kind: 'shotClip', target: 'scene-02', sourceRef: 'V2', sourceSelector: { ordinal: 2 } },
         { kind: 'fullNarration', target: 'narration', sourceRef: 'V1' },
       ],
+      resolutions: {
+        TEXT_CHANGE: 'keep_source_text',
+      },
     },
   });
 

@@ -1,4 +1,4 @@
-import { listIdentityRecordsWithIssuesAt } from '../archive/identity.js';
+import { listIdentityRecordsWithIssuesAt } from './identity-order.js';
 import { BlockedError } from '../errors.js';
 import { listTree, showFileAt } from '../git/repo.js';
 

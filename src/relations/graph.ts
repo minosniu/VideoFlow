@@ -1,5 +1,6 @@
 import type { IdentityRecord, StageEvent, StageRecord } from '../contract/types.js';
 import { findCommitIntroducing } from '../git/index.js';
+import { queryStats, readCachedGraph } from '../index/store.js';
 import { listIdentityRecordsAt, listStageRecordsAt } from './read.js';
 
 export interface GraphEvent {
@@ -21,7 +22,21 @@ export function loadGraph(
   repoDir: string,
   snapshotSha: string,
   env?: NodeJS.ProcessEnv,
+  cache?: { homeDir: string; projectId: string },
 ): RelationGraph {
+  if (cache?.homeDir && cache?.projectId) {
+    const cached = readCachedGraph({
+      homeDir: cache.homeDir,
+      repoDir,
+      projectId: cache.projectId,
+      snapshotSha,
+      env,
+    });
+    if (cached) {
+      return cached as RelationGraph;
+    }
+  }
+  queryStats.liveLoads += 1;
   const records = listStageRecordsAt(repoDir, snapshotSha, env);
   const identities = listIdentityRecordsAt(repoDir, snapshotSha, env);
   const events: GraphEvent[] = [];

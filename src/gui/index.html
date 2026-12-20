@@ -3,17 +3,25 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.0</title>
+  <title>VideoFlow v0.5.1</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 1.5rem; }
     nav { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
     section { display: none; border: 1px solid #ddd; padding: 1rem; border-radius: 6px; }
     section.active { display: block; }
     pre { background: #f6f8fa; padding: 0.75rem; overflow: auto; }
+    table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+    th, td { border: 1px solid #ddd; padding: 0.5rem; vertical-align: top; }
+    video, audio { max-width: 240px; display: block; margin-top: 0.25rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0; padding: 0.75rem; background: #f6f8fa; border: 1px solid #ddd; border-radius: 4px; }
+    .controls label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 0.25rem; }
+    .decision { margin: 0.5rem 0; padding: 0.5rem; background: #fffbe6; border: 1px solid #ffe58f; border-radius: 4px; }
+    .error { color: #b00020; font-weight: 600; }
+    .meta { color: #555; font-size: 0.9rem; }
   </style>
 </head>
 <body>
-  <h1>VideoFlow v0.5.0</h1>
+  <h1>VideoFlow v0.5.1</h1>
   <nav>
     <button onclick="show('snapshots')">Snapshot Tree</button>
     <button onclick="show('assets')">Asset Relations</button>
@@ -29,10 +37,46 @@
   </section>
   <section id="remix">
     <h2>Remix Grid</h2>
-    <p>Select sources per shot/narration/music. Confirm is disabled until blockers are resolved.</p>
-    <button id="confirm-btn" disabled>Confirm Remix</button>
+    <div class="controls">
+      <label>Base Release
+        <select id="sel-base" onchange="onIntentChange()"></select>
+      </label>
+      <label>Shot 1 (scene-01)
+        <select id="sel-shot1" onchange="onIntentChange()"></select>
+      </label>
+      <label>Shot 2 (scene-02)
+        <select id="sel-shot2" onchange="onIntentChange()"></select>
+      </label>
+      <label>Shot 3 (scene-03)
+        <select id="sel-shot3" onchange="onIntentChange()"></select>
+      </label>
+      <label>Narration
+        <select id="sel-narration" onchange="onIntentChange()"></select>
+      </label>
+      <label>Music
+        <select id="sel-music" onchange="onIntentChange()"></select>
+      </label>
+    </div>
+    <p class="meta">Plan ID: <code id="plan-id">-</code> | Digest: <code id="plan-digest">-</code> | Duration: <span id="duration-summary">-</span></p>
+    <div id="remix-grid"></div>
+    <div id="decisions-box"></div>
+    <div id="status-box" class="meta"></div>
+    <div id="error-box" class="error"></div>
+    <div style="margin-top:0.75rem; display:flex; gap:0.5rem;">
+      <button id="plan-btn" onclick="refreshPlan()">Refresh Plan</button>
+      <button id="confirm-btn" disabled onclick="confirmPlan()">Confirm Remix</button>
+      <button id="execute-btn" disabled onclick="executePlan()">Execute Remix</button>
+    </div>
   </section>
   <script>
+    let currentPlan = null;
+    let lastConfirmedPlanId = null;
+    let resolutions = {};
+    let lastIntent = null;
+    let detectedProjectId = 'project';
+    let availableReleases = [];
+    let remixInitialized = false;
+
     async function show(id) {
       document.querySelectorAll('section').forEach(s => s.classList.remove('active'));
       document.getElementById(id).classList.add('active');
@@ -42,8 +86,186 @@
       } else if (id === 'assets') {
         const res = await fetch('/api/assets?at=HEAD');
         document.getElementById('assets-out').textContent = JSON.stringify(await res.json(), null, 2);
+      } else if (id === 'remix') {
+        if (!remixInitialized) {
+          await initRemixControls();
+        }
+        await refreshPlan();
       }
     }
+
+    function fillSelect(id, options, selected) {
+      const el = document.getElementById(id);
+      el.innerHTML = options.map(o => `<option value="${o}" ${o === selected ? 'selected' : ''}>${o}</option>`).join('');
+    }
+
+    async function initRemixControls() {
+      try {
+        const res = await fetch('/api/snapshots');
+        const data = await res.json();
+        const snaps = Array.isArray(data.snapshots) ? data.snapshots : [];
+        const relSet = new Set();
+        for (const s of snaps) {
+          for (const r of (s.releases || [])) {
+            if (/^V[1-9][0-9]*$/.test(r)) relSet.add(r);
+          }
+        }
+        if (data.projectId) detectedProjectId = data.projectId;
+        availableReleases = Array.from(relSet).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+      } catch {
+        availableReleases = [];
+      }
+      const opts = availableReleases.length > 0 ? availableReleases : ['HEAD'];
+      const latest = opts[opts.length - 1];
+      const pick = (name) => opts.includes(name) ? name : latest;
+      fillSelect('sel-base', opts, latest);
+      fillSelect('sel-shot1', opts, latest);
+      fillSelect('sel-shot2', opts, pick('V2'));
+      fillSelect('sel-shot3', opts, pick('V3'));
+      fillSelect('sel-narration', opts, pick('V1'));
+      fillSelect('sel-music', opts, latest);
+      lastIntent = buildIntent();
+      remixInitialized = true;
+    }
+
+    function buildIntent() {
+      const baseRef = document.getElementById('sel-base').value || 'HEAD';
+      return {
+        format: 1,
+        projectId: detectedProjectId,
+        baseRef,
+        selections: [
+          { kind: 'shotClip', target: 'scene-01', sourceRef: document.getElementById('sel-shot1').value || baseRef, sourceSelector: { ordinal: 1 } },
+          { kind: 'shotClip', target: 'scene-02', sourceRef: document.getElementById('sel-shot2').value || baseRef, sourceSelector: { ordinal: 2 } },
+          { kind: 'shotClip', target: 'scene-03', sourceRef: document.getElementById('sel-shot3').value || baseRef, sourceSelector: { ordinal: 3 } },
+          { kind: 'fullNarration', target: 'narration', sourceRef: document.getElementById('sel-narration').value || baseRef },
+          { kind: 'music', target: 'music', sourceRef: document.getElementById('sel-music').value || baseRef },
+        ],
+      };
+    }
+
+    async function onIntentChange() {
+      lastConfirmedPlanId = null;
+      lastIntent = buildIntent();
+      await refreshPlan();
+    }
+
+    function mediaEl(path, sha) {
+      if (!path) return '';
+      const src = `/api/media?path=${encodeURIComponent(path)}${sha ? `&at=${encodeURIComponent(sha)}` : ''}`;
+      if (/\.(wav|mp3|m4a|aac|flac|ogg)$/i.test(path)) {
+        return `<audio controls preload="none" src="${src}"></audio>`;
+      }
+      if (/\.(mp4|mov|webm|mkv)$/i.test(path)) {
+        return `<video controls preload="none" src="${src}"></video>`;
+      }
+      return '';
+    }
+
+    function renderPlan(plan) {
+      currentPlan = plan;
+      document.getElementById('plan-id').textContent = plan.planId || '-';
+      document.getElementById('plan-digest').textContent = plan.planDigest || '-';
+      const shotSum = (plan.selections || [])
+        .filter(s => s.kind === 'shotClip')
+        .reduce((acc, s) => acc + (s.measuredDurationSeconds || s.sourceDurationSeconds || 0), 0);
+      const overrun = (plan.decisions || []).find(d => d.code === 'AV_OVERRUN');
+      document.getElementById('duration-summary').textContent = overrun
+        ? `${(shotSum + (overrun.deltaSeconds || 0)).toFixed(1)}s (+${overrun.deltaSeconds}s conflict)`
+        : `${shotSum.toFixed(1)}s, no conflict`;
+
+      const rows = (plan.selections || []).map(s => `
+        <tr>
+          <td>${s.kind}: ${s.target}</td>
+          <td>${s.sourceRef || s.sourceSha.slice(0, 7)}${s.inherited ? ' (inherited)' : ''}</td>
+          <td><code>${s.targetPath || s.sourcePath}</code>${mediaEl(s.targetPath || s.sourcePath, s.sourceSha)}</td>
+        </tr>
+      `).join('');
+      document.getElementById('remix-grid').innerHTML = `<table><thead><tr><th>Track</th><th>Source</th><th>Preview</th></tr></thead><tbody>${rows}</tbody></table>`;
+
+      const decHtml = (plan.decisions || []).map(d => {
+        const key = `${d.code}:${d.target}`;
+        const radios = (d.choices || []).map(c => {
+          const checked = d.chosen === c ? 'checked' : '';
+          return `<label style="margin-right:1rem;"><input type="radio" name="${key}" value="${c}" ${checked} onchange="selectResolution('${key}','${c}')" /> ${c}</label>`;
+        }).join('');
+        return `<div class="decision"><strong>${d.code}</strong> (${d.target}): ${d.message}<div>${radios}</div></div>`;
+      }).join('');
+      document.getElementById('decisions-box').innerHTML = decHtml;
+
+      const unresolved = (plan.decisions || []).some(d => (d.choices || []).length > 1 && !d.chosen);
+      const hasBlockers = (plan.blockers || []).length > 0;
+      document.getElementById('confirm-btn').disabled = hasBlockers || unresolved;
+      document.getElementById('execute-btn').disabled = !lastConfirmedPlanId || lastConfirmedPlanId !== plan.planId;
+      document.getElementById('error-box').textContent = hasBlockers
+        ? `Blockers: ${plan.blockers.map(b => b.code).join(', ')}`
+        : '';
+    }
+
+    async function selectResolution(key, value) {
+      resolutions[key] = value;
+      lastConfirmedPlanId = null;
+      await refreshPlan();
+    }
+
+    async function refreshPlan() {
+      if (!remixInitialized) {
+        await initRemixControls();
+      }
+      lastIntent = buildIntent();
+      document.getElementById('status-box').textContent = 'Planning...';
+      const res = await fetch('/api/remix/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...lastIntent, resolutions }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        document.getElementById('status-box').textContent = '';
+        document.getElementById('error-box').textContent = `${body.code || res.status}: ${body.error}`;
+        return;
+      }
+      document.getElementById('status-box').textContent = `Loaded plan ${body.planId}`;
+      renderPlan(body);
+    }
+
+    async function confirmPlan() {
+      if (!currentPlan) return;
+      const res = await fetch('/api/remix/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plan: currentPlan,
+          approver: 'creator',
+          issueRef: 'ISSUE-115',
+          ...(lastConfirmedPlanId ? { supersedes: lastConfirmedPlanId } : {}),
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        document.getElementById('error-box').textContent = `${body.code || res.status}: ${body.error}`;
+        return;
+      }
+      lastConfirmedPlanId = currentPlan.planId;
+      document.getElementById('status-box').textContent = `Confirmed ${currentPlan.planId}`;
+      document.getElementById('execute-btn').disabled = false;
+    }
+
+    async function executePlan() {
+      if (!currentPlan) return;
+      const res = await fetch('/api/remix/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: currentPlan, requestId: `ui-${Date.now()}` }),
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        document.getElementById('error-box').textContent = `${body.code || res.status}: ${body.error}`;
+        return;
+      }
+      document.getElementById('status-box').textContent = `Applied snapshot ${body.snapshotSha}`;
+    }
+
     show('snapshots');
   </script>
 </body>

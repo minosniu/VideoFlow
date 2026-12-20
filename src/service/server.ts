@@ -1,8 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BlockedError } from '../errors.js';
+import { BlockedError, ConflictError, LockedError } from '../errors.js';
+import { isLfsPath, lfsObjectPath, parseLfsPointer, pathExistsAt, showFileAt } from '../git/index.js';
+import { projectStateDir } from '../state/paths.js';
 import { parseByteRange } from '../gui/range.js';
 import { loadDerivedSnapshots } from '../index/store.js';
 import { listAssets } from '../relations/query.js';
@@ -68,13 +71,13 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
       }
       if (req.method === 'GET' && url.pathname === '/api/assets') {
         const at = url.searchParams.get('at') ?? 'HEAD';
-        sendJson(res, 200, listAssets({ repoDir, at, env }));
+        sendJson(res, 200, listAssets({ repoDir, at, homeDir, projectId, env }));
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/trace') {
         const source = url.searchParams.get('source') ?? '';
         const at = url.searchParams.get('at') ?? 'HEAD';
-        const hits = traceRemixSource({ repoDir, sourceQuery: source, at, includeUnknown: true, env });
+        const hits = traceRemixSource({ repoDir, sourceQuery: source, at, homeDir, projectId, includeUnknown: true, env });
         sendJson(res, 200, { format: 1, source, hits });
         return;
       }
@@ -88,6 +91,54 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
           normalizedRel.endsWith('/.git')
         ) {
           sendJson(res, 403, { error: 'Access to .git is forbidden', path: rel });
+          return;
+        }
+        const atParam = url.searchParams.get('at');
+        if (atParam) {
+          if (!rel || !pathExistsAt(repoDir, atParam, rel, env)) {
+            sendJson(res, 404, { error: 'Media not found at snapshot', path: rel, at: atParam });
+            return;
+          }
+          let filePath: string | null = null;
+          let buf: Buffer | null = null;
+          if (isLfsPath(rel)) {
+            const ptr = parseLfsPointer(showFileAt(repoDir, atParam, rel, env));
+            if (ptr) {
+              const obj = lfsObjectPath(repoDir, ptr.oid);
+              if (fs.existsSync(obj)) filePath = obj;
+            }
+          }
+          if (!filePath) {
+            buf = execFileSync('git', ['-C', repoDir, 'show', `${atParam}:${rel}`], {
+              maxBuffer: 64 * 1024 * 1024,
+              env: { ...process.env, ...env },
+            });
+          }
+          const totalSize = filePath ? fs.statSync(filePath).size : buf!.length;
+          const range = parseByteRange(req.headers.range, totalSize);
+          if (range.kind === 'unsatisfiable') {
+            res.writeHead(416, { 'Content-Range': `bytes */${totalSize}` });
+            res.end();
+            return;
+          }
+          if (range.kind === 'partial') {
+            res.writeHead(206, {
+              'Content-Range': `bytes ${range.start}-${range.end}/${totalSize}`,
+              'Accept-Ranges': 'bytes',
+              'Content-Length': range.end - range.start + 1,
+              'Content-Type': 'application/octet-stream',
+            });
+            if (filePath) fs.createReadStream(filePath, { start: range.start, end: range.end }).pipe(res);
+            else res.end(buf!.subarray(range.start, range.end + 1));
+            return;
+          }
+          res.writeHead(200, {
+            'Accept-Ranges': 'bytes',
+            'Content-Length': totalSize,
+            'Content-Type': 'application/octet-stream',
+          });
+          if (filePath) fs.createReadStream(filePath).pipe(res);
+          else res.end(buf!);
           return;
         }
         const abs = path.resolve(repoDir, rel);
@@ -159,8 +210,42 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/confirm') {
-        const body = (await readJsonBody(req)) as { plan: RemixPlan; approver: string; issueRef: string };
-        sendJson(res, 200, confirmRemix({ homeDir, plan: body.plan, approver: body.approver, issueRef: body.issueRef }));
+        const body = (await readJsonBody(req)) as {
+          plan: RemixPlan;
+          approver: string;
+          issueRef: string;
+          supersedes?: string;
+        };
+        sendJson(
+          res,
+          200,
+          confirmRemix({
+            homeDir,
+            plan: body.plan,
+            approver: body.approver,
+            issueRef: body.issueRef,
+            ...(body.supersedes ? { supersedes: body.supersedes } : {}),
+          }),
+        );
+        return;
+      }
+      if (req.method === 'GET' && url.pathname.startsWith('/api/remix/plan/') && url.pathname.endsWith('/status')) {
+        const planId = url.pathname.slice('/api/remix/plan/'.length, -'/status'.length);
+        const remixesDir = path.join(projectStateDir(homeDir, projectId), 'remixes');
+        const confirmFile = path.join(remixesDir, `${planId}.confirm.json`);
+        let confirmed = false;
+        let revoked = false;
+        if (fs.existsSync(confirmFile)) {
+          confirmed = true;
+          try {
+            const conf = JSON.parse(fs.readFileSync(confirmFile, 'utf8')) as { revoked?: unknown };
+            revoked = Boolean(conf.revoked);
+          } catch {
+            // ignore
+          }
+        }
+        const applied = fs.existsSync(path.join(repoDir, 'videoflow', 'remixes', `${planId}.json`));
+        sendJson(res, 200, { planId, confirmed, revoked, applied });
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/apply') {
@@ -178,8 +263,24 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
       }
       sendJson(res, 404, { error: 'Not found', path: url.pathname });
     } catch (err) {
-      const status = err instanceof BlockedError ? 409 : 500;
-      sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
+      if (err instanceof BlockedError) {
+        sendJson(res, 409, { error: err.message, code: err.reasonCode, items: err.items });
+        return;
+      }
+      if (err instanceof LockedError) {
+        sendJson(res, 409, { error: err.message, code: 'LOCKED' });
+        return;
+      }
+      if (err instanceof ConflictError) {
+        const parsedCode = err.message.split(/\s+/)[1]?.replace(/:$/, '') || 'CONFLICT';
+        sendJson(res, 409, { error: err.message, code: parsedCode });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: err.message, code: 'BAD_REQUEST' });
+        return;
+      }
+      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err), code: 'INTERNAL' });
     }
   });
 

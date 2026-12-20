@@ -5,6 +5,7 @@ import path from 'node:path';
 import { readCommittedArchivedStages } from '../archive/rework.js';
 import { BlockedError } from '../errors.js';
 import { gitStdout, runGit } from '../git/exec.js';
+import { validateJsonAgainstSchema } from '../openmontage.js';
 import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
 import { activeWorkspacePath, opLogPath, projectStateDir } from '../state/paths.js';
 import { readGeneration } from '../state/store.js';
@@ -18,6 +19,11 @@ export interface RemixConfirmation {
   approver: string;
   issueRef: string;
   confirmedAt: string;
+  revoked?: {
+    supersededBy?: string;
+    reason?: string;
+    revokedAt: string;
+  };
 }
 
 export interface RemixApplyResult {
@@ -69,11 +75,23 @@ function remixApplyRecordPath(homeDir: string, projectId: string, requestId: str
   return path.join(projectStateDir(homeDir, projectId), 'remixes', `apply-${requestId}.json`);
 }
 
+function maybeInjectFault(env: NodeJS.ProcessEnv | undefined, checkpoint: string): void {
+  const fault = env?.VF_TEST_FAULT ?? process.env.VF_TEST_FAULT;
+  if (fault === `remix-apply:${checkpoint}`) {
+    throw new BlockedError(
+      'OP_INTERRUPTED',
+      [checkpoint],
+      `BLOCKED OP_INTERRUPTED: injected fault at ${checkpoint}`,
+    );
+  }
+}
+
 export function confirmRemix(options: {
   homeDir: string;
   plan: RemixPlan;
   approver: string;
   issueRef: string;
+  supersedes?: string;
 }): RemixConfirmation {
   if (options.plan.blockers.length > 0) {
     throw new BlockedError(
@@ -82,19 +100,44 @@ export function confirmRemix(options: {
       `BLOCKED PLAN_HAS_BLOCKERS: cannot confirm plan ${options.plan.planId} with ${options.plan.blockers.length} blocker(s)`,
     );
   }
-  const confirmation: RemixConfirmation = {
-    format: 1,
-    planId: options.plan.planId,
-    planDigest: options.plan.planDigest,
-    approver: options.approver,
-    issueRef: options.issueRef,
-    confirmedAt: new Date().toISOString(),
-  };
-  writeJsonAtomic(
-    remixConfirmPath(options.homeDir, options.plan.projectId, options.plan.planId),
-    confirmation,
-  );
-  return confirmation;
+  const unresolved = options.plan.decisions.filter((d) => d.choices.length > 1 && !d.chosen);
+  if (unresolved.length > 0) {
+    throw new BlockedError(
+      'DECISION_UNRESOLVED',
+      unresolved.map((d) => `${d.code}:${d.target}`),
+      `BLOCKED DECISION_UNRESOLVED: ${unresolved.length} decision(s) must be resolved before confirm`,
+    );
+  }
+  const lock = acquireWriteLock(options.homeDir, options.plan.projectId, `remix-confirm:${options.plan.planId}`);
+  try {
+    if (options.supersedes) {
+      const oldPath = remixConfirmPath(options.homeDir, options.plan.projectId, options.supersedes);
+      if (fs.existsSync(oldPath)) {
+        const oldConf = JSON.parse(fs.readFileSync(oldPath, 'utf8')) as RemixConfirmation;
+        oldConf.revoked = {
+          supersededBy: options.plan.planId,
+          reason: 'superseded',
+          revokedAt: new Date().toISOString(),
+        };
+        writeJsonAtomic(oldPath, oldConf);
+      }
+    }
+    const confirmation: RemixConfirmation = {
+      format: 1,
+      planId: options.plan.planId,
+      planDigest: options.plan.planDigest,
+      approver: options.approver,
+      issueRef: options.issueRef,
+      confirmedAt: new Date().toISOString(),
+    };
+    writeJsonAtomic(
+      remixConfirmPath(options.homeDir, options.plan.projectId, options.plan.planId),
+      confirmation,
+    );
+    return confirmation;
+  } finally {
+    releaseWriteLock(options.homeDir, options.plan.projectId, lock.token);
+  }
 }
 
 export function applyRemix(options: {
@@ -145,11 +188,28 @@ export function applyRemix(options: {
       );
     }
     const confirmation = JSON.parse(fs.readFileSync(confirmPath, 'utf8')) as RemixConfirmation;
+    if (confirmation.revoked) {
+      throw new BlockedError(
+        'CONFIRMATION_REVOKED',
+        [plan.planId, confirmation.revoked.supersededBy ?? 'revoked'],
+        `BLOCKED CONFIRMATION_REVOKED: confirmation for plan ${plan.planId} was revoked`,
+      );
+    }
     if (confirmation.planDigest !== plan.planDigest) {
       throw new BlockedError(
         'CONFIRMATION_DIGEST_MISMATCH',
         [plan.planId, confirmation.planDigest, plan.planDigest],
         `BLOCKED CONFIRMATION_DIGEST_MISMATCH: confirmation digest does not match plan digest`,
+      );
+    }
+
+    // C8: Refuse dirty tracked worktree before applying
+    const dirty = gitStdout(['status', '--porcelain', '--untracked-files=no'], { cwd: repoDir, env });
+    if (dirty.length > 0) {
+      throw new BlockedError(
+        'DIRTY_WORKTREE',
+        dirty.split(/\r?\n/).filter(Boolean),
+        `BLOCKED DIRTY_WORKTREE: worktree has uncommitted tracked changes`,
       );
     }
 
@@ -173,11 +233,26 @@ export function applyRemix(options: {
       );
     }
 
+    const plannedFiles = Array.from(
+      new Set([
+        ...plan.selections.filter((s) => !s.inherited).map((s) => s.targetPath ?? s.sourcePath),
+        'artifacts/scene_plan.json',
+        'artifacts/edit_decisions.json',
+        'artifacts/asset_manifest.json',
+      ]),
+    );
+    const plannedRefs = Array.from(
+      new Set(plan.selections.filter((s) => !s.inherited).map((s) => s.sourceSha)),
+    ).map((_, i) => `refs/videoflow/sources/${plan.planId}/${i + 1}`);
+
     appendOpLog(homeDir, plan.projectId, {
       op: 'remix-apply',
       phase: 'started',
       ref: plan.planId,
       snapshotSha: plan.baseSha,
+      worktreeDir: repoDir,
+      touchedFiles: plannedFiles,
+      createdRefs: plannedRefs,
     });
     opStarted = true;
 
@@ -191,14 +266,14 @@ export function applyRemix(options: {
       gitStdout(['update-ref', refName, sel.sourceSha], { cwd: repoDir, env });
       createdRefs.push(refName);
     }
+    maybeInjectFault(env, 'after-refs');
 
     const patchedFiles: string[] = [];
     const copiedAssets: Array<{ path: string; sha256: string; sourceSha: string }> = [];
 
-    // 1. Copy & verify non-inherited source objects from sourceSha
-    for (const sel of plan.selections) {
-      if (sel.inherited || sel.kind === 'fullNarration' || sel.kind === 'shotNarration') continue;
-      const bytes = execFileSync('git', ['-C', repoDir, 'show', `${sel.sourceSha}:${sel.sourcePath}`], {
+    // 1. Copy & verify non-inherited source objects (including narration stems and C6 remaps)
+    const copyAndVerify = (sourceSha: string, sourceRel: string, destRel: string): void => {
+      const bytes = execFileSync('git', ['-C', repoDir, 'show', `${sourceSha}:${sourceRel}`], {
         maxBuffer: 64 * 1024 * 1024,
         env: { ...process.env, ...env },
       });
@@ -209,7 +284,7 @@ export function applyRemix(options: {
       const expectedSha256 = ptrMatch
         ? ptrMatch[1]!
         : createHash('sha256').update(bytes).digest('hex');
-      const targetAbs = path.join(repoDir, sel.sourcePath);
+      const targetAbs = path.join(repoDir, destRel);
       if (!fileBackups.has(targetAbs)) {
         fileBackups.set(targetAbs, fs.existsSync(targetAbs) ? fs.readFileSync(targetAbs) : null);
       }
@@ -230,8 +305,8 @@ export function applyRemix(options: {
         if (!fs.existsSync(lfsObj)) {
           throw new BlockedError(
             'LFS_MISSING',
-            [sel.sourcePath, expectedSha256],
-            `BLOCKED LFS_MISSING: LFS object ${expectedSha256} for ${sel.sourcePath} not found`,
+            [sourceRel, expectedSha256],
+            `BLOCKED LFS_MISSING: LFS object ${expectedSha256} for ${sourceRel} not found`,
           );
         }
         fs.copyFileSync(lfsObj, targetAbs);
@@ -242,13 +317,26 @@ export function applyRemix(options: {
       if (actualSha256 !== expectedSha256) {
         throw new BlockedError(
           'LFS_OID_MISMATCH',
-          [sel.sourcePath, expectedSha256, actualSha256],
-          `BLOCKED LFS_OID_MISMATCH: copied ${sel.sourcePath} failed SHA-256 verification`,
+          [destRel, expectedSha256, actualSha256],
+          `BLOCKED LFS_OID_MISMATCH: copied ${destRel} failed SHA-256 verification`,
         );
       }
-      copiedAssets.push({ path: sel.sourcePath, sha256: actualSha256, sourceSha: sel.sourceSha });
-      patchedFiles.push(sel.sourcePath);
+      copiedAssets.push({ path: destRel, sha256: actualSha256, sourceSha });
+      if (!patchedFiles.includes(destRel)) patchedFiles.push(destRel);
+    };
+
+    for (const sel of plan.selections) {
+      if (sel.inherited) continue;
+      if (sel.kind === 'fullNarration' || sel.kind === 'shotNarration') {
+        for (const seg of sel.narrationSegments ?? []) {
+          if (!seg.path) continue;
+          copyAndVerify(sel.sourceSha, seg.path, seg.path);
+        }
+        continue;
+      }
+      copyAndVerify(sel.sourceSha, sel.sourcePath, sel.targetPath ?? sel.sourcePath);
     }
+    maybeInjectFault(env, 'after-copy');
 
     // 2. Per-object patch of scene_plan.json when present (untouched scenes stay identical)
     for (const spRel of ['artifacts/scene_plan.json', 'scene_plan.json']) {
@@ -283,9 +371,16 @@ export function applyRemix(options: {
       break;
     }
 
-    // 3. Per-object patch of edit_decisions.json (cuts[] + mapped narration start_seconds, never hardcoded i * 10)
+    // 3. Per-object patch of edit_decisions.json (native + legacy)
     const narrationSel = plan.selections.find((s) => s.kind === 'fullNarration' || s.kind === 'shotNarration');
-    const segById = new Map((narrationSel?.narrationSegments ?? []).map((s) => [s.id, s]));
+    const extendDecisions = new Map(
+      plan.decisions
+        .filter((d) => d.code === 'AV_OVERRUN' && d.chosen === 'extend_still' && d.deltaSeconds)
+        .map((d) => [d.target, d.deltaSeconds!]),
+    );
+    const hasAdjustNarration = plan.decisions.some(
+      (d) => d.code === 'AV_OVERRUN' && d.chosen === 'adjust_narration',
+    );
     for (const edRel of ['artifacts/edit_decisions.json', 'edit_decisions.json']) {
       const edAbs = path.join(repoDir, edRel);
       if (!fs.existsSync(edAbs)) continue;
@@ -294,45 +389,199 @@ export function applyRemix(options: {
         audio?: { narration?: { segments?: Array<Record<string, unknown>> } };
         [k: string]: unknown;
       };
+      const isNativeEd =
+        Array.isArray(ed.cuts) &&
+        ed.cuts.length > 0 &&
+        (typeof ed.cuts[0]!.source === 'string' || typeof ed.cuts[0]!.out_seconds === 'number');
       let edChanged = false;
+      const cutStartBySceneId = new Map<string, number>();
       if (Array.isArray(ed.cuts)) {
-        for (const cut of ed.cuts) {
-          const sid = typeof cut.scene_id === 'string' ? cut.scene_id : '';
+        let shiftAcc = 0;
+        for (let i = 0; i < ed.cuts.length; i++) {
+          const cut = ed.cuts[i]!;
+          const sid = typeof cut.scene_id === 'string' ? cut.scene_id : `scene-${String(i + 1).padStart(2, '0')}`;
           const sel = plan.selections.find(
             (s) => s.kind === 'shotClip' && !s.inherited && s.target === sid,
           );
           if (sel) {
-            cut.path = sel.sourcePath;
+            const destPath = sel.targetPath ?? sel.sourcePath;
+            if (isNativeEd) {
+              cut.source = destPath;
+            } else {
+              cut.path = destPath;
+            }
             edChanged = true;
+          }
+          const delta = extendDecisions.get(sid) ?? 0;
+          if (isNativeEd && typeof cut.in_seconds === 'number' && typeof cut.out_seconds === 'number') {
+            cutStartBySceneId.set(sid, shiftAcc);
+            let outSec = cut.out_seconds;
+            if (delta > 0) {
+              outSec = Number((outSec + delta).toFixed(3));
+              cut.out_seconds = outSec;
+              edChanged = true;
+            }
+            shiftAcc += outSec - cut.in_seconds;
+          } else if (typeof cut.start_seconds === 'number') {
+            let startSec = cut.start_seconds;
+            if (delta > 0) {
+              startSec = Number((startSec + shiftAcc).toFixed(3));
+              cut.start_seconds = startSec;
+              if (typeof cut.duration_seconds === 'number') {
+                cut.duration_seconds = Number((cut.duration_seconds + delta).toFixed(3));
+              }
+              edChanged = true;
+            }
+            cutStartBySceneId.set(sid, startSec);
+            shiftAcc += delta;
           }
         }
       }
       if (narrationSel?.narrationSegments && ed.audio?.narration) {
-        const cutStartBySceneId = new Map<string, number>();
-        if (Array.isArray(ed.cuts)) {
-          for (const cut of ed.cuts) {
-            const sid = typeof cut.scene_id === 'string' ? cut.scene_id : '';
-            if (sid && typeof cut.start_seconds === 'number') {
-              cutStartBySceneId.set(sid, cut.start_seconds);
+        if (isNativeEd) {
+          // Compute per-scene shift while preserving intra-scene offsets so multi-segment scenes never overlap.
+          const sceneCounts = new Map<string, number>();
+          const minStartByScene = new Map<string, number>();
+          for (const seg of narrationSel.narrationSegments) {
+            sceneCounts.set(seg.sceneId, (sceneCounts.get(seg.sceneId) ?? 0) + 1);
+            const cur = minStartByScene.get(seg.sceneId);
+            if (cur === undefined || seg.startSeconds < cur) {
+              minStartByScene.set(seg.sceneId, seg.startSeconds);
             }
           }
+          const resolveSegStart = (next: { sceneId: string; startSeconds: number }): number => {
+            const targetCutStart = cutStartBySceneId.get(next.sceneId);
+            if (targetCutStart === undefined) return next.startSeconds;
+            const count = sceneCounts.get(next.sceneId) ?? 1;
+            if (count > 1) {
+              // Multi-segment scene: preserve exact source offset from target cut start
+              const relOffset = next.startSeconds - (minStartByScene.get(next.sceneId) ?? 0);
+              return Number((next.startSeconds >= targetCutStart ? next.startSeconds : targetCutStart + relOffset).toFixed(3));
+            }
+            return targetCutStart;
+          };
+          if (narrationSel.kind === 'fullNarration') {
+            ed.audio.narration.segments = narrationSel.narrationSegments.map((next) => {
+              const start = resolveSegStart(next);
+              const end =
+                next.endSeconds !== undefined
+                  ? next.endSeconds
+                  : next.durationSeconds !== undefined
+                    ? Number((start + next.durationSeconds).toFixed(3))
+                    : start;
+              return {
+                asset_id: next.id,
+                start_seconds: start,
+                end_seconds: end,
+              };
+            });
+            edChanged = true;
+          } else {
+            const byId = new Map(narrationSel.narrationSegments.map((seg) => [seg.id, seg]));
+            if (Array.isArray(ed.audio.narration.segments)) {
+              for (const seg of ed.audio.narration.segments) {
+                const aid = typeof seg.asset_id === 'string' ? seg.asset_id : '';
+                const next = byId.get(aid);
+                if (next) {
+                  const start = resolveSegStart(next);
+                  seg.start_seconds = start;
+                  if (next.endSeconds !== undefined) {
+                    seg.end_seconds = next.endSeconds;
+                  } else if (next.durationSeconds !== undefined) {
+                    seg.end_seconds = Number((start + next.durationSeconds).toFixed(3));
+                  }
+                  edChanged = true;
+                }
+              }
+            }
+          }
+        } else {
+          ed.audio.narration.segments = narrationSel.narrationSegments.map((seg) => ({
+            id: seg.id,
+            scene_id: seg.sceneId,
+            path: seg.path,
+            start_seconds: cutStartBySceneId.get(seg.sceneId) ?? seg.startSeconds,
+            ...(seg.durationSeconds !== undefined ? { duration_seconds: seg.durationSeconds } : {}),
+          }));
+          edChanged = true;
         }
-        ed.audio.narration.segments = narrationSel.narrationSegments.map((seg) => ({
-          id: seg.id,
-          scene_id: seg.sceneId,
-          path: seg.path,
-          start_seconds: cutStartBySceneId.get(seg.sceneId) ?? seg.startSeconds,
-          ...(seg.durationSeconds !== undefined ? { duration_seconds: seg.durationSeconds } : {}),
-        }));
-        edChanged = true;
       }
       if (edChanged) {
         fileBackups.set(edAbs, fs.readFileSync(edAbs));
         writeJsonAtomic(edAbs, ed);
-        patchedFiles.push(edRel);
+        if (!patchedFiles.includes(edRel)) patchedFiles.push(edRel);
+        const omDir = env?.OPENMONTAGE_DIR ?? process.env.OPENMONTAGE_DIR;
+        const venvPy = omDir ? path.join(omDir, '.venv', 'bin', 'python') : undefined;
+        const pyBin = env?.OPENMONTAGE_PYTHON ?? process.env.OPENMONTAGE_PYTHON ?? (venvPy && fs.existsSync(venvPy) ? venvPy : 'python3');
+        if (isNativeEd && omDir && fs.existsSync(path.join(omDir, 'schemas', 'artifacts', 'edit_decisions.schema.json'))) {
+          const check = validateJsonAgainstSchema(omDir, pyBin, 'schemas/artifacts/edit_decisions.schema.json', edAbs, { ...process.env, ...env });
+          if (!check.valid) {
+            throw new BlockedError('SCHEMA_MISMATCH', [edRel], `BLOCKED SCHEMA_MISMATCH: ${check.error ?? 'edit_decisions validation failed'}`);
+          }
+        }
       }
       break;
     }
+
+    // 3b. Per-object patch of native artifacts/asset_manifest.json when present
+    const omManifestAbs = path.join(repoDir, 'artifacts', 'asset_manifest.json');
+    if (fs.existsSync(omManifestAbs)) {
+      const m = JSON.parse(fs.readFileSync(omManifestAbs, 'utf8')) as {
+        assets?: unknown;
+        [k: string]: unknown;
+      };
+      if (Array.isArray(m.assets)) {
+        let mChanged = false;
+        for (const asset of m.assets as Array<Record<string, unknown>>) {
+          if ((asset.type === 'animation' || asset.type === 'video') && typeof asset.scene_id === 'string') {
+            const sel = plan.selections.find(
+              (s) => s.kind === 'shotClip' && !s.inherited && s.target === asset.scene_id,
+            );
+            if (sel) {
+              asset.path = sel.targetPath ?? sel.sourcePath;
+              if (sel.measuredDurationSeconds !== undefined) {
+                asset.duration_seconds = sel.measuredDurationSeconds;
+              }
+              mChanged = true;
+            }
+          }
+        }
+        if (narrationSel && !narrationSel.inherited && narrationSel.narrationSegments?.length && narrationSel.kind === 'fullNarration') {
+          const nonNarration = (m.assets as Array<Record<string, unknown>>).filter((a) => a.type !== 'narration');
+          const nextNarration = narrationSel.narrationSegments.map((seg) => ({
+            id: seg.id,
+            scene_id: seg.sceneId,
+            type: 'narration',
+            source_tool: 'local-ffmpeg',
+            path: seg.path,
+            ...(seg.measuredDurationSeconds !== undefined
+              ? { duration_seconds: seg.measuredDurationSeconds }
+              : seg.durationSeconds !== undefined
+                ? { duration_seconds: seg.durationSeconds }
+                : {}),
+          }));
+          m.assets = [...nonNarration, ...nextNarration];
+          mChanged = true;
+        }
+        if (mChanged) {
+          fileBackups.set(omManifestAbs, fs.readFileSync(omManifestAbs));
+          writeJsonAtomic(omManifestAbs, m);
+          if (!patchedFiles.includes('artifacts/asset_manifest.json')) {
+            patchedFiles.push('artifacts/asset_manifest.json');
+          }
+          const omDir = env?.OPENMONTAGE_DIR ?? process.env.OPENMONTAGE_DIR;
+          const venvPy = omDir ? path.join(omDir, '.venv', 'bin', 'python') : undefined;
+          const pyBin = env?.OPENMONTAGE_PYTHON ?? process.env.OPENMONTAGE_PYTHON ?? (venvPy && fs.existsSync(venvPy) ? venvPy : 'python3');
+          if (omDir && fs.existsSync(path.join(omDir, 'schemas', 'artifacts', 'asset_manifest.schema.json'))) {
+            const check = validateJsonAgainstSchema(omDir, pyBin, 'schemas/artifacts/asset_manifest.schema.json', omManifestAbs, { ...process.env, ...env });
+            if (!check.valid) {
+              throw new BlockedError('SCHEMA_MISMATCH', ['artifacts/asset_manifest.json'], `BLOCKED SCHEMA_MISMATCH: ${check.error ?? 'asset_manifest validation failed'}`);
+            }
+          }
+        }
+      }
+    }
+    maybeInjectFault(env, 'after-patch');
 
     // Build source LFS retention list (T7) with each narration stem's own blobId
     const resolveBlobId = (sha: string, relPath: string): string | undefined => {
@@ -367,6 +616,9 @@ export function applyRemix(options: {
     // 4. Derive rework todo via src/archive/rework.ts (excluding already-archived stages)
     const archivedStages = readCommittedArchivedStages(repoDir, plan.planId);
     const reworkTodo = plan.rebuildScope.filter((stage) => !archivedStages.has(stage));
+    if (hasAdjustNarration && !reworkTodo.includes('narration')) {
+      reworkTodo.unshift('narration');
+    }
 
     // 5. Write attempt record linked to baseSha
     const attemptId = `rmx-${plan.planId.slice(4)}-${requestId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8)}`;
@@ -460,6 +712,7 @@ export function applyRemix(options: {
       phase: 'completed',
       ref: plan.planId,
       snapshotSha: plan.baseSha,
+      worktreeDir: repoDir,
     });
     return result;
   } catch (err) {
@@ -480,6 +733,7 @@ export function applyRemix(options: {
         phase: 'failed',
         ref: plan.planId,
         snapshotSha: plan.baseSha,
+        worktreeDir: repoDir,
         error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -492,7 +746,9 @@ export function applyRemix(options: {
 export function recoverOpLog(options: {
   homeDir: string;
   projectId: string;
+  repoDir?: string;
   reason?: string;
+  env?: NodeJS.ProcessEnv;
 }): { recovered: number } {
   const file = opLogPath(options.homeDir, options.projectId);
   if (!fs.existsSync(file)) return { recovered: 0 };
@@ -510,6 +766,28 @@ export function recoverOpLog(options: {
   }
   const ts = new Date().toISOString();
   for (const entry of started.values()) {
+    const wt = typeof entry.worktreeDir === 'string' ? entry.worktreeDir : options.repoDir;
+    const baseSha = typeof entry.snapshotSha === 'string' ? entry.snapshotSha : undefined;
+    if (wt && fs.existsSync(wt)) {
+      if (Array.isArray(entry.touchedFiles) && baseSha) {
+        for (const rel of entry.touchedFiles) {
+          if (typeof rel !== 'string') continue;
+          const exists = runGit(['cat-file', '-e', `${baseSha}:${rel}`], { cwd: wt, env: options.env, allowFail: true });
+          if (exists.status === 0) {
+            runGit(['checkout', baseSha, '--', rel], { cwd: wt, env: options.env, allowFail: true });
+          } else {
+            const abs = path.join(wt, rel);
+            if (fs.existsSync(abs)) fs.rmSync(abs, { force: true });
+          }
+        }
+      }
+      if (Array.isArray(entry.createdRefs)) {
+        for (const refName of entry.createdRefs) {
+          if (typeof refName !== 'string') continue;
+          runGit(['update-ref', '-d', refName], { cwd: wt, env: options.env, allowFail: true });
+        }
+      }
+    }
     fs.appendFileSync(
       file,
       `${JSON.stringify({

@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateIdentity, validateStageRecord } from '../contract/index.js';
 import type { IdentityRecord, StageRecord } from '../contract/types.js';
+import { BlockedError } from '../errors.js';
 import { listTree, pathExistsAt, showFileAt } from '../git/index.js';
+import { listIdentityRecordsWithIssuesAt } from './identity-order.js';
 
 export function readJsonAt(
   repoDir: string,
@@ -39,9 +41,15 @@ export function listIdentityRecordsAt(
   sha: string,
   env?: NodeJS.ProcessEnv,
 ): IdentityRecord[] {
-  return listTree(repoDir, sha, env)
-    .filter((rel) => rel.startsWith('videoflow/identity/') && rel.endsWith('.json'))
-    .map((rel) => validateIdentity(readJsonAt(repoDir, sha, rel, env)));
+  const { records, issues } = listIdentityRecordsWithIssuesAt(repoDir, sha, env);
+  if (issues.length > 0) {
+    throw new BlockedError(
+      'IDENTITY_RECORD_INVALID',
+      issues.map((i) => i.file),
+      `BLOCKED IDENTITY_RECORD_INVALID: ${issues[0]!.file}: ${issues[0]!.message}`,
+    );
+  }
+  return records;
 }
 
 export function listWorktreeStageRecords(repoDir: string): StageRecord[] {

@@ -4,6 +4,7 @@ import { validateQueryResult } from '../contract/index.js';
 import type { QueryItem, QueryRelation, QueryResult } from '../contract/types.js';
 import { BlockedError } from '../errors.js';
 import {
+  gitStdout,
   isLfsPath,
   lfsObjectPath,
   parseLfsPointer,
@@ -24,8 +25,15 @@ function resolveSnapshot(
   if (/^[0-9a-f]{40}$/.test(at)) {
     return at;
   }
-  const verified = verifyRelease({ repoDir, releaseId: at, env });
-  return verified.snapshotSha;
+  if (/^V[1-9][0-9]*$/.test(at)) {
+    const verified = verifyRelease({ repoDir, releaseId: at, env });
+    return verified.snapshotSha;
+  }
+  try {
+    return gitStdout(['rev-parse', '--verify', `${at}^{commit}`], { cwd: repoDir, env });
+  } catch {
+    throw new BlockedError('REF_NOT_FOUND', [at], `BLOCKED REF_NOT_FOUND: ${at}`);
+  }
 }
 
 function projectIdFromGraph(graph: RelationGraph): string {
@@ -139,10 +147,13 @@ export function tracePath(options: {
   repoDir: string;
   at: string;
   path: string;
+  homeDir?: string;
+  projectId?: string;
   env?: NodeJS.ProcessEnv;
 }): QueryResult {
   const snapshotSha = resolveSnapshot(options.repoDir, options.at, options.env);
-  const graph = loadGraph(options.repoDir, snapshotSha, options.env);
+  const cache = options.homeDir && options.projectId ? { homeDir: options.homeDir, projectId: options.projectId } : undefined;
+  const graph = loadGraph(options.repoDir, snapshotSha, options.env, cache);
   const matches = eventsForPath(graph, options.path);
   const producer = producerForPath(graph, options.path) ?? matches[0];
   if (producer === undefined) {
@@ -195,10 +206,13 @@ export function listAssets(options: {
   at: string;
   stage?: string;
   relation?: AssetRelationFilter;
+  homeDir?: string;
+  projectId?: string;
   env?: NodeJS.ProcessEnv;
 }): QueryResult {
   const snapshotSha = resolveSnapshot(options.repoDir, options.at, options.env);
-  const graph = loadGraph(options.repoDir, snapshotSha, options.env);
+  const cache = options.homeDir && options.projectId ? { homeDir: options.homeDir, projectId: options.projectId } : undefined;
+  const graph = loadGraph(options.repoDir, snapshotSha, options.env, cache);
   const selected = graph.events.filter((item) => {
     if (options.stage !== undefined && item.stage !== options.stage) return false;
     return matchesFilter(item, options.relation);

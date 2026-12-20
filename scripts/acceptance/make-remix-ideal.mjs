@@ -143,13 +143,13 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
     },
   };
   const omManifest = {
-    project_id: PROJECT_ID,
-    release_id: releaseId,
+    version: '1.0',
     assets: [
       ...scenes.map((s, idx) => ({
         id: `vis-${idx + 1}`,
         scene_id: s.id,
         type: 'video',
+        source_tool: 'local-ffmpeg',
         path: s.clip,
         duration_seconds: s.duration,
       })),
@@ -157,12 +157,12 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
         id: n.id,
         scene_id: n.sceneId,
         type: 'narration',
+        source_tool: 'local-ffmpeg',
         path: n.path,
-        start_seconds: n.start,
         duration_seconds: n.duration,
       })),
-      { id: 'music-1', type: 'music', path: musicPath, duration_seconds: musicDuration },
-      { id: 'sub-1', type: 'subtitle', path: 'assets/subtitles.srt' },
+      { id: 'music-1', scene_id: 'scene-01', type: 'music', source_tool: 'local-ffmpeg', path: musicPath, duration_seconds: musicDuration },
+      { id: 'sub-1', scene_id: 'scene-01', type: 'subtitle', source_tool: 'local-ffmpeg', path: 'assets/subtitles.srt' },
     ],
   };
   const scriptDoc = {
@@ -218,12 +218,41 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
     },
   };
 
+  const nativeEditDecisions = {
+    version: '1.0',
+    cuts: scenes.map((s, idx) => ({
+      id: `cut${idx + 1}`,
+      source: s.clip,
+      in_seconds: 0,
+      out_seconds: s.duration,
+      layer: 'primary',
+      speed: 1,
+      transition_in: 'cut',
+      transition_duration: 0,
+      reason: s.text,
+    })),
+    render_runtime: 'ffmpeg',
+    renderer_family: 'animation-first',
+    composition_mode: 'atelier',
+    audio: {
+      narration: {
+        segments: narrationSegments.map((n) => ({
+          asset_id: n.id,
+          start_seconds: n.start,
+          end_seconds: Number((n.start + n.duration).toFixed(3)),
+        })),
+      },
+      music: { asset_id: 'music-1', volume: 0.15, fade_in_seconds: 0.5, fade_out_seconds: 1.0, ducking: false },
+    },
+    subtitles: { enabled: true, source: 'assets/subtitles.srt' },
+  };
+
   writeJson(path.join(repo, 'scene_plan.json'), scenePlan);
   writeJson(path.join(repo, 'asset_manifest.json'), assetManifest);
   writeJson(path.join(repo, 'edit_decisions.json'), editDecisions);
   writeJson(path.join(repo, 'artifacts', 'scene_plan.json'), scenePlan);
-  writeJson(path.join(repo, 'artifacts', 'asset_manifest.json'), omManifest);
-  writeJson(path.join(repo, 'artifacts', 'edit_decisions.json'), editDecisions);
+  writeJson(path.join(repo, 'artifacts', 'asset_manifest.json'), { ...omManifest, version: '1.0' });
+  writeJson(path.join(repo, 'artifacts', 'edit_decisions.json'), nativeEditDecisions);
   writeJson(path.join(repo, 'artifacts', 'script.json'), scriptDoc);
   writeJson(path.join(repo, 'videoflow', 'identity', `${releaseId}.json`), {
     format: 1,
@@ -313,9 +342,9 @@ function main() {
   makeClip(path.join(assets, 'C3.mp4'), COLORS.C3, 10);
   makeClip(path.join(assets, 'C4.mp4'), COLORS.C4, 10);
 
-  // Narration stems
-  makeTone(path.join(assets, 'N1_1.wav'), FREQS.N1_1, 9.0);
-  makeTone(path.join(assets, 'N1_2.wav'), FREQS.N1_2, 9.5);
+  // Narration stems (N1: 8.5 / 9.0 / 11.5s per Planner matrix)
+  makeTone(path.join(assets, 'N1_1.wav'), FREQS.N1_1, 8.5);
+  makeTone(path.join(assets, 'N1_2.wav'), FREQS.N1_2, 9.0);
   makeTone(path.join(assets, 'N1_3.wav'), FREQS.N1_3, 11.5);
   makeTone(path.join(assets, 'N2_1.wav'), FREQS.N2_1, 9.0);
   makeTone(path.join(assets, 'N2_2.wav'), FREQS.N2_2, 9.0);
@@ -400,8 +429,24 @@ function main() {
     v3,
   );
 
+  const args = process.argv.slice(2);
+  const variantIdx = args.indexOf('--variant');
+  const variant = variantIdx >= 0 ? args[variantIdx + 1] : undefined;
+  if (variant === 'source-missing') {
+    fs.rmSync(path.join(repo, 'assets', 'B2.mp4'), { force: true });
+    fs.rmSync(path.join(repo, 'assets', 'C3.mp4'), { force: true });
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-m', 'variant source-missing: remove B2 and C3']);
+    const v4b = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['tag', '-a', 'V4b', v4b, '-m', 'V4b source-missing variant']);
+  } else if (variant === 'same-path') {
+    makeClip(path.join(repo, 'assets', 'C3.mp4'), '0x993355', 10);
+    git(repo, ['add', 'assets/C3.mp4']);
+    git(repo, ['commit', '-m', 'variant same-path: re-render C3 with different bytes']);
+  }
+
   process.stdout.write(
-    `${JSON.stringify({ projectId: PROJECT_ID, repo, vfCli: VF, releases: { V1: v1, V2: v2, V3: v3, V4: v4 } }, null, 2)}\n`,
+    `${JSON.stringify({ projectId: PROJECT_ID, repo, vfCli: VF, releases: { V1: v1, V2: v2, V3: v3, V4: v4 }, ...(variant ? { variant } : {}) }, null, 2)}\n`,
   );
 }
 

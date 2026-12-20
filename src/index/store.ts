@@ -138,6 +138,17 @@ export function rebuildDerivedIndex(options: {
           blob_id TEXT PRIMARY KEY,
           parsed_json TEXT NOT NULL
         );
+        CREATE TABLE graph_cache (
+          snapshot_sha TEXT PRIMARY KEY,
+          graph_json TEXT NOT NULL
+        );
+        CREATE TABLE remix_results (
+          snapshot_sha TEXT NOT NULL,
+          plan_id TEXT NOT NULL,
+          result_id TEXT NOT NULL,
+          record_json TEXT NOT NULL,
+          PRIMARY KEY (snapshot_sha, plan_id, result_id)
+        );
         CREATE TABLE meta (
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
@@ -188,6 +199,66 @@ export function rebuildDerivedIndex(options: {
       }
       for (const e of graph.edges) {
         insertRel.run(e.child, 'parent', `snapshot:${e.child}`, `snapshot:${e.parent}`);
+      }
+      const insertRemix = db.prepare(
+        'INSERT OR REPLACE INTO remix_results (snapshot_sha, plan_id, result_id, record_json) VALUES (?, ?, ?, ?)',
+      );
+      const insertGraph = db.prepare(
+        'INSERT OR REPLACE INTO graph_cache (snapshot_sha, graph_json) VALUES (?, ?)',
+      );
+      for (const s of graph.snapshots) {
+        const resList = runGit(['ls-tree', '-r', '--name-only', s.sha], {
+          cwd: options.repoDir,
+          env: options.env,
+          allowFail: true,
+        });
+        const treePaths = resList.stdout.split(/\r?\n/).filter(Boolean);
+        const remixFiles = treePaths
+          .filter((p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith('.json'));
+        for (const rf of remixFiles) {
+          const raw = runGit(['show', `${s.sha}:${rf}`], { cwd: options.repoDir, env: options.env, allowFail: true });
+          if (raw.status !== 0) continue;
+          try {
+            const rec = JSON.parse(raw.stdout) as { planId?: string; resultId?: string };
+            if (rec.planId && rec.resultId) {
+              insertRemix.run(s.sha, rec.planId, rec.resultId, raw.stdout);
+            }
+          } catch {
+            // ignore malformed historical remix result
+          }
+        }
+        // Populate graph_cache for snapshots that have stage or identity records
+        const stageFiles = treePaths.filter((p) => p.startsWith('videoflow/stages/') && p.endsWith('.json'));
+        const idFiles = treePaths.filter((p) => p.startsWith('videoflow/identity/') && p.endsWith('.json'));
+        if (stageFiles.length > 0 || idFiles.length > 0) {
+          try {
+            const records = stageFiles.map((f) =>
+              JSON.parse(runGit(['show', `${s.sha}:${f}`], { cwd: options.repoDir, env: options.env }).stdout) as Record<string, unknown>,
+            );
+            const identities = idFiles.map((f) =>
+              JSON.parse(runGit(['show', `${s.sha}:${f}`], { cwd: options.repoDir, env: options.env }).stdout) as Record<string, unknown>,
+            );
+            const events: Array<Record<string, unknown>> = [];
+            for (const rec of records) {
+              const runId = String(rec.runId ?? '');
+              const stage = String(rec.stage ?? '');
+              const recordPath = `videoflow/stages/${runId}.json`;
+              const logRes = runGit(['log', '--diff-filter=A', '-n', '1', '--format=%H', '--', recordPath], {
+                cwd: options.repoDir,
+                env: options.env,
+                allowFail: true,
+              });
+              const evidenceSha = logRes.stdout.trim() || s.sha;
+              const recEvents = Array.isArray(rec.events) ? (rec.events as Array<Record<string, unknown>>) : [];
+              for (const ev of recEvents) {
+                events.push({ event: ev, stage, runId, recordPath, evidenceSha });
+              }
+            }
+            insertGraph.run(s.sha, JSON.stringify({ snapshotSha: s.sha, records, identities, events }));
+          } catch {
+            // ignore malformed historical records
+          }
+        }
       }
     } finally {
       db.close();
@@ -318,4 +389,75 @@ export function getDerivedIndexCounts(
     }
   }
   return null;
+}
+
+export const queryStats = {
+  indexHits: 0,
+  liveLoads: 0,
+};
+
+export function resetQueryStats(): void {
+  queryStats.indexHits = 0;
+  queryStats.liveLoads = 0;
+}
+
+export function readCachedRemixResults(options: {
+  homeDir: string;
+  repoDir: string;
+  projectId: string;
+  snapshotSha: string;
+  env?: NodeJS.ProcessEnv;
+}): Array<Record<string, unknown>> | null {
+  const { ctor: DatabaseSync } = loadSqliteCtor();
+  if (!DatabaseSync) return null;
+  const dbPath = indexSqlitePath(options.homeDir, options.projectId);
+  if (!fs.existsSync(dbPath)) return null;
+  const db = new DatabaseSync(dbPath);
+  try {
+    const metaRow = db.prepare('SELECT value FROM meta WHERE key = ?').get('refsDigest') as
+      | { value?: string }
+      | undefined;
+    const currentDigest = computeRefsDigest(options.repoDir, options.env);
+    if (!metaRow?.value || metaRow.value !== currentDigest) return null;
+    const rows = db
+      .prepare('SELECT record_json FROM remix_results WHERE snapshot_sha = ?')
+      .all(options.snapshotSha) as Array<{ record_json?: string }>;
+    queryStats.indexHits += 1;
+    return rows.map((r) => JSON.parse(r.record_json ?? '{}') as Record<string, unknown>);
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
+}
+
+export function readCachedGraph(options: {
+  homeDir: string;
+  repoDir: string;
+  projectId: string;
+  snapshotSha: string;
+  env?: NodeJS.ProcessEnv;
+}): unknown | null {
+  const { ctor: DatabaseSync } = loadSqliteCtor();
+  if (!DatabaseSync) return null;
+  const dbPath = indexSqlitePath(options.homeDir, options.projectId);
+  if (!fs.existsSync(dbPath)) return null;
+  const db = new DatabaseSync(dbPath);
+  try {
+    const metaRow = db.prepare('SELECT value FROM meta WHERE key = ?').get('refsDigest') as
+      | { value?: string }
+      | undefined;
+    const currentDigest = computeRefsDigest(options.repoDir, options.env);
+    if (!metaRow?.value || metaRow.value !== currentDigest) return null;
+    const row = db
+      .prepare('SELECT graph_json FROM graph_cache WHERE snapshot_sha = ?')
+      .get(options.snapshotSha) as { graph_json?: string } | undefined;
+    if (!row?.graph_json) return null;
+    queryStats.indexHits += 1;
+    return JSON.parse(row.graph_json);
+  } catch {
+    return null;
+  } finally {
+    db.close();
+  }
 }
