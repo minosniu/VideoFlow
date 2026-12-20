@@ -223,6 +223,8 @@ function main() {
   git(repo, ['init', '-b', 'main']);
   git(repo, ['config', 'user.name', 'VideoFlow Fixture']);
   git(repo, ['config', 'user.email', 'fixture@videoflow.local']);
+  git(repo, ['lfs', 'install', '--local']);
+  git(repo, ['lfs', 'track', '*.mp4', '*.wav', '*.png']);
 
   const assets = path.join(repo, 'assets');
   // Visuals
