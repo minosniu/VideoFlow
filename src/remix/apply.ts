@@ -8,7 +8,12 @@ import type { ChangeTodoItem } from '../contract/types.js';
 import { BlockedError } from '../errors.js';
 import { gitStdout, runGit } from '../git/exec.js';
 import { validateJsonAgainstSchema } from '../openmontage.js';
-import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
+import {
+  acquireWriteLock,
+  registerLockWriter,
+  releaseWriteLock,
+  unregisterLockWriter,
+} from '../state/lock.js';
 import { activeWorkspacePath, opLogPath, projectStateDir } from '../state/paths.js';
 import { readAttemptState, readGeneration } from '../state/store.js';
 import { assertWritableActiveWorkspace, readUnfinishedOps } from '../workspaces/switch.js';
@@ -192,6 +197,12 @@ export function applyRemix(options: {
 }): RemixApplyResult {
   const { homeDir, repoDir, plan, requestId, attemptId: requestedAttemptId, changeId: requestedChangeId, env } = options;
   const lock = acquireWriteLock(homeDir, plan.projectId, `remix-apply:${requestId}`);
+  const writerToken = `apply:${requestId}`;
+  registerLockWriter(homeDir, plan.projectId, lock.token, {
+    pid: process.pid,
+    token: writerToken,
+    outputScope: 'videoflow/remixes/',
+  });
   const createdRefs: string[] = [];
   const fileBackups = new Map<string, Buffer | null>();
   let opStarted = false;
@@ -859,6 +870,7 @@ export function applyRemix(options: {
     }
     throw err;
   } finally {
+    unregisterLockWriter(homeDir, plan.projectId, lock.token, writerToken);
     releaseWriteLock(homeDir, plan.projectId, lock.token);
   }
 }
@@ -972,6 +984,12 @@ export function reopenRemix(options: {
   }
 
   const lock = acquireWriteLock(homeDir, resolvedProjectId, `remix-reopen:${attemptId}`);
+  const writerToken = `reopen:${attemptId}`;
+  registerLockWriter(homeDir, resolvedProjectId, lock.token, {
+    pid: process.pid,
+    token: writerToken,
+    outputScope: 'videoflow/changes/',
+  });
   try {
     const attempt = readAttemptState(homeDir, resolvedProjectId, attemptId);
     if (attempt === null) {
@@ -1095,6 +1113,7 @@ export function reopenRemix(options: {
       reopenedAt: new Date().toISOString(),
     };
   } finally {
+    unregisterLockWriter(homeDir, resolvedProjectId, lock.token, writerToken);
     releaseWriteLock(homeDir, resolvedProjectId, lock.token);
   }
 }

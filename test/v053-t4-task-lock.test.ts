@@ -87,6 +87,35 @@ test('v0.5.3 T4: takeoverWriteLock CAS lets only one taker win and bumps executi
   }
 });
 
+test('v0.5.3 T4: concurrent two-taker race lets exactly one win', async () => {
+  const homeDir = makeHome();
+  try {
+    const projectId = 'proj-t4-race';
+    writeLockForTest(homeDir, projectId, {
+      pid: 999999,
+      token: 'tok-race',
+      owner: 'dead',
+      executionEpoch: 1,
+      writers: [],
+      createdAt: new Date().toISOString(),
+    });
+    const results = await Promise.allSettled([
+      Promise.resolve().then(() => takeoverWriteLock(homeDir, projectId, 'tok-race', 'taker-a')),
+      Promise.resolve().then(() => takeoverWriteLock(homeDir, projectId, 'tok-race', 'taker-b')),
+    ]);
+    const wins = results.filter((r) => r.status === 'fulfilled');
+    const losses = results.filter((r) => r.status === 'rejected');
+    assert.equal(wins.length, 1);
+    assert.equal(losses.length, 1);
+    if (wins[0]?.status === 'fulfilled') {
+      assert.equal(wins[0].value.executionEpoch, 2);
+      releaseWriteLock(homeDir, projectId, wins[0].value.token);
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
 test('v0.5.3 T4: remix task status, handoff seq/epoch guards, and unknown external op block', () => {
   const homeDir = makeHome();
   try {

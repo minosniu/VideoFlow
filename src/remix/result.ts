@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BlockedError } from '../errors.js';
-import { isLfsPath, parseLfsPointer, pathExistsAt, showFileAt } from '../git/index.js';
+import { BlockedError, ConflictError } from '../errors.js';
+import { gitStdout, isLfsPath, parseLfsPointer, pathExistsAt, runGit, showFileAt } from '../git/index.js';
 import { listTree } from '../git/repo.js';
 import { queryStats, readCachedRemixResults } from '../index/store.js';
+import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
 
 export interface RemixResultEntry {
   target: string;
@@ -69,61 +70,114 @@ export function recordRemixResult(options: {
   mixPath?: string;
   at?: string;
   entries: RemixResultEntry[];
+  homeDir?: string;
+  projectId?: string;
+  saveSnapshot?: boolean;
   env?: NodeJS.ProcessEnv;
-}): { recordPath: string; record: RemixResultRecord } {
+}): { recordPath: string; record: RemixResultRecord; snapshotSha?: string; deduplicated?: boolean } {
   const at = options.at ?? 'HEAD';
-  let mixPath = options.mixPath;
-  if (!mixPath) {
-    for (const rel of ['artifacts/edit_decisions.json', 'edit_decisions.json']) {
-      if (!pathExistsAt(options.repoDir, at, rel, options.env)) continue;
-      try {
-        const ed = JSON.parse(showFileAt(options.repoDir, at, rel, options.env)) as {
-          metadata?: { mix_path?: string; audio_master?: string };
-        };
-        if (typeof ed.metadata?.mix_path === 'string') {
-          mixPath = ed.metadata.mix_path;
-          break;
-        }
-      } catch {
-        // ignore invalid json
-      }
-    }
-  }
-
-  let derivedMixOid = options.derivedMixOid;
-  if (mixPath) {
-    if (!pathExistsAt(options.repoDir, at, mixPath, options.env)) {
-      throw new BlockedError(
-        'MIX_MISSING',
-        [mixPath],
-        `BLOCKED MIX_MISSING: mix file ${mixPath} not found at ${at}`,
-      );
-    }
-    const computedOid = computeCommittedOid(options.repoDir, at, mixPath, options.env);
-    if (options.derivedMixOid && options.derivedMixOid !== computedOid) {
-      throw new BlockedError(
-        'MIX_OID_MISMATCH',
-        [mixPath, options.derivedMixOid, computedOid],
-        `BLOCKED MIX_OID_MISMATCH: expected ${options.derivedMixOid}, got ${computedOid}`,
-      );
-    }
-    derivedMixOid = computedOid;
-  }
-
   const recordRel = `videoflow/remixes/${options.planId}/results/${options.resultId}.json`;
   const recordAbs = path.join(options.repoDir, recordRel);
-  const record: RemixResultRecord = {
-    format: 1,
-    planId: options.planId,
-    resultId: options.resultId,
-    ...(derivedMixOid ? { derivedMixOid } : {}),
-    ...(mixPath ? { mixPath } : {}),
-    entries: options.entries,
-    recordedAt: new Date().toISOString(),
-  };
-  fs.mkdirSync(path.dirname(recordAbs), { recursive: true });
-  fs.writeFileSync(recordAbs, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
-  return { recordPath: recordRel, record };
+
+  const lock =
+    options.homeDir && options.projectId
+      ? acquireWriteLock(options.homeDir, options.projectId, `remix-result:${options.resultId}`)
+      : null;
+  try {
+    // Idempotency check by resultId
+    if (fs.existsSync(recordAbs)) {
+      const existing = JSON.parse(fs.readFileSync(recordAbs, 'utf8')) as RemixResultRecord;
+      if (
+        existing.planId === options.planId &&
+        existing.resultId === options.resultId &&
+        JSON.stringify(existing.entries) === JSON.stringify(options.entries) &&
+        (options.derivedMixOid === undefined || existing.derivedMixOid === options.derivedMixOid)
+      ) {
+        const snapshotSha = options.saveSnapshot
+          ? gitStdout(['rev-parse', 'HEAD'], { cwd: options.repoDir, env: options.env })
+          : undefined;
+        return {
+          recordPath: recordRel,
+          record: existing,
+          ...(snapshotSha ? { snapshotSha } : {}),
+          deduplicated: true,
+        };
+      }
+      throw new ConflictError(
+        `CONFLICT REMIX_RESULT_CONFLICT: resultId ${options.resultId} already exists with different content`,
+      );
+    }
+
+    let mixPath = options.mixPath;
+    if (!mixPath) {
+      for (const rel of ['artifacts/edit_decisions.json', 'edit_decisions.json']) {
+        if (!pathExistsAt(options.repoDir, at, rel, options.env)) continue;
+        try {
+          const ed = JSON.parse(showFileAt(options.repoDir, at, rel, options.env)) as {
+            metadata?: { mix_path?: string; audio_master?: string };
+          };
+          if (typeof ed.metadata?.mix_path === 'string') {
+            mixPath = ed.metadata.mix_path;
+            break;
+          }
+        } catch {
+          // ignore invalid json
+        }
+      }
+    }
+
+    let derivedMixOid = options.derivedMixOid;
+    if (mixPath) {
+      if (!pathExistsAt(options.repoDir, at, mixPath, options.env)) {
+        throw new BlockedError(
+          'MIX_MISSING',
+          [mixPath],
+          `BLOCKED MIX_MISSING: mix file ${mixPath} not found at ${at}`,
+        );
+      }
+      const computedOid = computeCommittedOid(options.repoDir, at, mixPath, options.env);
+      if (options.derivedMixOid && options.derivedMixOid !== computedOid) {
+        throw new BlockedError(
+          'MIX_OID_MISMATCH',
+          [mixPath, options.derivedMixOid, computedOid],
+          `BLOCKED MIX_OID_MISMATCH: expected ${options.derivedMixOid}, got ${computedOid}`,
+        );
+      }
+      derivedMixOid = computedOid;
+    }
+
+    const record: RemixResultRecord = {
+      format: 1,
+      planId: options.planId,
+      resultId: options.resultId,
+      ...(derivedMixOid ? { derivedMixOid } : {}),
+      ...(mixPath ? { mixPath } : {}),
+      entries: options.entries,
+      recordedAt: new Date().toISOString(),
+    };
+    fs.mkdirSync(path.dirname(recordAbs), { recursive: true });
+    fs.writeFileSync(recordAbs, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
+
+    let snapshotSha: string | undefined;
+    if (options.saveSnapshot) {
+      runGit(['add', '--', recordRel], { cwd: options.repoDir, env: options.env });
+      runGit(['commit', '-m', `remix: record result ${options.resultId} for ${options.planId}`], {
+        cwd: options.repoDir,
+        env: options.env,
+      });
+      snapshotSha = gitStdout(['rev-parse', 'HEAD'], { cwd: options.repoDir, env: options.env });
+    }
+    return {
+      recordPath: recordRel,
+      record,
+      ...(snapshotSha ? { snapshotSha } : {}),
+      deduplicated: false,
+    };
+  } finally {
+    if (lock && options.homeDir && options.projectId) {
+      releaseWriteLock(options.homeDir, options.projectId, lock.token);
+    }
+  }
 }
 
 function loadResultRecords(options: {

@@ -5,8 +5,8 @@ Use this comment shape. The Default workflow has no custom columns.
 ```md
 Stage: <research|proposal|script|scene_plan|assets|edit|compose|publish>
 Project: <projectId>
-Attempt: first-cut
-Change: initial-production
+Attempt: <attemptId>
+Change: <changeId>
 Run: <runId>
 Base snapshot: <full sha>
 Paths: <comma-separated relative paths>

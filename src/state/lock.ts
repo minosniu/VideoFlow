@@ -145,23 +145,33 @@ export function takeoverWriteLock(
   if (hasAliveWriters(existing)) {
     throw new LockedError('LOCKED: cannot take over lock while parent or child writer is still alive');
   }
-  const tmpPath = `${filePath}.takeover-${process.pid}-${randomUUID()}`;
-  const next: WriteLock = {
-    pid: process.pid,
-    token: randomUUID(),
-    owner: newOwner,
-    executionEpoch: (existing.executionEpoch ?? 1) + 1,
-    writers: [],
-    createdAt: new Date().toISOString(),
-  };
-  writeJsonDurable(tmpPath, next);
-  const recheck = readLock(filePath);
-  if (recheck === null || recheck.token !== expectedToken || hasAliveWriters(recheck)) {
-    fs.rmSync(tmpPath, { force: true });
-    throw new LockedError('LOCKED: lock changed during takeover');
+  const markerPath = `${filePath}.takeover-${expectedToken}`;
+  let markerFd: number;
+  try {
+    markerFd = fs.openSync(markerPath, 'wx');
+    fs.writeFileSync(markerFd, `${process.pid}:${newOwner}\n`, 'utf8');
+    fs.closeSync(markerFd);
+  } catch {
+    throw new LockedError('LOCKED: lock takeover already claimed by another taker');
   }
-  fs.renameSync(tmpPath, filePath);
-  return next;
+  try {
+    const recheck = readLock(filePath);
+    if (recheck === null || recheck.token !== expectedToken || hasAliveWriters(recheck)) {
+      throw new LockedError('LOCKED: lock changed during takeover');
+    }
+    const next: WriteLock = {
+      pid: process.pid,
+      token: randomUUID(),
+      owner: newOwner,
+      executionEpoch: (recheck.executionEpoch ?? 1) + 1,
+      writers: [],
+      createdAt: new Date().toISOString(),
+    };
+    writeJsonDurable(filePath, next);
+    return next;
+  } finally {
+    fs.rmSync(markerPath, { force: true });
+  }
 }
 
 export function releaseWriteLock(

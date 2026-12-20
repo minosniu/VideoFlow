@@ -24,7 +24,13 @@ import {
   recordReceiptSideEffects,
   writeReceipt,
 } from './archive/receipts.js';
-import { acquireWriteLock, releaseWriteLock } from './state/index.js';
+import {
+  acquireWriteLock,
+  getRemixTaskStatus,
+  handoffRemixTask,
+  readGeneration,
+  releaseWriteLock,
+} from './state/index.js';
 import { readTaskStatus } from './archive/status.js';
 import { redactValue, validateReceipt } from './contract/index.js';
 import { runOpenMontagePreflight, resolveOpenMontageRevision, computeManifestDigest } from './openmontage.js';
@@ -175,7 +181,10 @@ Usage:
   vf remix plan --repo <project> --file <intent.json> [--json]
   vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--approver <name>] [--supersedes <planId>] [--json]
   vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--attempt <id>] [--change <id>] [--json]
-  vf remix reopen --repo <project> --attempt <id> --from <snapshotSha> --reason <text> --stages <s1,s2> [--change <id>] [--json]
+  vf remix reopen --repo <project> --attempt <id> --from <snapshotSha> --reason <text> --stages <s1,s2> [--change <id>] [--project <id>] [--json]
+  vf remix status --project <id> --issue <ISSUE> --task <id> [--json]
+  vf remix handoff --project <id> --task <id> --owner <nextOwner> --step <nextStep> --seq <n> --from-owner <owner> --generation <g> --at <sha> [--json]
+  vf remix accept --project <id> --task <id> --owner <owner> --step <step> --seq <n> --generation <g> --at <sha> [--json]
   vf remix result --repo <project> --file <result.json> [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
   vf contract check --repo <project> [--json]
@@ -239,6 +248,7 @@ interface ParsedCli {
     scene?: string;
     history?: boolean;
     reason?: string;
+    seq?: string;
     stages?: string;
     sourceRelease?: string;
     source?: string;
@@ -324,6 +334,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--evidence': 'evidence',
       '--scene': 'scene',
       '--reason': 'reason',
+      '--seq': 'seq',
       '--stages': 'stages',
       '--source-release': 'sourceRelease',
     };
@@ -685,9 +696,25 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
     if (parsed.command === 'release') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
       if (parsed.subcommand === 'create') {
+        const managed = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
+        if (managed) {
+          if (!parsed.flags.attempt) {
+            throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --attempt is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
+          if (!parsed.flags.approvalFile) {
+            throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --approval-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
+          if (!parsed.flags.remixResult) {
+            throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --remix-result is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
+        }
         const approval = parsed.flags.approvalFile
           ? (readJsonFile(path.resolve(parsed.flags.approvalFile)) as ReleaseApproval)
           : undefined;
+        const approvalRef = approval?.approvalRef ?? parsed.flags.authorization ?? (managed ? undefined : 'auth-001');
+        if (!approvalRef) {
+          throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: approvalRef or --authorization is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+        }
         const result = createRelease({
           repoDir: repo,
           homeDir,
@@ -697,7 +724,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           attemptId: parsed.flags.attempt ?? 'first-cut',
           snapshotSha: requireFlag(parsed.flags.at, '--at'),
           finalPath: requireFlag(parsed.flags.finalPath, '--final-path'),
-          approvalRef: approval?.approvalRef ?? parsed.flags.authorization ?? 'auth-001',
+          approvalRef,
           ...(approval ? { approval } : {}),
           ...(parsed.flags.sourceRelease ? { sourceReleaseId: parsed.flags.sourceRelease } : {}),
           ...(parsed.flags.remixResult ? { remixResultId: parsed.flags.remixResult } : {}),
@@ -1153,6 +1180,13 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (parsed.subcommand === 'confirm') {
         const planPath = path.resolve(requireFlag(parsed.flags.planFile, '--plan-file'));
         const plan = readJsonFile(planPath) as RemixPlan;
+        const managed = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
+        if (managed && !parsed.flags.issue) {
+          throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --issue is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+        }
+        if (managed && !parsed.flags.approver) {
+          throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --approver is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+        }
         const confirmation = confirmRemix({
           homeDir,
           plan,
@@ -1204,6 +1238,68 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(reopened) : `${reopened.changeRecordPath}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'status') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const issueRef = requireFlag(parsed.flags.issue, '--issue');
+        const taskId = requireFlag(parsed.flags.task, '--task');
+        const status = getRemixTaskStatus({ homeDir, projectId, issueRef, taskId });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(status) : `${status.taskId} ${status.step} ${status.owner}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'handoff') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const taskId = requireFlag(parsed.flags.task, '--task');
+        const expectedOwner = requireFlag(parsed.flags.from, '--from');
+        const nextOwner = requireFlag(parsed.flags.to, '--to');
+        const nextStep = requireFlag(parsed.flags.stage, '--stage');
+        const expectedSeq = Number(parsed.flags.seq ?? '0');
+        const generation = readGeneration(homeDir, projectId);
+        const headSha = parsed.flags.at ?? '0'.repeat(40);
+        const res = handoffRemixTask({
+          homeDir,
+          projectId,
+          taskId,
+          expectedSeq,
+          expectedOwner,
+          nextOwner,
+          nextStep,
+          generation,
+          headSha,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(res) : `${res.task.handoffSeq}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'accept') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const taskId = requireFlag(parsed.flags.task, '--task');
+        const owner = requireFlag(parsed.flags.to, '--to');
+        const step = requireFlag(parsed.flags.stage, '--stage');
+        const expectedSeq = Number(parsed.flags.seq ?? '0');
+        const generation = readGeneration(homeDir, projectId);
+        const headSha = parsed.flags.at ?? '0'.repeat(40);
+        const res = handoffRemixTask({
+          homeDir,
+          projectId,
+          taskId,
+          expectedSeq,
+          expectedOwner: owner,
+          nextOwner: owner,
+          nextStep: step,
+          generation,
+          headSha,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(res) : `${res.task.handoffSeq}\n`,
           stderr: '',
         };
       }
