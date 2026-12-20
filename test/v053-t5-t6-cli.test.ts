@@ -182,6 +182,11 @@ test('v0.5.3 T6 CLI: managed release create blocks open todo[] and missing publi
       '--final-path', 'exports/final.mp4',
     ];
 
+    // 0. Missing change record blocks with CHANGE_NOT_FOUND
+    const missingChangeRes = await runCli(baseArgs, { env });
+    assert.notEqual(missingChangeRes.exitCode, 0);
+    assert.match(missingChangeRes.stderr, /CHANGE_NOT_FOUND/);
+
     // 1. Open todo[] blocks with REWORK_ORDER
     const changePath = path.join(repoDir, 'videoflow', 'changes', 'chg-open.json');
     fs.mkdirSync(path.dirname(changePath), { recursive: true });

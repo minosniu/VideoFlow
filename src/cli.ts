@@ -43,6 +43,7 @@ import { listSnapshots, resolveParentSha } from './git/snapshots.js';
 import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
 import { switchWorkspace } from './workspaces/switch.js';
 import { consumeApprovalCredential, verifyApprovalCredential } from './archive/approval.js';
+import { readChangeRecord } from './archive/change.js';
 import { verifyNativeCheckpoint } from './archive/native.js';
 import { assertReworkGate } from './archive/rework.js';
 import {
@@ -735,7 +736,14 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           if (cand.snapshotSha !== snapshotSha || cand.attemptId !== parsed.flags.attempt || cand.resultId !== parsed.flags.remixResult) {
             throw new VideoFlowError(`BLOCKED CANDIDATE_MISMATCH: candidate ${parsed.flags.candidate} does not match release inputs`, EXIT_CODE.BLOCKED, 'BLOCKED');
           }
-          // Verify rework todo[] is completely cleared before release
+          // Verify change record exists and rework todo[] is completely cleared before release
+          if (!readChangeRecord(repo, cand.changeId)) {
+            throw new VideoFlowError(
+              `BLOCKED CHANGE_NOT_FOUND: change record ${cand.changeId} not found for candidate ${parsed.flags.candidate}`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
           assertReworkGate({ repoDir: repo, changeId: cand.changeId, stage: 'release' });
           // Verify native publish review is completed and approved
           const publishCheckpoint = verifyNativeCheckpoint(repo, 'publish');
