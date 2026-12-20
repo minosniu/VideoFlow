@@ -42,6 +42,7 @@ import {
   planRemix,
   recordRemixResult,
   recoverOpLog,
+  traceRemixMultiLevel,
   traceRemixSource,
   type RemixIntent,
   type RemixPlan,
@@ -228,6 +229,10 @@ interface ParsedCli {
     planFile?: string;
     approver?: string;
     supersedes?: string;
+    mixPath?: string;
+    direction?: string;
+    depth?: string;
+    remixResult?: string;
     evidence?: string;
     scene?: string;
     history?: boolean;
@@ -309,6 +314,10 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--plan-file': 'planFile',
       '--approver': 'approver',
       '--supersedes': 'supersedes',
+      '--mix-path': 'mixPath',
+      '--direction': 'direction',
+      '--depth': 'depth',
+      '--remix-result': 'remixResult',
       '--evidence': 'evidence',
       '--scene': 'scene',
       '--reason': 'reason',
@@ -983,11 +992,33 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
 
     if (parsed.command === 'trace') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = parsed.flags.project ?? path.basename(repo);
       if (parsed.flags.source) {
+        if (parsed.flags.direction || parsed.flags.depth) {
+          const dir = (parsed.flags.direction ?? 'both') as 'backward' | 'forward' | 'both';
+          const depth = parsed.flags.depth ? Number(parsed.flags.depth) : 8;
+          const result = traceRemixMultiLevel({
+            repoDir: repo,
+            sourceQuery: parsed.flags.source,
+            direction: dir,
+            depth,
+            at: parsed.flags.at ?? 'HEAD',
+            homeDir,
+            projectId,
+            env,
+          });
+          return {
+            exitCode: 0,
+            stdout: parsed.flags.json ? printJson(result) : `${result.levels.length}\n`,
+            stderr: '',
+          };
+        }
         const hits = traceRemixSource({
           repoDir: repo,
           sourceQuery: parsed.flags.source,
           at: parsed.flags.at ?? 'HEAD',
+          homeDir,
+          projectId,
           includeUnknown: true,
           env,
         });
@@ -1014,6 +1045,8 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         repoDir: repo,
         at: requireFlag(parsed.flags.at, '--at'),
         path: requireFlag(parsed.flags.path, '--path'),
+        homeDir,
+        projectId,
         env,
       });
       return {
@@ -1148,7 +1181,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           repoDir: repo,
           planId: payload.planId,
           resultId: payload.resultId,
+          ...(parsed.flags.mixPath ? { mixPath: parsed.flags.mixPath } : {}),
           entries: payload.entries,
+          env,
         });
         return {
           exitCode: 0,

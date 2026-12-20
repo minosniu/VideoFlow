@@ -203,14 +203,17 @@ export function rebuildDerivedIndex(options: {
       const insertRemix = db.prepare(
         'INSERT OR REPLACE INTO remix_results (snapshot_sha, plan_id, result_id, record_json) VALUES (?, ?, ?, ?)',
       );
+      const insertGraph = db.prepare(
+        'INSERT OR REPLACE INTO graph_cache (snapshot_sha, graph_json) VALUES (?, ?)',
+      );
       for (const s of graph.snapshots) {
         const resList = runGit(['ls-tree', '-r', '--name-only', s.sha], {
           cwd: options.repoDir,
           env: options.env,
           allowFail: true,
         });
-        const remixFiles = resList.stdout
-          .split(/\r?\n/)
+        const treePaths = resList.stdout.split(/\r?\n/).filter(Boolean);
+        const remixFiles = treePaths
           .filter((p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith('.json'));
         for (const rf of remixFiles) {
           const raw = runGit(['show', `${s.sha}:${rf}`], { cwd: options.repoDir, env: options.env, allowFail: true });
@@ -222,6 +225,38 @@ export function rebuildDerivedIndex(options: {
             }
           } catch {
             // ignore malformed historical remix result
+          }
+        }
+        // Populate graph_cache for snapshots that have stage or identity records
+        const stageFiles = treePaths.filter((p) => p.startsWith('videoflow/stages/') && p.endsWith('.json'));
+        const idFiles = treePaths.filter((p) => p.startsWith('videoflow/identity/') && p.endsWith('.json'));
+        if (stageFiles.length > 0 || idFiles.length > 0) {
+          try {
+            const records = stageFiles.map((f) =>
+              JSON.parse(runGit(['show', `${s.sha}:${f}`], { cwd: options.repoDir, env: options.env }).stdout) as Record<string, unknown>,
+            );
+            const identities = idFiles.map((f) =>
+              JSON.parse(runGit(['show', `${s.sha}:${f}`], { cwd: options.repoDir, env: options.env }).stdout) as Record<string, unknown>,
+            );
+            const events: Array<Record<string, unknown>> = [];
+            for (const rec of records) {
+              const runId = String(rec.runId ?? '');
+              const stage = String(rec.stage ?? '');
+              const recordPath = `videoflow/stages/${runId}.json`;
+              const logRes = runGit(['log', '--diff-filter=A', '-n', '1', '--format=%H', '--', recordPath], {
+                cwd: options.repoDir,
+                env: options.env,
+                allowFail: true,
+              });
+              const evidenceSha = logRes.stdout.trim() || s.sha;
+              const recEvents = Array.isArray(rec.events) ? (rec.events as Array<Record<string, unknown>>) : [];
+              for (const ev of recEvents) {
+                events.push({ event: ev, stage, runId, recordPath, evidenceSha });
+              }
+            }
+            insertGraph.run(s.sha, JSON.stringify({ snapshotSha: s.sha, records, identities, events }));
+          } catch {
+            // ignore malformed historical records
           }
         }
       }

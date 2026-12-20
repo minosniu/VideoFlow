@@ -147,10 +147,13 @@ export function tracePath(options: {
   repoDir: string;
   at: string;
   path: string;
+  homeDir?: string;
+  projectId?: string;
   env?: NodeJS.ProcessEnv;
 }): QueryResult {
   const snapshotSha = resolveSnapshot(options.repoDir, options.at, options.env);
-  const graph = loadGraph(options.repoDir, snapshotSha, options.env);
+  const cache = options.homeDir && options.projectId ? { homeDir: options.homeDir, projectId: options.projectId } : undefined;
+  const graph = loadGraph(options.repoDir, snapshotSha, options.env, cache);
   const matches = eventsForPath(graph, options.path);
   const producer = producerForPath(graph, options.path) ?? matches[0];
   if (producer === undefined) {
@@ -203,10 +206,13 @@ export function listAssets(options: {
   at: string;
   stage?: string;
   relation?: AssetRelationFilter;
+  homeDir?: string;
+  projectId?: string;
   env?: NodeJS.ProcessEnv;
 }): QueryResult {
   const snapshotSha = resolveSnapshot(options.repoDir, options.at, options.env);
-  const graph = loadGraph(options.repoDir, snapshotSha, options.env);
+  const cache = options.homeDir && options.projectId ? { homeDir: options.homeDir, projectId: options.projectId } : undefined;
+  const graph = loadGraph(options.repoDir, snapshotSha, options.env, cache);
   const selected = graph.events.filter((item) => {
     if (options.stage !== undefined && item.stage !== options.stage) return false;
     return matchesFilter(item, options.relation);

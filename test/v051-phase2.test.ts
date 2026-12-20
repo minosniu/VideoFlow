@@ -122,6 +122,42 @@ test('v0.5.1 C14+C15+C17: derivedMixOid, index hit/drop consistency, and multi-l
     assert.equal(fwd.levels[0]!.resultId, 'res-v5');
     assert.equal(fwd.levels[1]!.depth, 2);
     assert.equal(fwd.levels[1]!.resultId, 'res-v6');
+
+    // C17: multi-level backward trace from narration-v6 -> narration-v5 -> assets/N1_1.wav
+    const bwd = traceRemixMultiLevel({
+      repoDir: fx.repoDir,
+      sourceQuery: 'narration-v6',
+      direction: 'backward',
+      depth: 4,
+      at: headSha,
+    });
+    assert.equal(bwd.levels.length, 2);
+    assert.equal(bwd.levels[0]!.depth, 1);
+    assert.equal(bwd.levels[0]!.resultId, 'res-v6');
+    assert.equal(bwd.levels[1]!.depth, 2);
+    assert.equal(bwd.levels[1]!.resultId, 'res-v5');
+
+    // C17: cycle guard terminates cleanly on cyclic remix entries
+    recordRemixResult({
+      repoDir: fx.repoDir,
+      planId: 'rmx-cyc',
+      resultId: 'res-cyc',
+      entries: [
+        { target: 'node-a', kind: 'derive', sourcePath: 'node-b' },
+        { target: 'node-b', kind: 'derive', sourcePath: 'node-a' },
+      ],
+    });
+    run(['add', 'videoflow/remixes']);
+    run(['commit', '-m', 'add cyclic remix result']);
+    const cycSha = run(['rev-parse', 'HEAD']);
+    const cyc = traceRemixMultiLevel({
+      repoDir: fx.repoDir,
+      sourceQuery: 'node-a',
+      direction: 'both',
+      depth: 8,
+      at: cycSha,
+    });
+    assert.ok(cyc.levels.length >= 1 && cyc.levels.length <= 4);
   } finally {
     fs.rmSync(fx.repoDir, { recursive: true, force: true });
     fs.rmSync(fx.homeDir, { recursive: true, force: true });

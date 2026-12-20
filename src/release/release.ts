@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { validateReleaseBody } from '../contract/index.js';
-import type { ReleaseApproval, ReleaseBody } from '../contract/types.js';
+import type { ReleaseApproval, ReleaseBody, ReleaseRemixRef } from '../contract/types.js';
 import { BlockedError, ConflictError, VideoFlowError } from '../errors.js';
+import { listTree, showFileAt } from '../git/repo.js';
 import {
   createAnnotatedTag,
   headSha,
@@ -24,6 +25,55 @@ import { assertSnapshotReceiptProviders } from '../archive/providers.js';
 import { restoreCheck } from './restore.js';
 import { assertFullCoverage } from '../relations/coverage.js';
 
+function resolveReleaseRemixRef(
+  repoDir: string,
+  snapshotSha: string,
+  attemptId: string,
+  remixResultId?: string,
+  env?: NodeJS.ProcessEnv,
+): ReleaseRemixRef | undefined {
+  const tree = listTree(repoDir, snapshotSha, env);
+  const remixFiles = tree.filter(
+    (p) => p.startsWith('videoflow/remixes/') && !p.includes('/results/') && p.endsWith('.json'),
+  );
+  for (const rf of remixFiles) {
+    let rec: { attemptId?: string; planId?: string; planDigest?: string };
+    try {
+      rec = JSON.parse(showFileAt(repoDir, snapshotSha, rf, env)) as {
+        attemptId?: string;
+        planId?: string;
+        planDigest?: string;
+      };
+    } catch {
+      continue;
+    }
+    if (rec.attemptId !== attemptId || !rec.planId || !rec.planDigest) continue;
+    const resultFiles = tree.filter(
+      (p) => p.startsWith(`videoflow/remixes/${rec.planId}/results/`) && p.endsWith('.json'),
+    );
+    if (resultFiles.length === 0) continue;
+    let chosenPath = resultFiles[0]!;
+    if (remixResultId) {
+      const match = resultFiles.find((p) => p.endsWith(`/${remixResultId}.json`));
+      if (match) chosenPath = match;
+      else continue;
+    } else if (resultFiles.length > 1) {
+      throw new ConflictError(
+        `CONFLICT REMIX_RESULT_AMBIGUOUS: multiple remix results found for plan ${rec.planId}; pass --remix-result`,
+      );
+    }
+    const resultObj = JSON.parse(showFileAt(repoDir, snapshotSha, chosenPath, env)) as { resultId?: string };
+    return {
+      planId: rec.planId,
+      planDigest: rec.planDigest,
+      resultId: resultObj.resultId ?? path.basename(chosenPath, '.json'),
+      recordPath: rf,
+      resultPath: chosenPath,
+    };
+  }
+  return undefined;
+}
+
 export interface ReleaseCreateOptions {
   repoDir: string;
   homeDir: string;
@@ -36,6 +86,7 @@ export interface ReleaseCreateOptions {
   approvalRef: string;
   approval?: ReleaseApproval;
   sourceReleaseId?: string;
+  remixResultId?: string;
   allowRealV1?: boolean;
   env?: NodeJS.ProcessEnv;
 }
@@ -229,6 +280,14 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       updatedAt: now,
     });
 
+    const remix = resolveReleaseRemixRef(
+      options.repoDir,
+      options.snapshotSha,
+      options.attemptId,
+      options.remixResultId,
+      options.env,
+    );
+
     const body = validateReleaseBody({
       format: 1,
       projectId: options.projectId,
@@ -242,6 +301,7 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       approvalRef,
       ...(options.approval ? { approval: options.approval } : {}),
       ...(options.sourceReleaseId ? { sourceReleaseId: options.sourceReleaseId } : {}),
+      ...(remix ? { remix } : {}),
       createdAt: now,
     });
     const tagObjectId = createAnnotatedTag(
