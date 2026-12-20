@@ -100,7 +100,7 @@ function git(repo, args) {
   return run('git', ['-C', repo, ...args], repo).trim();
 }
 
-function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, musicDuration, extraUnused = {}) {
+function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, musicDuration, extraUnused = {}, startSha = undefined) {
   const scenePlan = {
     project_id: PROJECT_ID,
     release_id: releaseId,
@@ -170,6 +170,15 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
       order: idx + 1,
     })),
   });
+  if (startSha) {
+    writeJson(path.join(repo, 'videoflow', 'attempts', `${releaseId}.json`), {
+      format: 1,
+      projectId: PROJECT_ID,
+      attemptId: `att-${releaseId.toLowerCase()}`,
+      releaseId,
+      startSha,
+    });
+  }
 
   git(repo, ['add', '-A']);
   git(repo, ['commit', '-m', `release ${releaseId}`]);
@@ -180,7 +189,12 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
     releaseId,
     sha,
     '-m',
-    JSON.stringify({ releaseId, projectId: PROJECT_ID, snapshotSha: sha }),
+    JSON.stringify({
+      releaseId,
+      projectId: PROJECT_ID,
+      snapshotSha: sha,
+      ...(startSha ? { startSha, attemptId: `att-${releaseId.toLowerCase()}` } : {}),
+    }),
   ]);
   return sha;
 }
@@ -258,6 +272,8 @@ function main() {
     ],
     'assets/M1.wav',
     30,
+    {},
+    v1,
   );
   const v3 = buildRelease(
     repo,
@@ -274,6 +290,8 @@ function main() {
     ],
     'assets/M3.wav',
     30,
+    {},
+    v2,
   );
   const v4 = buildRelease(
     repo,
@@ -291,6 +309,7 @@ function main() {
     'assets/M4.wav',
     35,
     { retainedOldCopies: ['assets/B2.mp4', 'assets/C3.mp4'] },
+    v3,
   );
 
   process.stdout.write(

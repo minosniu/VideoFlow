@@ -166,6 +166,29 @@ export function rebuildDerivedIndex(options: {
       insertMeta.run('rebuiltAt', rebuiltAt);
       insertMeta.run('projectId', options.projectId);
       insertMeta.run('refsDigest', refsDigest);
+
+      const insertNode = db.prepare(
+        'INSERT OR IGNORE INTO nodes (node_id, snapshot_sha, kind, path, content_id, logical_scene_id) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      const insertRel = db.prepare(
+        'INSERT INTO relations (snapshot_sha, type, from_node, to_node) VALUES (?, ?, ?, ?)',
+      );
+      const insertEv = db.prepare(
+        'INSERT INTO evidence (snapshot_sha, source_path, pointer, note) VALUES (?, ?, ?, ?)',
+      );
+      for (const s of graph.snapshots) {
+        insertNode.run(`snapshot:${s.sha}`, s.sha, 'snapshot', null, null, null);
+        for (const rel of s.releases) {
+          insertNode.run(`release:${rel}`, s.sha, 'release', null, null, null);
+          insertEv.run(s.sha, 'git-tag', rel, `tag ${rel} -> ${s.sha}`);
+        }
+        for (const [k, v] of Object.entries(s.trailers)) {
+          insertEv.run(s.sha, 'git-trailer', k, v);
+        }
+      }
+      for (const e of graph.edges) {
+        insertRel.run(e.child, 'parent', `snapshot:${e.child}`, `snapshot:${e.parent}`);
+      }
     } finally {
       db.close();
     }
@@ -270,4 +293,29 @@ export function loadDerivedSnapshots(options: {
   }
 
   return listSnapshots(options.repoDir, options.env);
+}
+
+export function getDerivedIndexCounts(
+  homeDir: string,
+  projectId: string,
+): { snapshots: number; edges: number; nodes: number; relations: number; evidence: number } | null {
+  const dbPath = indexSqlitePath(homeDir, projectId);
+  const { ctor: DatabaseSync } = loadSqliteCtor();
+  if (DatabaseSync && fs.existsSync(dbPath)) {
+    const db = new DatabaseSync(dbPath);
+    try {
+      const count = (table: string): number =>
+        Number(db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get()?.c ?? 0);
+      return {
+        snapshots: count('snapshots'),
+        edges: count('parent_edges'),
+        nodes: count('nodes'),
+        relations: count('relations'),
+        evidence: count('evidence'),
+      };
+    } finally {
+      db.close();
+    }
+  }
+  return null;
 }

@@ -47,13 +47,15 @@ function appendOpLog(
 export function readUnfinishedOps(homeDir: string, projectId: string): OpLogEntry[] {
   const file = opLogPath(homeDir, projectId);
   if (!fs.existsSync(file)) return [];
-  const entries = fs
-    .readFileSync(file, 'utf8')
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as OpLogEntry);
   const started = new Map<string, OpLogEntry>();
-  for (const e of entries) {
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let e: OpLogEntry;
+    try {
+      e = JSON.parse(line) as OpLogEntry;
+    } catch {
+      continue;
+    }
     const key = `${e.op}:${e.snapshotSha ?? ''}:${e.worktreeDir ?? ''}`;
     if (e.phase === 'started') {
       started.set(key, e);
@@ -112,7 +114,14 @@ function verifyAndMaterializeLfs(
     env,
     allowFail: true,
   });
-  if (lsRes.status !== 0 || !lsRes.stdout.trim()) {
+  if (lsRes.status !== 0) {
+    throw new BlockedError(
+      'LFS_CHECK_FAILED',
+      [worktreeDir, snapshotSha],
+      `BLOCKED LFS_CHECK_FAILED: git lfs ls-files failed (${lsRes.stderr.trim() || `exit ${lsRes.status}`})`,
+    );
+  }
+  if (!lsRes.stdout.trim()) {
     return;
   }
 
@@ -209,6 +218,14 @@ export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspac
 
   const lock = acquireWriteLock(homeDir, projectId, 'switchWorkspace');
   try {
+    const unfinished = readUnfinishedOps(homeDir, projectId);
+    if (unfinished.length > 0) {
+      throw new BlockedError(
+        'OP_INTERRUPTED',
+        unfinished.map((u) => `${u.op}:${u.ref ?? u.snapshotSha ?? ''}`),
+        `BLOCKED OP_INTERRUPTED: ${unfinished.length} unfinished operation(s) in op-log must be recovered before switching`,
+      );
+    }
     const currentGeneration = readGeneration(homeDir, projectId);
     if (expectedGeneration !== undefined && currentGeneration !== expectedGeneration) {
       throw new BlockedError(

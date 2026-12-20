@@ -64,31 +64,32 @@ for TAG in $TAGS; do
       echo "ACCEPTANCE_FAIL: $PREV_TAG ($PREV_SHA) is not an ancestor of $TAG ($SHA)" >&2
       exit 1
     fi
-    # C2: Verify startSha == prev.snapshotSha from attempt records reachable at $SHA (or tag annotation fallback).
+    # C2: Verify startSha == prev.snapshotSha from the matching attempt record reachable at $SHA (or tag annotation).
     START_SHA="$(node -e '
       const { execFileSync } = require("node:child_process");
-      const [repo, sha, body] = process.argv.slice(1);
-      const tryTag = () => {
-        const i = body.indexOf("{");
-        if (i < 0) return "";
-        const j = JSON.parse(body.slice(i));
-        return typeof j.startSha === "string" ? j.startSha : "";
-      };
+      const [repo, sha, tag, body] = process.argv.slice(1);
+      let tagMeta = {};
+      const i = body.indexOf("{");
+      if (i >= 0) tagMeta = JSON.parse(body.slice(i));
       const files = execFileSync("git", ["-C", repo, "ls-tree", "-r", "--name-only", sha], { encoding: "utf8" })
         .split(/\r?\n/)
         .filter((f) => f.startsWith("videoflow/attempts/") && f.endsWith(".json"));
-      const shas = [];
+      const matched = [];
       for (const f of files) {
         const raw = execFileSync("git", ["-C", repo, "show", `${sha}:${f}`], { encoding: "utf8" });
         const j = JSON.parse(raw);
-        if (typeof j.startSha === "string" && j.startSha) shas.push(j.startSha);
+        const matchesRelease = j.releaseId === tag || f === `videoflow/attempts/${tag}.json`;
+        const matchesAttempt = typeof tagMeta.attemptId === "string" && j.attemptId === tagMeta.attemptId;
+        if ((matchesRelease || matchesAttempt) && typeof j.startSha === "string" && j.startSha) {
+          matched.push(j.startSha);
+        }
       }
-      if (shas.length > 0) {
-        process.stdout.write(shas[shas.length - 1]);
-      } else {
-        process.stdout.write(tryTag());
+      if (matched.length === 1) {
+        process.stdout.write(matched[0]);
+      } else if (typeof tagMeta.startSha === "string" && tagMeta.startSha) {
+        process.stdout.write(tagMeta.startSha);
       }
-    ' "$REPO" "$SHA" "$BODY")" || {
+    ' "$REPO" "$SHA" "$TAG" "$BODY")" || {
       echo "ACCEPTANCE_FAIL: failed to inspect startSha for $TAG" >&2
       exit 1
     }

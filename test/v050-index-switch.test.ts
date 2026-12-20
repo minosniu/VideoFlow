@@ -7,6 +7,7 @@ import { BlockedError } from '../src/errors.js';
 import { listSnapshots } from '../src/git/snapshots.js';
 import {
   dropDerivedIndex,
+  getDerivedIndexCounts,
   loadDerivedSnapshots,
   rebuildDerivedIndex,
 } from '../src/index/store.js';
@@ -42,6 +43,14 @@ test('T3: derived index rebuild/drop produces identical snapshot graph and track
   });
   assert.equal(info.snapshotCount, liveBefore.snapshots.length);
   assert.equal(info.edgeCount, liveBefore.edges.length);
+
+  if (info.backend === 'sqlite') {
+    const counts = getDerivedIndexCounts(fixture.homeDir, fixture.projectId);
+    assert.ok(counts, 'expected sqlite index counts');
+    assert.ok(counts.nodes > 0, 'expected nodes table populated');
+    assert.ok(counts.relations > 0, 'expected relations table populated');
+    assert.ok(counts.evidence > 0, 'expected evidence table populated');
+  }
 
   const indexed = loadDerivedSnapshots({
     homeDir: fixture.homeDir,
@@ -167,6 +176,22 @@ test('T4 guards: dirty main repo, concurrent lock, generation mismatch, and op-l
   const unfinished = readUnfinishedOps(fixture.homeDir, fixture.projectId);
   assert.equal(unfinished.length, 1);
   assert.equal(unfinished[0]!.ref, 'V3');
+
+  // Unfinished op blocks subsequent switch
+  assert.throws(
+    () =>
+      switchWorkspace({
+        homeDir: fixture.homeDir,
+        repoDir: fixture.repoDir,
+        projectId: fixture.projectId,
+        at: 'V2',
+      }),
+    (err: unknown) => err instanceof BlockedError && err.message.includes('OP_INTERRUPTED'),
+  );
+
+  // Malformed line in op-log is skipped without crashing
+  fs.appendFileSync(logFile, '{malformed-json\n', 'utf8');
+  assert.equal(readUnfinishedOps(fixture.homeDir, fixture.projectId).length, 1);
 });
 
 test('T3 staleness: loadDerivedSnapshots falls back to live graph when refs advance', () => {
