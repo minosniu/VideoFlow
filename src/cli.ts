@@ -1198,6 +1198,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           reason,
           stages: stagesRaw.split(',').map((s) => s.trim()).filter(Boolean),
           ...(parsed.flags.change ? { changeId: parsed.flags.change } : {}),
+          ...(parsed.flags.project ? { projectId: parsed.flags.project } : {}),
           env,
         });
         return {

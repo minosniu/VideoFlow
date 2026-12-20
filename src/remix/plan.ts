@@ -17,6 +17,9 @@ import {
 } from './native.js';
 import {
   computeSceneTimeline,
+  computeTargetStarts,
+  detectCrossSceneOverlaps,
+  type ComputedSegmentTiming,
   type TimelineSegmentInput,
 } from './timeline.js';
 
@@ -473,8 +476,9 @@ export function planRemix(options: {
               {
                 id: seg.id,
                 sceneId: seg.sceneId,
-                startSeconds: 0,
+                startSeconds: seg.startSeconds ?? 0,
                 measuredDurationSeconds: dur,
+                sourceSceneStartSeconds: 0,
                 timeBase: 'relative',
               } satisfies TimelineSegmentInput,
             ],
@@ -558,9 +562,29 @@ export function planRemix(options: {
     }
   });
 
-  // Detect A/V overruns (no auto-trim or speed-up!)
+  // Detect A/V overruns and cross-scene overlaps via shared timeline helper
+  const sceneIds = Array.from(sceneDurations.keys());
+  const sceneDurationList = sceneIds.map((id) => sceneDurations.get(id) ?? 0);
+  const { starts: sceneStartList } = computeTargetStarts(sceneDurationList);
+  const sceneRanges = sceneIds.map((id, i) => ({
+    sceneId: id,
+    startSeconds: sceneStartList[i] ?? 0,
+    durationSeconds: sceneDurationList[i] ?? 0,
+  }));
+  const allComputedSegments: ComputedSegmentTiming[] = [];
+
   for (const [sceneId, clipDur] of sceneDurations) {
     const narDur = narrationDurations.get(sceneId);
+    if (narDur !== undefined) {
+      allComputedSegments.push({
+        id: `scene:${sceneId}`,
+        sceneId,
+        offsetSeconds: 0,
+        measuredDurationSeconds: narDur,
+        endOffsetSeconds: narDur,
+        timeBase: 'relative',
+      });
+    }
     if (narDur !== undefined && narDur > clipDur + 0.042) {
       const delta = Number((narDur - clipDur).toFixed(3));
       decisions.push({
@@ -571,6 +595,14 @@ export function planRemix(options: {
         choices: ['extend_still', 'adjust_narration'],
       });
     }
+  }
+  const overlaps = detectCrossSceneOverlaps({ scenes: sceneRanges, segments: allComputedSegments });
+  for (const ov of overlaps) {
+    blockers.push({
+      code: 'CROSS_SCENE_OVERLAP',
+      target: `${ov.sceneId}->${ov.otherSceneId}`,
+      message: `Segment ${ov.segmentId} ends at ${ov.endOffsetSeconds}s, overlapping into ${ov.otherSceneId}`,
+    });
   }
 
   // Apply resolutions and auto-choose single-choice decisions

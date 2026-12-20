@@ -13,6 +13,7 @@ import { activeWorkspacePath, opLogPath, projectStateDir } from '../state/paths.
 import { readAttemptState, readGeneration } from '../state/store.js';
 import { assertWritableActiveWorkspace, readUnfinishedOps } from '../workspaces/switch.js';
 import type { RemixPlan } from './plan.js';
+import { computeSegmentOffset } from './timeline.js';
 
 export interface RemixConfirmation {
   format: 1;
@@ -541,7 +542,7 @@ export function applyRemix(options: {
       }
       if (narrationSel?.narrationSegments && ed.audio?.narration) {
         if (isNativeEd) {
-          // Compute per-scene shift while preserving intra-scene offsets so multi-segment scenes never overlap.
+          // Compute per-scene shift via shared timeline helper while preserving intra-scene offsets.
           const sceneCounts = new Map<string, number>();
           const minStartByScene = new Map<string, number>();
           for (const seg of narrationSel.narrationSegments) {
@@ -556,8 +557,8 @@ export function applyRemix(options: {
             if (targetCutStart === undefined) return next.startSeconds;
             const count = sceneCounts.get(next.sceneId) ?? 1;
             if (count > 1) {
-              // Multi-segment scene: preserve exact source offset from target cut start
-              const relOffset = next.startSeconds - (minStartByScene.get(next.sceneId) ?? 0);
+              const sourceSceneStart = minStartByScene.get(next.sceneId) ?? 0;
+              const relOffset = computeSegmentOffset(next.startSeconds, 'absolute', sourceSceneStart);
               return Number((next.startSeconds >= targetCutStart ? next.startSeconds : targetCutStart + relOffset).toFixed(3));
             }
             return targetCutStart;
@@ -945,6 +946,7 @@ export function reopenRemix(options: {
   reason: string;
   stages: string[];
   changeId?: string;
+  projectId?: string;
   env?: NodeJS.ProcessEnv;
 }): RemixReopenResult {
   const { homeDir, repoDir, attemptId, fromSnapshotSha, reason, stages, env } = options;
@@ -955,22 +957,92 @@ export function reopenRemix(options: {
       `BLOCKED INVALID_SNAPSHOT_SHA: --from must be a full 40-char snapshot SHA`,
     );
   }
-  const projectId = path.basename(repoDir);
   const attemptRecordPath = path.join(repoDir, 'videoflow', 'attempts', `${attemptId}.json`);
-  let resolvedProjectId = projectId;
-  if (fs.existsSync(attemptRecordPath)) {
+  let resolvedProjectId = options.projectId;
+  if (!resolvedProjectId && fs.existsSync(attemptRecordPath)) {
     const parsed = JSON.parse(fs.readFileSync(attemptRecordPath, 'utf8')) as { projectId?: string };
     if (parsed.projectId) resolvedProjectId = parsed.projectId;
+  }
+  if (!resolvedProjectId) {
+    throw new BlockedError(
+      'ATTEMPT_PROJECT_MISSING',
+      [attemptId],
+      `BLOCKED ATTEMPT_PROJECT_MISSING: cannot determine projectId for attempt ${attemptId}; pass --project or ensure attempt record exists`,
+    );
   }
 
   const lock = acquireWriteLock(homeDir, resolvedProjectId, `remix-reopen:${attemptId}`);
   try {
     const attempt = readAttemptState(homeDir, resolvedProjectId, attemptId);
-    if (attempt !== null && attempt.status !== 'active') {
+    if (attempt === null) {
+      throw new BlockedError(
+        'ATTEMPT_NOT_FOUND',
+        [attemptId],
+        `BLOCKED ATTEMPT_NOT_FOUND: attempt ${attemptId} is not registered for project ${resolvedProjectId}`,
+      );
+    }
+    if (attempt.projectId !== resolvedProjectId) {
+      throw new BlockedError(
+        'ATTEMPT_PROJECT_MISMATCH',
+        [attemptId, attempt.projectId, resolvedProjectId],
+        `BLOCKED ATTEMPT_PROJECT_MISMATCH: attempt ${attemptId} belongs to ${attempt.projectId}, expected ${resolvedProjectId}`,
+      );
+    }
+    if (attempt.status !== 'active') {
       throw new BlockedError(
         'ATTEMPT_NOT_ACTIVE',
         [attemptId, attempt.status],
         `BLOCKED ATTEMPT_NOT_ACTIVE: attempt ${attemptId} has status ${attempt.status}`,
+      );
+    }
+    const expectedBranch = `attempt/${attemptId}`;
+    const symRefCheck = runGit(['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: repoDir, env, allowFail: true });
+    const actualBranch = symRefCheck.status === 0 ? symRefCheck.stdout.trim() : '';
+    if (actualBranch !== expectedBranch) {
+      throw new BlockedError(
+        'ATTEMPT_BRANCH_MISMATCH',
+        [attemptId, expectedBranch, actualBranch || '(detached)'],
+        `BLOCKED ATTEMPT_BRANCH_MISMATCH: expected branch ${expectedBranch}, got ${actualBranch || '(detached)'}`,
+      );
+    }
+    if (!fs.existsSync(attempt.worktreePath) || !fs.existsSync(repoDir)) {
+      throw new BlockedError(
+        'ATTEMPT_WORKTREE_MISMATCH',
+        [attemptId, attempt.worktreePath, repoDir],
+        `BLOCKED ATTEMPT_WORKTREE_MISMATCH: attempt worktree path does not exist`,
+      );
+    }
+    const expectedReal = fs.realpathSync(attempt.worktreePath);
+    const actualReal = fs.realpathSync(repoDir);
+    if (expectedReal !== actualReal) {
+      throw new BlockedError(
+        'ATTEMPT_WORKTREE_MISMATCH',
+        [attemptId, expectedReal, actualReal],
+        `BLOCKED ATTEMPT_WORKTREE_MISMATCH: repoDir ${actualReal} does not match attempt worktree ${expectedReal}`,
+      );
+    }
+    const currentGen = readGeneration(homeDir, resolvedProjectId);
+    if (attempt.generation !== currentGen) {
+      throw new BlockedError(
+        'GENERATION_MISMATCH',
+        [String(attempt.generation), String(currentGen)],
+        `BLOCKED GENERATION_MISMATCH: attempt generation ${attempt.generation} does not match current generation ${currentGen}`,
+      );
+    }
+    const catCheck = runGit(['cat-file', '-e', `${fromSnapshotSha}^{commit}`], { cwd: repoDir, env, allowFail: true });
+    if (catCheck.status !== 0) {
+      throw new BlockedError(
+        'SNAPSHOT_NOT_FOUND',
+        [fromSnapshotSha],
+        `BLOCKED SNAPSHOT_NOT_FOUND: snapshot ${fromSnapshotSha} does not exist`,
+      );
+    }
+    const ancCheck = runGit(['merge-base', '--is-ancestor', fromSnapshotSha, 'HEAD'], { cwd: repoDir, env, allowFail: true });
+    if (ancCheck.status !== 0) {
+      throw new BlockedError(
+        'SNAPSHOT_NOT_IN_ATTEMPT',
+        [fromSnapshotSha, attemptId],
+        `BLOCKED SNAPSHOT_NOT_IN_ATTEMPT: snapshot ${fromSnapshotSha} is not in attempt ${attemptId} history`,
       );
     }
 
