@@ -153,3 +153,72 @@ test('T6+T7: confirmRemix, applyRemix idempotency, protected refs, result trace,
   });
   assert.equal(switched.mode, 'readonly');
 });
+
+test('T6+T7 extra: per-object patch preserves untouched fields, writes change record, and handles unknown source', () => {
+  const fixture = createRemixIdealChainFixture();
+  const edPath = path.join(fixture.repoDir, 'edit_decisions.json');
+  fs.writeFileSync(
+    edPath,
+    `${JSON.stringify(
+      {
+        untouched: { keep: 'exact-value', count: 42 },
+        audio: {
+          narration: {
+            segments: [
+              { id: 'n1-1', start_seconds: 99 },
+              { id: 'n1-2', start_seconds: 99 },
+              { id: 'n1-3', start_seconds: 99 },
+            ],
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+  execFileSync('git', ['-C', fixture.repoDir, 'add', 'edit_decisions.json']);
+  execFileSync('git', ['-C', fixture.repoDir, 'commit', '-m', 'add edit_decisions']);
+
+  const plan = planRemix({
+    repoDir: fixture.repoDir,
+    homeDir: fixture.homeDir,
+    intent: {
+      format: 1,
+      projectId: fixture.projectId,
+      baseRef: 'HEAD',
+      selections: [{ kind: 'fullNarration', target: 'narration', sourceRef: 'V1' }],
+    },
+  });
+  confirmRemix({ homeDir: fixture.homeDir, plan, approver: 'creator', issueRef: 'ISSUE-114' });
+  const applied = applyRemix({
+    homeDir: fixture.homeDir,
+    repoDir: fixture.repoDir,
+    plan,
+    requestId: 'req-patch-1',
+  });
+
+  // Change record written
+  assert.equal(fs.existsSync(path.join(fixture.repoDir, applied.changeRecordPath)), true);
+  assert.ok(applied.sourceLfsRetention.length > 0);
+
+  // Mapped start_seconds from V1 (0, 9, 18.5) — NOT hardcoded i * 10
+  const patchedEd = JSON.parse(fs.readFileSync(edPath, 'utf8')) as {
+    untouched: { keep: string; count: number };
+    audio: { narration: { segments: Array<{ start_seconds: number }> } };
+  };
+  assert.deepEqual(patchedEd.untouched, { keep: 'exact-value', count: 42 });
+  assert.deepEqual(
+    patchedEd.audio.narration.segments.map((s) => s.start_seconds),
+    [0, 9, 18.5],
+  );
+
+  // Unknown-source branch
+  const unknownHits = traceRemixSource({
+    repoDir: fixture.repoDir,
+    sourceQuery: 'assets/does-not-exist.wav',
+    includeUnknown: true,
+  });
+  assert.equal(unknownHits.length, 1);
+  assert.equal(unknownHits[0]!.note, 'content identical, selection source unknown');
+});

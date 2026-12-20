@@ -202,7 +202,15 @@ export function planRemix(options: {
       for (const seg of narration) {
         const sceneId = typeof seg.scene_id === 'string' ? seg.scene_id : '';
         const dur = typeof seg.duration_seconds === 'number' ? seg.duration_seconds : undefined;
-        const start = typeof seg.start_seconds === 'number' ? seg.start_seconds : 0;
+        if (typeof seg.start_seconds !== 'number') {
+          blockers.push({
+            code: 'NARRATION_START_MISSING',
+            target: `${dedupeKey}:${typeof seg.id === 'string' ? seg.id : sceneId}`,
+            message: `Narration segment is missing numeric start_seconds`,
+          });
+          continue;
+        }
+        const start = seg.start_seconds;
         if (sceneId && dur !== undefined) {
           narrationDurations.set(sceneId, dur);
         }
