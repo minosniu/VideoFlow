@@ -173,7 +173,7 @@ Usage:
   vf recover --project <id> [--reason <text>] [--json]
   vf remix plan --repo <project> --file <intent.json> [--json]
   vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--approver <name>] [--supersedes <planId>] [--json]
-  vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--json]
+  vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--attempt <id>] [--json]
   vf remix result --repo <project> --file <result.json> [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
   vf contract check --repo <project> [--json]
@@ -1166,7 +1166,14 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const planPath = path.resolve(requireFlag(parsed.flags.planFile, '--plan-file'));
         const plan = readJsonFile(planPath) as RemixPlan;
         const requestId = requireFlag(parsed.flags.request, '--request');
-        const applied = applyRemix({ homeDir, repoDir: repo, plan, requestId, env });
+        const applied = applyRemix({
+          homeDir,
+          repoDir: repo,
+          plan,
+          requestId,
+          ...(parsed.flags.attempt ? { attemptId: parsed.flags.attempt } : {}),
+          env,
+        });
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(applied) : `${applied.recordPath}\n`,

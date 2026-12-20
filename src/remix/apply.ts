@@ -8,7 +8,7 @@ import { gitStdout, runGit } from '../git/exec.js';
 import { validateJsonAgainstSchema } from '../openmontage.js';
 import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
 import { activeWorkspacePath, opLogPath, projectStateDir } from '../state/paths.js';
-import { readGeneration } from '../state/store.js';
+import { readAttemptState, readGeneration } from '../state/store.js';
 import { assertWritableActiveWorkspace, readUnfinishedOps } from '../workspaces/switch.js';
 import type { RemixPlan } from './plan.js';
 
@@ -145,9 +145,10 @@ export function applyRemix(options: {
   repoDir: string;
   plan: RemixPlan;
   requestId: string;
+  attemptId?: string;
   env?: NodeJS.ProcessEnv;
 }): RemixApplyResult {
-  const { homeDir, repoDir, plan, requestId, env } = options;
+  const { homeDir, repoDir, plan, requestId, attemptId: requestedAttemptId, env } = options;
   const lock = acquireWriteLock(homeDir, plan.projectId, `remix-apply:${requestId}`);
   const createdRefs: string[] = [];
   const fileBackups = new Map<string, Buffer | null>();
@@ -231,6 +232,66 @@ export function applyRemix(options: {
         [plan.baseSha, currentHead],
         `BLOCKED BASE_CHANGED: baseSha ${plan.baseSha} no longer matches HEAD ${currentHead}`,
       );
+    }
+
+    // T1: Validate registered attempt when --attempt is provided
+    if (requestedAttemptId !== undefined) {
+      const attempt = readAttemptState(homeDir, plan.projectId, requestedAttemptId);
+      if (attempt === null) {
+        throw new BlockedError(
+          'ATTEMPT_NOT_FOUND',
+          [requestedAttemptId],
+          `BLOCKED ATTEMPT_NOT_FOUND: attempt ${requestedAttemptId} is not registered for project ${plan.projectId}`,
+        );
+      }
+      if (attempt.projectId !== plan.projectId) {
+        throw new BlockedError(
+          'ATTEMPT_PROJECT_MISMATCH',
+          [requestedAttemptId, attempt.projectId, plan.projectId],
+          `BLOCKED ATTEMPT_PROJECT_MISMATCH: attempt ${requestedAttemptId} belongs to ${attempt.projectId}, expected ${plan.projectId}`,
+        );
+      }
+      if (attempt.status !== 'active') {
+        throw new BlockedError(
+          'ATTEMPT_NOT_ACTIVE',
+          [requestedAttemptId, attempt.status],
+          `BLOCKED ATTEMPT_NOT_ACTIVE: attempt ${requestedAttemptId} has status ${attempt.status}`,
+        );
+      }
+      const expectedBranch = `attempt/${requestedAttemptId}`;
+      const symRefCheck = runGit(['symbolic-ref', '-q', '--short', 'HEAD'], { cwd: repoDir, env, allowFail: true });
+      const actualBranch = symRefCheck.status === 0 ? symRefCheck.stdout.trim() : '';
+      if (actualBranch !== expectedBranch) {
+        throw new BlockedError(
+          'ATTEMPT_BRANCH_MISMATCH',
+          [requestedAttemptId, expectedBranch, actualBranch || '(detached)'],
+          `BLOCKED ATTEMPT_BRANCH_MISMATCH: expected branch ${expectedBranch}, got ${actualBranch || '(detached)'}`,
+        );
+      }
+      if (fs.existsSync(attempt.worktreePath) && fs.existsSync(repoDir)) {
+        const expectedReal = fs.realpathSync(attempt.worktreePath);
+        const actualReal = fs.realpathSync(repoDir);
+        if (expectedReal !== actualReal) {
+          throw new BlockedError(
+            'ATTEMPT_WORKTREE_MISMATCH',
+            [requestedAttemptId, expectedReal, actualReal],
+            `BLOCKED ATTEMPT_WORKTREE_MISMATCH: repoDir ${actualReal} does not match attempt worktree ${expectedReal}`,
+          );
+        }
+      } else {
+        throw new BlockedError(
+          'ATTEMPT_WORKTREE_MISMATCH',
+          [requestedAttemptId, attempt.worktreePath, repoDir],
+          `BLOCKED ATTEMPT_WORKTREE_MISMATCH: attempt worktree path does not exist`,
+        );
+      }
+      if (attempt.generation !== currentGen) {
+        throw new BlockedError(
+          'GENERATION_MISMATCH',
+          [String(attempt.generation), String(currentGen)],
+          `BLOCKED GENERATION_MISMATCH: attempt generation ${attempt.generation} does not match current generation ${currentGen}`,
+        );
+      }
     }
 
     const plannedFiles = Array.from(
@@ -620,20 +681,24 @@ export function applyRemix(options: {
       reworkTodo.unshift('narration');
     }
 
-    // 5. Write attempt record linked to baseSha
-    const attemptId = `rmx-${plan.planId.slice(4)}-${requestId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8)}`;
+    // 5. Write attempt record linked to baseSha (never overwrite existing attempt metadata)
+    const attemptId =
+      requestedAttemptId ??
+      `rmx-${plan.planId.slice(4)}-${requestId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8)}`;
     const attemptRecordRel = `videoflow/attempts/${attemptId}.json`;
     const attemptRecordAbs = path.join(repoDir, attemptRecordRel);
-    fileBackups.set(attemptRecordAbs, fs.existsSync(attemptRecordAbs) ? fs.readFileSync(attemptRecordAbs) : null);
-    writeJsonAtomic(attemptRecordAbs, {
-      format: 1,
-      projectId: plan.projectId,
-      attemptId,
-      planId: plan.planId,
-      startSha: plan.baseSha,
-      createdAt: new Date().toISOString(),
-    });
-    patchedFiles.push(attemptRecordRel);
+    if (!fs.existsSync(attemptRecordAbs)) {
+      fileBackups.set(attemptRecordAbs, null);
+      writeJsonAtomic(attemptRecordAbs, {
+        format: 1,
+        projectId: plan.projectId,
+        attemptId,
+        planId: plan.planId,
+        startSha: plan.baseSha,
+        createdAt: new Date().toISOString(),
+      });
+      patchedFiles.push(attemptRecordRel);
+    }
 
     // 6. Write linked change record into videoflow/changes/ (T6)
     const changeRecordRel = `videoflow/changes/${plan.planId}.json`;
