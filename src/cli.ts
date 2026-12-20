@@ -696,6 +696,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           approvalRef: approval?.approvalRef ?? parsed.flags.authorization ?? 'auth-001',
           ...(approval ? { approval } : {}),
           ...(parsed.flags.sourceRelease ? { sourceReleaseId: parsed.flags.sourceRelease } : {}),
+          ...(parsed.flags.remixResult ? { remixResultId: parsed.flags.remixResult } : {}),
           allowRealV1: parsed.flags.allowV1 === true,
           env,
         });
@@ -1086,6 +1087,8 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         at,
         stage: parsed.flags.stage,
         relation,
+        homeDir,
+        projectId: parsed.flags.project ?? path.basename(repo),
         env,
       });
       return {

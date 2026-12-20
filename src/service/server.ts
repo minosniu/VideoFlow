@@ -68,13 +68,13 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
       }
       if (req.method === 'GET' && url.pathname === '/api/assets') {
         const at = url.searchParams.get('at') ?? 'HEAD';
-        sendJson(res, 200, listAssets({ repoDir, at, env }));
+        sendJson(res, 200, listAssets({ repoDir, at, homeDir, projectId, env }));
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/trace') {
         const source = url.searchParams.get('source') ?? '';
         const at = url.searchParams.get('at') ?? 'HEAD';
-        const hits = traceRemixSource({ repoDir, sourceQuery: source, at, includeUnknown: true, env });
+        const hits = traceRemixSource({ repoDir, sourceQuery: source, at, homeDir, projectId, includeUnknown: true, env });
         sendJson(res, 200, { format: 1, source, hits });
         return;
       }
