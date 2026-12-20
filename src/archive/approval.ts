@@ -181,3 +181,119 @@ export function verifyReleaseAuthorization(
   verifyApprovalPolicy(repoDir, 'publish', checkpoint.status);
   return authorization;
 }
+
+export type ApprovalDecisionType = 'plan_confirm' | 'native_checkpoint' | 'pre_tag';
+
+export interface ApprovalCredential {
+  format: 1;
+  code: string;
+  issueRef: string;
+  taskId: string;
+  decisionType: ApprovalDecisionType;
+  digest: string;
+  opKey: string;
+  authorId: string;
+  commentId: string;
+  commentUpdatedAt?: string;
+  issuedAt: string;
+  expiresAt: string;
+  consumedAt?: string;
+}
+
+export function allocateApprovalShortCode(options: {
+  stateDir: string;
+  issueRef: string;
+  prefix: 'P' | 'C';
+}): string {
+  const file = path.join(options.stateDir, 'approval-codes', `${options.issueRef}.json`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const data = fs.existsSync(file)
+    ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { P: number; C: number })
+    : { P: 0, C: 0 };
+  data[options.prefix] = (data[options.prefix] ?? 0) + 1;
+  fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+  return `${options.prefix}${data[options.prefix]}`;
+}
+
+export function verifyAndConsumeApprovalCredential(options: {
+  credentialPath: string;
+  authorizedAuthors: string[];
+  issueRef: string;
+  taskId: string;
+  decisionType: ApprovalDecisionType;
+  digest: string;
+  opKey: string;
+  now?: Date;
+}): ApprovalCredential {
+  if (!fs.existsSync(options.credentialPath)) {
+    throw new BlockedError(
+      'APPROVAL_CREDENTIAL_MISSING',
+      [options.credentialPath],
+      `BLOCKED APPROVAL_CREDENTIAL_MISSING: credential file not found`,
+    );
+  }
+  const cred = JSON.parse(fs.readFileSync(options.credentialPath, 'utf8')) as ApprovalCredential;
+  if (!options.authorizedAuthors.includes(cred.authorId)) {
+    throw new BlockedError(
+      'APPROVAL_UNAUTHORIZED_AUTHOR',
+      [cred.authorId],
+      `BLOCKED APPROVAL_UNAUTHORIZED_AUTHOR: author ${cred.authorId} is not authorized`,
+    );
+  }
+  if (cred.issueRef !== options.issueRef) {
+    throw new BlockedError(
+      'APPROVAL_ISSUE_MISMATCH',
+      [cred.issueRef, options.issueRef],
+      `BLOCKED APPROVAL_ISSUE_MISMATCH: credential issue ${cred.issueRef} does not match ${options.issueRef}`,
+    );
+  }
+  if (cred.taskId !== options.taskId) {
+    throw new BlockedError(
+      'APPROVAL_TASK_MISMATCH',
+      [cred.taskId, options.taskId],
+      `BLOCKED APPROVAL_TASK_MISMATCH: credential task ${cred.taskId} does not match ${options.taskId}`,
+    );
+  }
+  if (cred.decisionType !== options.decisionType) {
+    throw new BlockedError(
+      'APPROVAL_DECISION_MISMATCH',
+      [cred.decisionType, options.decisionType],
+      `BLOCKED APPROVAL_DECISION_MISMATCH: expected ${options.decisionType}, got ${cred.decisionType}`,
+    );
+  }
+  if (cred.digest !== options.digest) {
+    throw new BlockedError(
+      'APPROVAL_DIGEST_MISMATCH',
+      [cred.digest, options.digest],
+      `BLOCKED APPROVAL_DIGEST_MISMATCH: credential digest does not match current object digest`,
+    );
+  }
+  if (cred.opKey !== options.opKey) {
+    throw new BlockedError(
+      'APPROVAL_OP_KEY_MISMATCH',
+      [cred.opKey, options.opKey],
+      `BLOCKED APPROVAL_OP_KEY_MISMATCH: credential opKey does not match`,
+    );
+  }
+  if (cred.consumedAt) {
+    throw new BlockedError(
+      'APPROVAL_ALREADY_CONSUMED',
+      [cred.code, cred.opKey],
+      `BLOCKED APPROVAL_ALREADY_CONSUMED: credential ${cred.code} was already consumed`,
+    );
+  }
+  const nowMs = (options.now ?? new Date()).getTime();
+  if (Date.parse(cred.expiresAt) <= nowMs) {
+    throw new BlockedError(
+      'APPROVAL_CREDENTIAL_EXPIRED',
+      [cred.code, cred.expiresAt],
+      `BLOCKED APPROVAL_CREDENTIAL_EXPIRED: credential ${cred.code} expired at ${cred.expiresAt}`,
+    );
+  }
+  const consumed: ApprovalCredential = {
+    ...cred,
+    consumedAt: new Date(nowMs).toISOString(),
+  };
+  fs.writeFileSync(options.credentialPath, `${JSON.stringify(consumed, null, 2)}\n`, 'utf8');
+  return consumed;
+}
