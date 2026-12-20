@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { listTree, showFileAt } from '../git/repo.js';
 
 export interface RemixResultEntry {
   target: string;
@@ -16,6 +17,13 @@ export interface RemixResultRecord {
   resultId: string;
   entries: RemixResultEntry[];
   recordedAt: string;
+}
+
+export interface RemixTraceHit {
+  planId: string;
+  resultId: string;
+  entry: RemixResultEntry;
+  note?: string;
 }
 
 export function recordRemixResult(options: {
@@ -38,29 +46,33 @@ export function recordRemixResult(options: {
   return { recordPath: recordRel, record };
 }
 
+/**
+ * Trace remix provenance from committed Git history (default `HEAD`).
+ * Falls back to empty list with no live-worktree reads.
+ */
 export function traceRemixSource(options: {
   repoDir: string;
   sourceQuery: string;
-}): Array<{ planId: string; resultId: string; entry: RemixResultEntry }> {
-  const remixesDir = path.join(options.repoDir, 'videoflow', 'remixes');
-  if (!fs.existsSync(remixesDir)) return [];
-  const hits: Array<{ planId: string; resultId: string; entry: RemixResultEntry }> = [];
-  for (const planId of fs.readdirSync(remixesDir)) {
-    const resultsDir = path.join(remixesDir, planId, 'results');
-    if (!fs.existsSync(resultsDir) || !fs.statSync(resultsDir).isDirectory()) continue;
-    for (const file of fs.readdirSync(resultsDir).filter((f) => f.endsWith('.json'))) {
-      const rec = JSON.parse(
-        fs.readFileSync(path.join(resultsDir, file), 'utf8'),
-      ) as RemixResultRecord;
-      for (const entry of rec.entries) {
-        if (
-          entry.sourceSha === options.sourceQuery ||
-          entry.sourceReleaseId === options.sourceQuery ||
-          entry.sourcePath === options.sourceQuery ||
-          entry.target === options.sourceQuery
-        ) {
-          hits.push({ planId: rec.planId, resultId: rec.resultId, entry });
-        }
+  at?: string;
+  env?: NodeJS.ProcessEnv;
+}): RemixTraceHit[] {
+  const sha = options.at ?? 'HEAD';
+  const files = listTree(options.repoDir, sha, options.env).filter(
+    (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith('.json'),
+  );
+  const hits: RemixTraceHit[] = [];
+  for (const file of files) {
+    const raw = showFileAt(options.repoDir, sha, file, options.env);
+    const rec = JSON.parse(raw) as RemixResultRecord;
+    for (const entry of rec.entries) {
+      if (
+        entry.sourceSha === options.sourceQuery ||
+        entry.sourceReleaseId === options.sourceQuery ||
+        entry.sourcePath === options.sourceQuery ||
+        entry.target === options.sourceQuery ||
+        entry.derivedOid === options.sourceQuery
+      ) {
+        hits.push({ planId: rec.planId, resultId: rec.resultId, entry });
       }
     }
   }

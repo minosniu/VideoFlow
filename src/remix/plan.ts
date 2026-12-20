@@ -97,7 +97,7 @@ export function planRemix(options: {
 }): RemixPlan {
   const { repoDir, intent, env } = options;
   const baseSha = gitStdout(['rev-parse', '--verify', `${intent.baseRef}^{commit}`], { cwd: repoDir, env });
-  const generation = intent.generation ?? 0;
+  const generation = intent.generation ?? 1;
 
   const blockers: Array<{ code: string; target: string; message: string }> = [];
   const decisions: RemixDecision[] = [];

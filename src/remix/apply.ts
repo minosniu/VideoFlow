@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BlockedError } from '../errors.js';
-import { gitStdout } from '../git/exec.js';
+import { gitStdout, runGit } from '../git/exec.js';
 import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
 import { opLogPath, projectStateDir } from '../state/paths.js';
 import { readGeneration } from '../state/store.js';
+import { assertWritableActiveWorkspace, readUnfinishedOps } from '../workspaces/switch.js';
 import type { RemixPlan } from './plan.js';
 
 export interface RemixConfirmation {
@@ -35,6 +36,20 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
   fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
   fs.renameSync(tmp, filePath);
+}
+
+function appendOpLog(
+  homeDir: string,
+  projectId: string,
+  entry: Record<string, unknown>,
+): void {
+  const file = opLogPath(homeDir, projectId);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(
+    file,
+    `${JSON.stringify({ ...entry, timestamp: new Date().toISOString() })}\n`,
+    'utf8',
+  );
 }
 
 function remixConfirmPath(homeDir: string, projectId: string, planId: string): string {
@@ -82,7 +97,20 @@ export function applyRemix(options: {
 }): RemixApplyResult {
   const { homeDir, repoDir, plan, requestId, env } = options;
   const lock = acquireWriteLock(homeDir, plan.projectId, `remix-apply:${requestId}`);
+  const createdRefs: string[] = [];
+  let opStarted = false;
   try {
+    // Write safety guards
+    const unfinished = readUnfinishedOps(homeDir, plan.projectId);
+    if (unfinished.length > 0) {
+      throw new BlockedError(
+        'OP_INTERRUPTED',
+        unfinished.map((u) => `${u.op}:${u.ref ?? u.snapshotSha ?? ''}`),
+        `BLOCKED OP_INTERRUPTED: ${unfinished.length} unfinished operation(s) must be recovered before applying remix`,
+      );
+    }
+    assertWritableActiveWorkspace(homeDir, plan.projectId);
+
     // Idempotency check by requestId
     const reqPath = remixApplyRecordPath(homeDir, plan.projectId, requestId);
     if (fs.existsSync(reqPath)) {
@@ -115,9 +143,9 @@ export function applyRemix(options: {
       );
     }
 
-    // Check base generation
+    // Re-check generation (never skip generation === 0)
     const currentGen = readGeneration(homeDir, plan.projectId);
-    if (plan.generation !== 0 && currentGen !== plan.generation) {
+    if (currentGen !== plan.generation) {
       throw new BlockedError(
         'GENERATION_MISMATCH',
         [String(plan.generation), String(currentGen)],
@@ -125,8 +153,25 @@ export function applyRemix(options: {
       );
     }
 
+    // Re-check baseSha against current HEAD
+    const currentHead = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env });
+    if (currentHead !== plan.baseSha) {
+      throw new BlockedError(
+        'BASE_CHANGED',
+        [plan.baseSha, currentHead],
+        `BLOCKED BASE_CHANGED: baseSha ${plan.baseSha} no longer matches HEAD ${currentHead}`,
+      );
+    }
+
+    appendOpLog(homeDir, plan.projectId, {
+      op: 'remix-apply',
+      phase: 'started',
+      ref: plan.planId,
+      snapshotSha: plan.baseSha,
+    });
+    opStarted = true;
+
     // Create protected source refs (T7)
-    const protectedRefs: string[] = [];
     const seenSources = new Set<string>();
     let idx = 1;
     for (const sel of plan.selections) {
@@ -134,21 +179,44 @@ export function applyRemix(options: {
       seenSources.add(sel.sourceSha);
       const refName = `refs/videoflow/sources/${plan.planId}/${idx++}`;
       gitStdout(['update-ref', refName, sel.sourceSha], { cwd: repoDir, env });
-      protectedRefs.push(refName);
+      createdRefs.push(refName);
+    }
+
+    const patchedFiles: string[] = [];
+
+    // Per-object patch of edit_decisions.json when present (align narration start_seconds to 0/10/20)
+    for (const edRel of ['artifacts/edit_decisions.json', 'edit_decisions.json']) {
+      const edAbs = path.join(repoDir, edRel);
+      if (!fs.existsSync(edAbs)) continue;
+      const ed = JSON.parse(fs.readFileSync(edAbs, 'utf8')) as {
+        audio?: { narration?: { segments?: Array<Record<string, unknown>> } };
+        [k: string]: unknown;
+      };
+      const hasNarration = plan.selections.some((s) => s.kind === 'fullNarration' || s.kind === 'shotNarration');
+      if (hasNarration && Array.isArray(ed.audio?.narration?.segments)) {
+        ed.audio!.narration!.segments.forEach((seg, i) => {
+          seg.start_seconds = i * 10;
+        });
+        writeJsonAtomic(edAbs, ed);
+        patchedFiles.push(edRel);
+      }
+      break;
     }
 
     // Write remix record into repo
     const recordRel = `videoflow/remixes/${plan.planId}.json`;
     const recordAbs = path.join(repoDir, recordRel);
+    patchedFiles.push(recordRel);
+
     const result: RemixApplyResult = {
       format: 1,
       planId: plan.planId,
       requestId,
       planDigest: plan.planDigest,
       baseSha: plan.baseSha,
-      patchedFiles: [recordRel],
+      patchedFiles,
       reworkTodo: plan.rebuildScope,
-      protectedRefs,
+      protectedRefs: [...createdRefs],
       recordPath: recordRel,
       deduplicated: false,
       appliedAt: new Date().toISOString(),
@@ -160,7 +228,29 @@ export function applyRemix(options: {
       decisions: plan.decisions,
     });
     writeJsonAtomic(reqPath, result);
+
+    appendOpLog(homeDir, plan.projectId, {
+      op: 'remix-apply',
+      phase: 'completed',
+      ref: plan.planId,
+      snapshotSha: plan.baseSha,
+    });
     return result;
+  } catch (err) {
+    // Roll back any protected refs created during this failed apply
+    for (const refName of createdRefs) {
+      runGit(['update-ref', '-d', refName], { cwd: repoDir, env, allowFail: true });
+    }
+    if (opStarted) {
+      appendOpLog(homeDir, plan.projectId, {
+        op: 'remix-apply',
+        phase: 'failed',
+        ref: plan.planId,
+        snapshotSha: plan.baseSha,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    throw err;
   } finally {
     releaseWriteLock(homeDir, plan.projectId, lock.token);
   }

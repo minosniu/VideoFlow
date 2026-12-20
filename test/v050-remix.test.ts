@@ -111,7 +111,7 @@ test('T6+T7: confirmRemix, applyRemix idempotency, protected refs, result trace,
     (err: unknown) => err instanceof BlockedError && err.message.includes('REQUEST_CONFLICT'),
   );
 
-  // T7: record result and trace source
+  // T7: record result, commit it, and trace source from committed history (HEAD)
   recordRemixResult({
     repoDir: fixture.repoDir,
     planId: plan.planId,
@@ -126,6 +126,8 @@ test('T6+T7: confirmRemix, applyRemix idempotency, protected refs, result trace,
       },
     ],
   });
+  execFileSync('git', ['-C', fixture.repoDir, 'add', '-A']);
+  execFileSync('git', ['-C', fixture.repoDir, 'commit', '-m', 'commit remix records']);
   const hits = traceRemixSource({ repoDir: fixture.repoDir, sourceQuery: 'V2' });
   assert.equal(hits.length, 1);
   assert.equal(hits[0]!.entry.target, 'scene-02');
@@ -143,8 +145,6 @@ test('T6+T7: confirmRemix, applyRemix idempotency, protected refs, result trace,
   assert.equal(rec.recovered, 1);
   assert.equal(readUnfinishedOps(fixture.homeDir, fixture.projectId).length, 0);
 
-  execFileSync('git', ['-C', fixture.repoDir, 'add', '-A']);
-  execFileSync('git', ['-C', fixture.repoDir, 'commit', '-m', 'commit remix records']);
   const switched = switchWorkspace({
     homeDir: fixture.homeDir,
     repoDir: fixture.repoDir,
