@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ChangeTodoItem } from '../contract/types.js';
 import { BlockedError } from '../errors.js';
+import { listTree, showFileAt } from '../git/repo.js';
 import { readChangeRecord } from './change.js';
 
 const STAGE_ORDER = [
@@ -19,15 +20,45 @@ function stageRank(stage: string): number {
   return idx === -1 ? STAGE_ORDER.length : idx;
 }
 
-export function readReverifiedStages(repoDir: string, changeId: string): Set<string> {
+export function readCommittedArchivedStages(repoDir: string, changeId: string): Set<string> {
+  const done = new Set<string>();
+  let files: string[];
+  try {
+    files = listTree(repoDir, 'HEAD').filter(
+      (p) => p.startsWith('videoflow/stages/') && p.endsWith('.json') && !path.basename(p).startsWith('reverify-'),
+    );
+  } catch {
+    return done;
+  }
+  for (const file of files) {
+    try {
+      const parsed = JSON.parse(showFileAt(repoDir, 'HEAD', file)) as { changeId?: unknown; stage?: unknown };
+      if (parsed.changeId === changeId && typeof parsed.stage === 'string') {
+        done.add(parsed.stage);
+      }
+    } catch {
+      // skip invalid/unreadable stage records
+    }
+  }
+  return done;
+}
+
+export function readReverifiedStages(
+  repoDir: string,
+  changeId: string,
+  todo: ChangeTodoItem[],
+): Set<string> {
   const dir = path.join(repoDir, 'videoflow', 'stages', changeId);
   const done = new Set<string>();
   if (!fs.existsSync(dir)) {
     return done;
   }
+  const reverifyAllowed = new Set(
+    todo.filter((item) => item.action === 'reverify').map((item) => item.stage),
+  );
   for (const name of fs.readdirSync(dir)) {
     const match = /^reverify-(.+)\.json$/.exec(name);
-    if (match && match[1]) {
+    if (match && match[1] && reverifyAllowed.has(match[1])) {
       done.add(match[1]);
     }
   }
@@ -56,11 +87,13 @@ export function reworkNext(options: {
       `BLOCKED CHANGE_NOT_FOUND: ${options.changeId}`,
     );
   }
+  const todo = change.todo ?? [];
   const done = new Set<string>([
     ...(options.completedStages ?? []),
-    ...readReverifiedStages(options.repoDir, options.changeId),
+    ...readCommittedArchivedStages(options.repoDir, options.changeId),
+    ...readReverifiedStages(options.repoDir, options.changeId, todo),
   ]);
-  const remaining = (change.todo ?? [])
+  const remaining = todo
     .filter((item) => item.action !== 'reuse' && !item.done && !done.has(item.stage))
     .sort((a, b) => stageRank(a.stage) - stageRank(b.stage));
   const next = remaining[0] ?? null;
@@ -89,11 +122,13 @@ export function assertReworkGate(options: {
   if (change === null) {
     return;
   }
+  const todo = change.todo ?? [];
   const done = new Set<string>([
     ...(options.completedStages ?? []),
-    ...readReverifiedStages(options.repoDir, options.changeId),
+    ...readCommittedArchivedStages(options.repoDir, options.changeId),
+    ...readReverifiedStages(options.repoDir, options.changeId, todo),
   ]);
-  const earlierUnresolved = (change.todo ?? []).find(
+  const earlierUnresolved = todo.find(
     (item) =>
       item.action !== 'reuse' &&
       !item.done &&
@@ -153,6 +188,17 @@ export function reworkReverify(options: {
   stage: string;
   evidence: string;
 }): { path: string; stage: string; changeId: string } {
+  const change = readChangeRecord(options.repoDir, options.changeId);
+  if (change !== null) {
+    const todoItem = (change.todo ?? []).find((item) => item.stage === options.stage);
+    if (todoItem && (todoItem.action === 'modify' || todoItem.action === 'rebuild')) {
+      throw new BlockedError(
+        'REVERIFY_NOT_ALLOWED',
+        [options.stage, todoItem.action],
+        `BLOCKED REVERIFY_NOT_ALLOWED: stage ${options.stage} has action=${todoItem.action} and cannot be closed by reverify`,
+      );
+    }
+  }
   const dir = path.join(options.repoDir, 'videoflow', 'stages', options.changeId);
   fs.mkdirSync(dir, { recursive: true });
   const filePath = path.join(dir, `reverify-${options.stage}.json`);

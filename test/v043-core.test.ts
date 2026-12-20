@@ -221,18 +221,21 @@ test('AC-T5/T6: impact analysis, change begin idempotency, and rework gate block
     (err: unknown) => err instanceof BlockedError && err.message.includes('STALE_REFERENCE'),
   );
 
-  const rev = reworkReverify({
-    repoDir,
-    projectId: 'proj-043',
-    changeId: 'chg-v2',
-    stage: 'assets',
-    evidence: 'verified checksums',
-  });
-  assert.equal(fs.existsSync(rev.path), true);
+  assert.throws(
+    () =>
+      reworkReverify({
+        repoDir,
+        projectId: 'proj-043',
+        changeId: 'chg-v2',
+        stage: 'assets',
+        evidence: 'cannot bypass modify',
+      }),
+    (err: unknown) => err instanceof BlockedError && err.message.includes('REVERIFY_NOT_ALLOWED'),
+  );
   assert.equal(headSha(repoDir), baseSha);
 });
 
-test('ISSUE-111: reworkReverify advances reworkNext and assertReworkGate from scene_plan to assets', () => {
+test('ISSUE-111: committed stage advances reworkNext, modify rejects reverify, reverify item advances', () => {
   const { repoDir } = makeSeedRepo();
   beginChange({
     repoDir,
@@ -241,28 +244,58 @@ test('ISSUE-111: reworkReverify advances reworkNext and assertReworkGate from sc
     changeId: 'v2-111',
     taskId: 'task-111',
     plan: {
-      planSummary: 'Rework scene_plan then assets',
+      planSummary: 'Rework scene_plan then reverify edit then modify assets',
       todo: [
         { stage: 'scene_plan', action: 'modify', reason: 'update scene plan' },
         { stage: 'assets', action: 'modify', reason: 'update assets' },
+        { stage: 'edit', action: 'reverify', reason: 'confirm edit unchanged' },
       ],
     },
   });
 
-  const before = reworkNext({ repoDir, changeId: 'v2-111' });
-  assert.equal(before.next?.stage, 'scene_plan');
+  // (b) reverify on a modify item is rejected and does NOT unblock assets
+  assert.throws(
+    () =>
+      reworkReverify({
+        repoDir,
+        projectId: 'sky-blue-109',
+        changeId: 'v2-111',
+        stage: 'scene_plan',
+        evidence: 'fake skip',
+      }),
+    (err: unknown) => err instanceof BlockedError && err.message.includes('REVERIFY_NOT_ALLOWED'),
+  );
+  assert.equal(reworkNext({ repoDir, changeId: 'v2-111' }).next?.stage, 'scene_plan');
+  assert.throws(
+    () => assertReworkGate({ repoDir, changeId: 'v2-111', stage: 'assets' }),
+    (err: unknown) => err instanceof BlockedError && err.message.includes('REWORK_ORDER'),
+  );
 
-  reworkReverify({
+  // (a) committed stage record for scene_plan advances reworkNext to assets without reverify
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'stages'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, 'videoflow', 'stages', 'run-scene-plan.json'),
+    JSON.stringify({ changeId: 'v2-111', stage: 'scene_plan' }),
+    'utf8',
+  );
+  stagePaths(repoDir, ['videoflow/stages/run-scene-plan.json']);
+  commitSnapshot(repoDir, 'archive scene_plan', {});
+  assert.equal(reworkNext({ repoDir, changeId: 'v2-111' }).next?.stage, 'assets');
+  assert.doesNotThrow(() =>
+    assertReworkGate({ repoDir, changeId: 'v2-111', stage: 'assets' }),
+  );
+
+  // (c) reverify on a reverify item is allowed and advances past edit
+  const rev = reworkReverify({
     repoDir,
     projectId: 'sky-blue-109',
     changeId: 'v2-111',
-    stage: 'scene_plan',
-    evidence: '53a46332a8cdb4d315b57224101b65c873bbaf5c',
+    stage: 'edit',
+    evidence: 'verified checksums',
   });
-
-  const after = reworkNext({ repoDir, changeId: 'v2-111' });
-  assert.equal(after.next?.stage, 'assets');
-  assert.doesNotThrow(() =>
-    assertReworkGate({ repoDir, changeId: 'v2-111', stage: 'assets' }),
+  assert.equal(fs.existsSync(rev.path), true);
+  assert.deepEqual(
+    reworkNext({ repoDir, changeId: 'v2-111' }).remaining.map((i) => i.stage),
+    ['assets'],
   );
 });
