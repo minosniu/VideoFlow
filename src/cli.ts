@@ -41,6 +41,7 @@ import {
   confirmRemix,
   planRemix,
   recordRemixResult,
+  reopenRemix,
   recoverOpLog,
   traceRemixMultiLevel,
   traceRemixSource,
@@ -173,7 +174,8 @@ Usage:
   vf recover --project <id> [--reason <text>] [--json]
   vf remix plan --repo <project> --file <intent.json> [--json]
   vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--approver <name>] [--supersedes <planId>] [--json]
-  vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--attempt <id>] [--json]
+  vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--attempt <id>] [--change <id>] [--json]
+  vf remix reopen --repo <project> --attempt <id> --from <snapshotSha> --reason <text> --stages <s1,s2> [--change <id>] [--json]
   vf remix result --repo <project> --file <result.json> [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
   vf contract check --repo <project> [--json]
@@ -237,6 +239,7 @@ interface ParsedCli {
     scene?: string;
     history?: boolean;
     reason?: string;
+    stages?: string;
     sourceRelease?: string;
     source?: string;
     port?: string;
@@ -321,6 +324,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--evidence': 'evidence',
       '--scene': 'scene',
       '--reason': 'reason',
+      '--stages': 'stages',
       '--source-release': 'sourceRelease',
     };
     if (arg in valueFlags) {
@@ -1172,11 +1176,33 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           plan,
           requestId,
           ...(parsed.flags.attempt ? { attemptId: parsed.flags.attempt } : {}),
+          ...(parsed.flags.change ? { changeId: parsed.flags.change } : {}),
           env,
         });
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(applied) : `${applied.recordPath}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'reopen') {
+        const attemptId = requireFlag(parsed.flags.attempt, '--attempt');
+        const fromSnapshotSha = requireFlag(parsed.flags.from, '--from');
+        const reason = requireFlag(parsed.flags.reason, '--reason');
+        const stagesRaw = requireFlag(parsed.flags.stages, '--stages');
+        const reopened = reopenRemix({
+          homeDir,
+          repoDir: repo,
+          attemptId,
+          fromSnapshotSha,
+          reason,
+          stages: stagesRaw.split(',').map((s) => s.trim()).filter(Boolean),
+          ...(parsed.flags.change ? { changeId: parsed.flags.change } : {}),
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(reopened) : `${reopened.changeRecordPath}\n`,
           stderr: '',
         };
       }

@@ -87,6 +87,14 @@ export function reworkNext(options: {
       `BLOCKED CHANGE_NOT_FOUND: ${options.changeId}`,
     );
   }
+  const legacyRecord = change as unknown as { reworkTodo?: unknown };
+  if (!Array.isArray(change.todo) && Array.isArray(legacyRecord.reworkTodo)) {
+    throw new BlockedError(
+      'LEGACY_CHANGE_TODO',
+      [options.changeId],
+      `BLOCKED LEGACY_CHANGE_TODO: change ${options.changeId} has reworkTodo without structured todo[]`,
+    );
+  }
   const todo = change.todo ?? [];
   const done = new Set<string>([
     ...(options.completedStages ?? []),
@@ -121,6 +129,14 @@ export function assertReworkGate(options: {
   const change = readChangeRecord(options.repoDir, options.changeId);
   if (change === null) {
     return;
+  }
+  const legacyRecord = change as unknown as { reworkTodo?: unknown };
+  if (!Array.isArray(change.todo) && Array.isArray(legacyRecord.reworkTodo)) {
+    throw new BlockedError(
+      'LEGACY_CHANGE_TODO',
+      [options.changeId],
+      `BLOCKED LEGACY_CHANGE_TODO: change ${options.changeId} has reworkTodo without structured todo[]`,
+    );
   }
   const todo = change.todo ?? [];
   const done = new Set<string>([

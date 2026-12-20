@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { beginChange, changeFilePath } from '../archive/change.js';
 import { readCommittedArchivedStages } from '../archive/rework.js';
+import type { ChangeTodoItem } from '../contract/types.js';
 import { BlockedError } from '../errors.js';
 import { gitStdout, runGit } from '../git/exec.js';
 import { validateJsonAgainstSchema } from '../openmontage.js';
@@ -30,6 +32,7 @@ export interface RemixApplyResult {
   format: 1;
   planId: string;
   attemptId: string;
+  changeId: string;
   requestId: string;
   planDigest: string;
   baseSha: string;
@@ -140,15 +143,53 @@ export function confirmRemix(options: {
   }
 }
 
+function nextChangeId(repoDir: string, planId: string): string {
+  const short = planId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'plan';
+  const dir = path.join(repoDir, 'videoflow', 'changes');
+  let maxN = 0;
+  if (fs.existsSync(dir)) {
+    const prefix = `chg-${short}-`;
+    for (const name of fs.readdirSync(dir)) {
+      if (name.startsWith(prefix) && name.endsWith('.json')) {
+        const num = Number.parseInt(name.slice(prefix.length, -5), 10);
+        if (Number.isFinite(num) && num > maxN) {
+          maxN = num;
+        }
+      }
+    }
+  }
+  return `chg-${short}-${maxN + 1}`;
+}
+
+const REMIX_STAGE_ORDER = ['research', 'script', 'scene_plan', 'assets', 'edit', 'compose', 'publish'];
+
+function expandWithDownstream(stages: string[]): string[] {
+  let minIdx = REMIX_STAGE_ORDER.length;
+  for (const s of stages) {
+    const idx = REMIX_STAGE_ORDER.indexOf(s);
+    if (idx !== -1 && idx < minIdx) minIdx = idx;
+  }
+  if (minIdx === REMIX_STAGE_ORDER.length) {
+    return Array.from(new Set(stages));
+  }
+  const expanded = new Set(stages);
+  for (let i = minIdx; i < REMIX_STAGE_ORDER.length; i++) {
+    const stage = REMIX_STAGE_ORDER[i];
+    if (stage) expanded.add(stage);
+  }
+  return REMIX_STAGE_ORDER.filter((s) => expanded.has(s));
+}
+
 export function applyRemix(options: {
   homeDir: string;
   repoDir: string;
   plan: RemixPlan;
   requestId: string;
   attemptId?: string;
+  changeId?: string;
   env?: NodeJS.ProcessEnv;
 }): RemixApplyResult {
-  const { homeDir, repoDir, plan, requestId, attemptId: requestedAttemptId, env } = options;
+  const { homeDir, repoDir, plan, requestId, attemptId: requestedAttemptId, changeId: requestedChangeId, env } = options;
   const lock = acquireWriteLock(homeDir, plan.projectId, `remix-apply:${requestId}`);
   const createdRefs: string[] = [];
   const fileBackups = new Map<string, Buffer | null>();
@@ -674,8 +715,9 @@ export function applyRemix(options: {
         ];
       });
 
-    // 4. Derive rework todo via src/archive/rework.ts (excluding already-archived stages)
-    const archivedStages = readCommittedArchivedStages(repoDir, plan.planId);
+    // 4. Derive rework todo via src/archive/rework.ts (keyed by changeId, not planId)
+    const changeId = requestedChangeId ?? nextChangeId(repoDir, plan.planId);
+    const archivedStages = readCommittedArchivedStages(repoDir, changeId);
     const reworkTodo = plan.rebuildScope.filter((stage) => !archivedStages.has(stage));
     if (hasAdjustNarration && !reworkTodo.includes('narration')) {
       reworkTodo.unshift('narration');
@@ -700,20 +742,31 @@ export function applyRemix(options: {
       patchedFiles.push(attemptRecordRel);
     }
 
-    // 6. Write linked change record into videoflow/changes/ (T6)
-    const changeRecordRel = `videoflow/changes/${plan.planId}.json`;
-    const changeRecordAbs = path.join(repoDir, changeRecordRel);
+    // 6. Write linked standard ChangeRecord via beginChange (T2)
+    const changeRecordRel = `videoflow/changes/${changeId}.json`;
+    const changeRecordAbs = changeFilePath(repoDir, changeId);
     fileBackups.set(changeRecordAbs, fs.existsSync(changeRecordAbs) ? fs.readFileSync(changeRecordAbs) : null);
-    writeJsonAtomic(changeRecordAbs, {
-      format: 1,
-      projectId: plan.projectId,
-      changeId: plan.planId,
-      planId: plan.planId,
-      attemptId,
-      baseSha: plan.baseSha,
+    const todoItems: ChangeTodoItem[] = reworkTodo.map((stage) => ({
+      stage,
+      action: 'rebuild',
       reason: `remix apply for ${plan.planId}`,
-      reworkTodo,
-      createdAt: new Date().toISOString(),
+    }));
+    const objectScope = plan.selections
+      .filter((s) => !s.inherited)
+      .map((s) => s.targetPath ?? s.sourcePath);
+    const changeResult = beginChange({
+      repoDir,
+      projectId: plan.projectId,
+      attemptId,
+      changeId,
+      taskId: plan.planId,
+      plan: {
+        planSummary: `remix apply for ${plan.planId}`,
+        objectScope,
+        dependsOn: [],
+        todo: todoItems,
+      },
+      env,
     });
     patchedFiles.push(changeRecordRel);
 
@@ -727,6 +780,7 @@ export function applyRemix(options: {
       format: 1,
       planId: plan.planId,
       attemptId,
+      changeId: changeResult.record.changeId,
       requestId,
       planDigest: plan.planDigest,
       baseSha: plan.baseSha,
@@ -868,4 +922,107 @@ export function recoverOpLog(options: {
     );
   }
   return { recovered: started.size };
+}
+
+export interface RemixReopenResult {
+  format: 1;
+  projectId: string;
+  attemptId: string;
+  changeId: string;
+  fromSnapshotSha: string;
+  reason: string;
+  stages: string[];
+  changeRecordPath: string;
+  snapshotSha: string;
+  reopenedAt: string;
+}
+
+export function reopenRemix(options: {
+  homeDir: string;
+  repoDir: string;
+  attemptId: string;
+  fromSnapshotSha: string;
+  reason: string;
+  stages: string[];
+  changeId?: string;
+  env?: NodeJS.ProcessEnv;
+}): RemixReopenResult {
+  const { homeDir, repoDir, attemptId, fromSnapshotSha, reason, stages, env } = options;
+  if (!/^[0-9a-f]{40}$/i.test(fromSnapshotSha)) {
+    throw new BlockedError(
+      'INVALID_SNAPSHOT_SHA',
+      [fromSnapshotSha],
+      `BLOCKED INVALID_SNAPSHOT_SHA: --from must be a full 40-char snapshot SHA`,
+    );
+  }
+  const projectId = path.basename(repoDir);
+  const attemptRecordPath = path.join(repoDir, 'videoflow', 'attempts', `${attemptId}.json`);
+  let resolvedProjectId = projectId;
+  if (fs.existsSync(attemptRecordPath)) {
+    const parsed = JSON.parse(fs.readFileSync(attemptRecordPath, 'utf8')) as { projectId?: string };
+    if (parsed.projectId) resolvedProjectId = parsed.projectId;
+  }
+
+  const lock = acquireWriteLock(homeDir, resolvedProjectId, `remix-reopen:${attemptId}`);
+  try {
+    const attempt = readAttemptState(homeDir, resolvedProjectId, attemptId);
+    if (attempt !== null && attempt.status !== 'active') {
+      throw new BlockedError(
+        'ATTEMPT_NOT_ACTIVE',
+        [attemptId, attempt.status],
+        `BLOCKED ATTEMPT_NOT_ACTIVE: attempt ${attemptId} has status ${attempt.status}`,
+      );
+    }
+
+    const expandedStages = expandWithDownstream(
+      stages.map((s) => s.trim()).filter(Boolean),
+    );
+    if (expandedStages.length === 0) {
+      throw new BlockedError(
+        'REOPEN_STAGES_EMPTY',
+        [attemptId],
+        `BLOCKED REOPEN_STAGES_EMPTY: at least one stage must be specified`,
+      );
+    }
+
+    const changeId = options.changeId ?? nextChangeId(repoDir, attemptId);
+    const todo: ChangeTodoItem[] = expandedStages.map((stage) => ({
+      stage,
+      action: 'rebuild',
+      reason: `reopen from ${fromSnapshotSha.slice(0, 8)}: ${reason}`,
+    }));
+    const changeResult = beginChange({
+      repoDir,
+      projectId: resolvedProjectId,
+      attemptId,
+      changeId,
+      taskId: `reopen:${attemptId}`,
+      plan: {
+        planSummary: `reopen ${attemptId} from ${fromSnapshotSha.slice(0, 8)}: ${reason}`,
+        objectScope: [],
+        dependsOn: [],
+        todo,
+      },
+      env,
+    });
+    const changeRecordRel = `videoflow/changes/${changeId}.json`;
+    runGit(['add', '--', changeRecordRel], { cwd: repoDir, env });
+    runGit(['commit', '-m', `remix: reopen ${attemptId} (${changeId})`], { cwd: repoDir, env });
+    const snapshotSha = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env });
+
+    return {
+      format: 1,
+      projectId: resolvedProjectId,
+      attemptId,
+      changeId: changeResult.record.changeId,
+      fromSnapshotSha,
+      reason,
+      stages: expandedStages,
+      changeRecordPath: changeRecordRel,
+      snapshotSha,
+      reopenedAt: new Date().toISOString(),
+    };
+  } finally {
+    releaseWriteLock(homeDir, resolvedProjectId, lock.token);
+  }
 }
