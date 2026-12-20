@@ -122,8 +122,20 @@ export function sha256File(filePath: string): { oid: string; bytes: number } {
   };
 }
 
-export function lfsObjectPath(repoDir: string, oid: string): string {
-  return path.join(repoDir, '.git', 'lfs', 'objects', oid.slice(0, 2), oid.slice(2, 4), oid);
+export function lfsObjectPath(repoDir: string, oid: string, env?: NodeJS.ProcessEnv): string {
+  const common = runGit(['rev-parse', '--git-common-dir'], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  const rawDir = common.status === 0 ? common.stdout.trim() : '';
+  const gitCommonDir =
+    rawDir === ''
+      ? path.join(repoDir, '.git')
+      : path.isAbsolute(rawDir)
+        ? rawDir
+        : path.resolve(repoDir, rawDir);
+  return path.join(gitCommonDir, 'lfs', 'objects', oid.slice(0, 2), oid.slice(2, 4), oid);
 }
 
 export function installLocalLfs(repoDir: string, env?: NodeJS.ProcessEnv): void {

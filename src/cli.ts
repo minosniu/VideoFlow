@@ -29,9 +29,17 @@ import { readTaskStatus } from './archive/status.js';
 import { redactValue, validateReceipt } from './contract/index.js';
 import { runOpenMontagePreflight, resolveOpenMontageRevision, computeManifestDigest } from './openmontage.js';
 import { createRelease, verifyRelease } from './release/index.js';
-import { restoreCheck } from './release/restore.js';
+import { restoreCheck, restoreRelease } from './release/restore.js';
 import { measureCoverage } from './relations/coverage.js';
 import { listAssets, tracePath, type AssetRelationFilter } from './relations/query.js';
+import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
+import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
+import { diffSnapshots } from './relations/diff.js';
+import { beginChange, type ChangeBeginOptions } from './archive/change.js';
+import { reworkNext, reworkReverify } from './archive/rework.js';
+import { abandonAttempt, getAttemptStatus, pauseAttempt, startAttempt } from './workspaces/attempt.js';
+import { resolveCommitSha } from './git/index.js';
+import type { ReleaseApproval } from './contract/types.js';
 import {
   assertHomeOutsideRepo,
   defaultHomeDir,
@@ -126,9 +134,20 @@ Usage:
   vf receipt begin|end --repo <project> --project <id> --file <receipt.json> [--json]
   vf archive --repo <project> --project <id> --stage <stage> --task <id> --archive-task <id> --run <id> --base <sha> --paths <a,b> [--json]
   vf status --repo <project> --project <id> --task <id> [--run <id>] [--json]
-  vf release create --repo <project> --project <id> --release <id> --request <id> --at <sha> --final-path <rel> [--json]
+  vf release create --repo <project> --project <id> --release <id|auto> --request <id> --at <sha> --final-path <rel> [--approval-file <file>] [--json]
   vf release verify --repo <project> --release <id> [--json]
+  vf attempt start --repo <main> --project <id> --attempt <id> --from <Vn|sha> --task <id> [--issue <ref>] [--requirement-file <file>] [--json]
+  vf attempt status|pause|abandon --project <id> --attempt <id> [--reason <text>] [--json]
+  vf impact --repo <project> --project <id> --at <Vn|sha> --request <file> [--json]
+  vf change begin --repo <ws> --project <id> --attempt <id> --change <id> --task <id> --plan-file <file> [--json]
+  vf rework next --repo <ws> --change <id> [--json]
+  vf rework reverify --repo <ws> --project <id> --change <id> --stage <stage> --evidence <text> [--json]
+  vf releases --repo <project> --project <id> [--json]
+  vf attempts --project <id> [--json]
+  vf diff --repo <project> --project <id> --from <Vn|sha> --to <Vn|sha> [--json]
   vf trace --repo <project> --at <snapshotSha|V1> --path <rel> [--json]
+  vf trace --repo <project> --project <id> --scene <logicalId> --history [--json]
+  vf restore --repo <project> --project <id> --at <Vn|sha> --dest <dir> [--json]
   vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation produced|imported|used|derived] [--coverage] [--json]
   vf restore-check --repo <project> --at <sha> --dest <dir> [--json]
   vf contract check --repo <project> [--json]
@@ -175,6 +194,16 @@ interface ParsedCli {
     allowV1?: boolean;
     relation?: string;
     coverage?: boolean;
+    from?: string;
+    to?: string;
+    requirementFile?: string;
+    approvalFile?: string;
+    planFile?: string;
+    evidence?: string;
+    scene?: string;
+    history?: boolean;
+    reason?: string;
+    sourceRelease?: string;
   };
 }
 
@@ -207,6 +236,10 @@ export function parseArgs(argv: string[]): ParsedCli {
       flags.coverage = true;
       continue;
     }
+    if (arg === '--history') {
+      flags.history = true;
+      continue;
+    }
     const valueFlags: Record<string, keyof ParsedCli['flags']> = {
       '--repo': 'repo',
       '--fixture': 'fixture',
@@ -234,6 +267,15 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--op': 'op',
       '--tool': 'tool',
       '--relation': 'relation',
+      '--from': 'from',
+      '--to': 'to',
+      '--requirement-file': 'requirementFile',
+      '--approval-file': 'approvalFile',
+      '--plan-file': 'planFile',
+      '--evidence': 'evidence',
+      '--scene': 'scene',
+      '--reason': 'reason',
+      '--source-release': 'sourceRelease',
     };
     if (arg in valueFlags) {
       const value = argv[i + 1];
@@ -593,6 +635,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
     if (parsed.command === 'release') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
       if (parsed.subcommand === 'create') {
+        const approval = parsed.flags.approvalFile
+          ? (readJsonFile(path.resolve(parsed.flags.approvalFile)) as ReleaseApproval)
+          : undefined;
         const result = createRelease({
           repoDir: repo,
           homeDir,
@@ -602,7 +647,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           attemptId: parsed.flags.attempt ?? 'first-cut',
           snapshotSha: requireFlag(parsed.flags.at, '--at'),
           finalPath: requireFlag(parsed.flags.finalPath, '--final-path'),
-          approvalRef: parsed.flags.authorization ?? 'auth-001',
+          approvalRef: approval?.approvalRef ?? parsed.flags.authorization ?? 'auth-001',
+          ...(approval ? { approval } : {}),
+          ...(parsed.flags.sourceRelease ? { sourceReleaseId: parsed.flags.sourceRelease } : {}),
           allowRealV1: parsed.flags.allowV1 === true,
           env,
         });
@@ -627,6 +674,181 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       throw new VideoFlowError('Usage: vf release create|verify', EXIT_CODE.VALIDATION, 'VALIDATION');
     }
 
+    if (parsed.command === 'attempt') {
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      const attemptId = requireFlag(parsed.flags.attempt, '--attempt');
+      if (parsed.subcommand === 'start') {
+        const result = startAttempt({
+          repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+          homeDir,
+          projectId,
+          attemptId,
+          from: requireFlag(parsed.flags.from, '--from'),
+          taskId: requireFlag(parsed.flags.task, '--task'),
+          issueRef: parsed.flags.issue,
+          requirementFile: parsed.flags.requirementFile
+            ? path.resolve(parsed.flags.requirementFile)
+            : undefined,
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.attempt.worktreePath}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'status') {
+        const attempt = getAttemptStatus(homeDir, projectId, attemptId);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ ok: true, attempt }) : `${attempt.status}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'pause') {
+        const attempt = pauseAttempt(homeDir, projectId, attemptId, parsed.flags.reason);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ ok: true, attempt }) : `${attempt.status}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'abandon') {
+        const attempt = abandonAttempt(homeDir, projectId, attemptId, parsed.flags.reason);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ ok: true, attempt }) : `${attempt.status}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError('Usage: vf attempt start|status|pause|abandon', EXIT_CODE.VALIDATION, 'VALIDATION');
+    }
+
+    if (parsed.command === 'impact') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const at = requireFlag(parsed.flags.at, '--at');
+      const snapshotSha = resolveCommitSha(repo, at, env);
+      const reqFile = requireFlag(parsed.flags.request, '--request');
+      const request = readJsonFile(path.resolve(reqFile)) as ImpactRequest;
+      const result = analyzeImpact({
+        repoDir: repo,
+        snapshotSha,
+        projectId: requireFlag(parsed.flags.project, '--project'),
+        request,
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.todo.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'change' && parsed.subcommand === 'begin') {
+      const plan = readJsonFile(path.resolve(requireFlag(parsed.flags.planFile, '--plan-file'))) as ChangeBeginOptions['plan'];
+      const result = beginChange({
+        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        projectId: requireFlag(parsed.flags.project, '--project'),
+        attemptId: requireFlag(parsed.flags.attempt, '--attempt'),
+        changeId: requireFlag(parsed.flags.change, '--change'),
+        taskId: requireFlag(parsed.flags.task, '--task'),
+        sourceReleaseId: parsed.flags.sourceRelease,
+        plan,
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.path}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'rework') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const changeId = requireFlag(parsed.flags.change, '--change');
+      if (parsed.subcommand === 'next') {
+        const result = reworkNext({ repoDir: repo, changeId });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(result) : `${result.next?.stage ?? 'done'}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'reverify') {
+        const result = reworkReverify({
+          repoDir: repo,
+          projectId: requireFlag(parsed.flags.project, '--project'),
+          changeId,
+          stage: requireFlag(parsed.flags.stage, '--stage'),
+          evidence: requireFlag(parsed.flags.evidence, '--evidence'),
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.path}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError('Usage: vf rework next|reverify', EXIT_CODE.VALIDATION, 'VALIDATION');
+    }
+
+    if (parsed.command === 'releases') {
+      const result = listReleases({
+        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        projectId: parsed.flags.project ?? 'unknown',
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'attempts') {
+      const result = listAttempts({
+        homeDir,
+        projectId: requireFlag(parsed.flags.project, '--project'),
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'diff') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const fromSha = resolveCommitSha(repo, requireFlag(parsed.flags.from, '--from'), env);
+      const toSha = resolveCommitSha(repo, requireFlag(parsed.flags.to, '--to'), env);
+      const result = diffSnapshots({
+        repoDir: repo,
+        projectId: parsed.flags.project ?? 'unknown',
+        fromSha,
+        toSha,
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'restore') {
+      const result = restoreRelease({
+        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        projectId: parsed.flags.project ?? 'unknown',
+        at: requireFlag(parsed.flags.at, '--at'),
+        destDir: path.resolve(requireFlag(parsed.flags.dest, '--dest')),
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.destDir}\n`,
+        stderr: '',
+      };
+    }
+
     if (parsed.command === 'restore-check') {
       const result = restoreCheck({
         repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
@@ -642,8 +864,22 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
     }
 
     if (parsed.command === 'trace') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      if (parsed.flags.scene && parsed.flags.history) {
+        const result = traceSceneHistory({
+          repoDir: repo,
+          projectId: parsed.flags.project ?? 'unknown',
+          logicalSceneId: parsed.flags.scene,
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
+          stderr: '',
+        };
+      }
       const result = tracePath({
-        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        repoDir: repo,
         at: requireFlag(parsed.flags.at, '--at'),
         path: requireFlag(parsed.flags.path, '--path'),
         env,

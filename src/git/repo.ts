@@ -249,3 +249,52 @@ export function cloneRepo(
 export function lfsPull(repoDir: string, env?: NodeJS.ProcessEnv): void {
   runGit(['lfs', 'pull'], { cwd: repoDir, env });
 }
+
+export function listTags(repoDir: string, env?: NodeJS.ProcessEnv): string[] {
+  const stdout = gitStdout(['tag', '-l'], { cwd: repoDir, env });
+  return stdout === '' ? [] : stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+}
+
+export function resolveCommitSha(
+  repoDir: string,
+  ref: string,
+  env?: NodeJS.ProcessEnv,
+): string {
+  return gitStdout(['rev-parse', `${ref}^{commit}`], { cwd: repoDir, env });
+}
+
+export function isAncestor(
+  repoDir: string,
+  ancestor: string,
+  descendant: string,
+  env?: NodeJS.ProcessEnv,
+): boolean {
+  const result = runGit(['merge-base', '--is-ancestor', ancestor, descendant], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  return result.status === 0;
+}
+
+export function forEachRef(repoDir: string, env?: NodeJS.ProcessEnv): string {
+  return runGit(['for-each-ref'], { cwd: repoDir, env }).stdout;
+}
+
+export function worktreeAdd(
+  repoDir: string,
+  worktreeDir: string,
+  branch: string,
+  startSha: string,
+  env?: NodeJS.ProcessEnv,
+): void {
+  fs.mkdirSync(path.dirname(worktreeDir), { recursive: true });
+  runGit(['worktree', 'add', '-b', branch, worktreeDir, startSha], {
+    cwd: repoDir,
+    env,
+  });
+}
+
+export function lfsCheckout(repoDir: string, env?: NodeJS.ProcessEnv): void {
+  runGit(['lfs', 'checkout'], { cwd: repoDir, env });
+}

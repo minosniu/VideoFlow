@@ -87,7 +87,21 @@ BARE="$SCRATCH/mirror.git"
 git clone --mirror "$SOURCE" "$BARE" >/dev/null 2>"$SCRATCH/clone-mirror.log"
 if [[ -d "$SOURCE/.git/lfs" ]]; then
   mkdir -p "$BARE/lfs"
-  cp -R "$SOURCE/.git/lfs/." "$BARE/lfs/"
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const [src, dst] = process.argv.slice(1);
+    function copyMissing(from, to) {
+      fs.mkdirSync(to, { recursive: true });
+      for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+        const s = path.join(from, entry.name);
+        const d = path.join(to, entry.name);
+        if (entry.isDirectory()) copyMissing(s, d);
+        else if (!fs.existsSync(d)) fs.copyFileSync(s, d);
+      }
+    }
+    copyMissing(src, dst);
+  ' "$SOURCE/.git/lfs" "$BARE/lfs"
 fi
 
 if [[ -e "$NEWROOT" ]]; then
@@ -96,7 +110,21 @@ fi
 git clone "$BARE" "$NEWROOT" >/dev/null 2>"$SCRATCH/clone-root.log"
 if [[ -d "$BARE/lfs" ]]; then
   mkdir -p "$NEWROOT/.git/lfs"
-  cp -R "$BARE/lfs/." "$NEWROOT/.git/lfs/"
+  node -e '
+    const fs = require("fs");
+    const path = require("path");
+    const [src, dst] = process.argv.slice(1);
+    function copyMissing(from, to) {
+      fs.mkdirSync(to, { recursive: true });
+      for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+        const s = path.join(from, entry.name);
+        const d = path.join(to, entry.name);
+        if (entry.isDirectory()) copyMissing(s, d);
+        else if (!fs.existsSync(d)) fs.copyFileSync(s, d);
+      }
+    }
+    copyMissing(src, dst);
+  ' "$BARE/lfs" "$NEWROOT/.git/lfs"
 fi
 git -C "$NEWROOT" lfs install --local >/dev/null
 git -C "$NEWROOT" lfs pull >/dev/null

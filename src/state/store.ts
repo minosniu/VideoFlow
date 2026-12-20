@@ -3,9 +3,13 @@ import path from 'node:path';
 import { writeJsonDurable } from '../budget.js';
 import { BlockedError } from '../errors.js';
 import {
+  attemptStatePath,
+  attemptsDir,
   generationPath,
   ledgerPath,
   projectStateDir,
+  releaseRequestPath,
+  releaseRequestsDir,
   reservationsPath,
   tasksDir,
   unsettledPath,
@@ -212,4 +216,94 @@ export function releaseReservation(
     projectId,
     readReservations(homeDir, projectId).filter((item) => reservationKey(item.runId, item.opId) !== key),
   );
+}
+
+export type AttemptStatus = 'active' | 'paused' | 'abandoned' | 'released';
+
+export interface AttemptStateRecord {
+  projectId: string;
+  attemptId: string;
+  branch: string;
+  worktreePath: string;
+  startSha: string;
+  sourceReleaseId?: string;
+  taskId: string;
+  issueRef?: string;
+  requirement?: string;
+  generation: number;
+  retryCount: number;
+  status: AttemptStatus;
+  reason?: string;
+  changeId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function readAttemptState(
+  homeDir: string,
+  projectId: string,
+  attemptId: string,
+): AttemptStateRecord | null {
+  const filePath = attemptStatePath(homeDir, projectId, attemptId);
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  return JSON.parse(fs.readFileSync(filePath, 'utf8')) as AttemptStateRecord;
+}
+
+export function writeAttemptState(
+  homeDir: string,
+  projectId: string,
+  record: AttemptStateRecord,
+): void {
+  fs.mkdirSync(attemptsDir(homeDir, projectId), { recursive: true });
+  writeJsonDurable(attemptStatePath(homeDir, projectId, record.attemptId), record);
+}
+
+export function listAttemptStates(homeDir: string, projectId: string): AttemptStateRecord[] {
+  const dir = attemptsDir(homeDir, projectId);
+  if (!fs.existsSync(dir)) {
+    return [];
+  }
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.json'))
+    .sort()
+    .map((name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as AttemptStateRecord);
+}
+
+export interface ReleaseRequestRecord {
+  projectId: string;
+  requestId: string;
+  releaseId: string;
+  attemptId: string;
+  snapshotSha: string;
+  finalPath: string;
+  finalSha256?: string;
+  approvalRef: string;
+  status: 'pending' | 'created';
+  tagObjectId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function readReleaseRequest(
+  homeDir: string,
+  projectId: string,
+  requestId: string,
+): ReleaseRequestRecord | null {
+  const filePath = releaseRequestPath(homeDir, projectId, requestId);
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  return JSON.parse(fs.readFileSync(filePath, 'utf8')) as ReleaseRequestRecord;
+}
+
+export function writeReleaseRequest(
+  homeDir: string,
+  projectId: string,
+  record: ReleaseRequestRecord,
+): void {
+  fs.mkdirSync(releaseRequestsDir(homeDir, projectId), { recursive: true });
+  writeJsonDurable(releaseRequestPath(homeDir, projectId, record.requestId), record);
 }
