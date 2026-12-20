@@ -79,16 +79,21 @@ test('T10 E2E: sky-ideal-050 §9 plan -> confirm -> apply and 31.5s duration ver
   const nar3 = path.join(meta.repo, ed.audio.narration.segments[2]!.path);
   const music = path.join(meta.repo, ed.audio.music.path);
 
+  const d0 = ed.cuts[0]!.duration_seconds;
+  const d1 = ed.cuts[1]!.duration_seconds;
+  const d2 = ed.cuts[2]!.duration_seconds + (overrun.deltaSeconds ?? 0);
+  const expectedTotal = d0 + d1 + d2;
+
   const filter = [
-    '[0:v]tpad=stop_mode=clone:stop_duration=1,trim=duration=10,setpts=PTS-STARTPTS[v0]',
-    '[1:v]trim=duration=10,setpts=PTS-STARTPTS[v1]',
-    '[2:v]tpad=stop_mode=clone:stop_duration=1.5,trim=duration=11.5,setpts=PTS-STARTPTS[v2]',
+    `[0:v]tpad=stop_mode=clone:stop_duration=1,trim=duration=${d0},setpts=PTS-STARTPTS[v0]`,
+    `[1:v]trim=duration=${d1},setpts=PTS-STARTPTS[v1]`,
+    `[2:v]tpad=stop_mode=clone:stop_duration=${overrun.deltaSeconds ?? 0},trim=duration=${d2},setpts=PTS-STARTPTS[v2]`,
     '[v0][v1][v2]concat=n=3:v=1:a=0[vout]',
     '[3:a]adelay=0|0[a1]',
-    '[4:a]adelay=10000|10000[a2]',
-    '[5:a]adelay=20000|20000[a3]',
-    '[6:a]atrim=duration=31.5,volume=0.2[am]',
-    '[a1][a2][a3][am]amix=inputs=4:duration=longest:normalize=0,atrim=duration=31.5[aout]',
+    `[4:a]adelay=${Math.round(d0 * 1000)}|${Math.round(d0 * 1000)}[a2]`,
+    `[5:a]adelay=${Math.round((d0 + d1) * 1000)}|${Math.round((d0 + d1) * 1000)}[a3]`,
+    `[6:a]atrim=duration=${expectedTotal},volume=0.2[am]`,
+    `[a1][a2][a3][am]amix=inputs=4:duration=longest:normalize=0,atrim=duration=${expectedTotal}[aout]`,
   ].join(';');
 
   const ff = spawnSync('ffmpeg', [
@@ -106,7 +111,6 @@ test('T10 E2E: sky-ideal-050 §9 plan -> confirm -> apply and 31.5s duration ver
     '-c:v', 'libx264',
     '-pix_fmt', 'yuv420p',
     '-c:a', 'aac',
-    '-t', '31.5',
     v5StandIn,
   ], { encoding: 'utf8' });
   assert.equal(ff.status, 0, `ffmpeg render failed: ${ff.stderr}`);
@@ -118,9 +122,9 @@ test('T10 E2E: sky-ideal-050 §9 plan -> confirm -> apply and 31.5s duration ver
   );
   assert.equal(probe.status, 0);
   const dur = Number(probe.stdout.trim());
-  assert.ok(Math.abs(dur - 31.5) <= 1 / 24, `expected 31.5s ±1 frame, got ${dur}`);
+  assert.ok(Math.abs(dur - expectedTotal) <= 1 / 24, `expected ${expectedTotal}s ±1 frame, got ${dur}`);
 
-  // Sample frames at 5 / 15 / 25 / 31s and verify dominant color matches A1 / B2 / C3 / C3
+  // Sample frames at 5 / 15 / 25 / 31s and verify exact fixture colors (±20 tolerance)
   const sampleRgb = (sec: number): [number, number, number] => {
     const raw = execFileSync('ffmpeg', [
       '-v', 'error',
@@ -135,16 +139,18 @@ test('T10 E2E: sky-ideal-050 §9 plan -> confirm -> apply and 31.5s duration ver
     assert.equal(raw.length, 3);
     return [raw[0]!, raw[1]!, raw[2]!];
   };
+  const assertColorNear = (sec: number, label: string, expected: [number, number, number], tol = 20): void => {
+    const actual = sampleRgb(sec);
+    for (let i = 0; i < 3; i += 1) {
+      assert.ok(
+        Math.abs(actual[i]! - expected[i]!) <= tol,
+        `${sec}s expected ${label} rgb(${expected.join(',')}) ±${tol}, got rgb(${actual.join(',')})`,
+      );
+    }
+  };
 
-  const [r5, g5, b5] = sampleRgb(5);
-  assert.ok(r5 > 180 && g5 < 80 && b5 < 80, `5s expected A1 red, got rgb(${r5},${g5},${b5})`);
-
-  const [r15, g15, b15] = sampleRgb(15);
-  assert.ok(g15 > 120 && r15 < 80 && b15 < 80, `15s expected B2 green, got rgb(${r15},${g15},${b15})`);
-
-  const [r25, g25, b25] = sampleRgb(25);
-  assert.ok(b25 > 180 && r25 < 80, `25s expected C3 blue, got rgb(${r25},${g25},${b25})`);
-
-  const [r31, g31, b31] = sampleRgb(31);
-  assert.ok(b31 > 180 && r31 < 80, `31s expected C3 blue, got rgb(${r31},${g31},${b31})`);
+  assertColorNear(5, 'A1', [255, 0, 0]);
+  assertColorNear(15, 'B2', [0, 170, 0]);
+  assertColorNear(25, 'C3', [0, 136, 255]);
+  assertColorNear(31, 'C3', [0, 136, 255]);
 });
