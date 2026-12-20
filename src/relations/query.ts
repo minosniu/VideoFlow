@@ -4,6 +4,7 @@ import { validateQueryResult } from '../contract/index.js';
 import type { QueryItem, QueryRelation, QueryResult } from '../contract/types.js';
 import { BlockedError } from '../errors.js';
 import {
+  gitStdout,
   isLfsPath,
   lfsObjectPath,
   parseLfsPointer,
@@ -24,8 +25,15 @@ function resolveSnapshot(
   if (/^[0-9a-f]{40}$/.test(at)) {
     return at;
   }
-  const verified = verifyRelease({ repoDir, releaseId: at, env });
-  return verified.snapshotSha;
+  if (/^V[1-9][0-9]*$/.test(at)) {
+    const verified = verifyRelease({ repoDir, releaseId: at, env });
+    return verified.snapshotSha;
+  }
+  try {
+    return gitStdout(['rev-parse', '--verify', `${at}^{commit}`], { cwd: repoDir, env });
+  } catch {
+    throw new BlockedError('REF_NOT_FOUND', [at], `BLOCKED REF_NOT_FOUND: ${at}`);
+  }
 }
 
 function projectIdFromGraph(graph: RelationGraph): string {

@@ -313,9 +313,9 @@ function main() {
   makeClip(path.join(assets, 'C3.mp4'), COLORS.C3, 10);
   makeClip(path.join(assets, 'C4.mp4'), COLORS.C4, 10);
 
-  // Narration stems
-  makeTone(path.join(assets, 'N1_1.wav'), FREQS.N1_1, 9.0);
-  makeTone(path.join(assets, 'N1_2.wav'), FREQS.N1_2, 9.5);
+  // Narration stems (N1: 8.5 / 9.0 / 11.5s per Planner matrix)
+  makeTone(path.join(assets, 'N1_1.wav'), FREQS.N1_1, 8.5);
+  makeTone(path.join(assets, 'N1_2.wav'), FREQS.N1_2, 9.0);
   makeTone(path.join(assets, 'N1_3.wav'), FREQS.N1_3, 11.5);
   makeTone(path.join(assets, 'N2_1.wav'), FREQS.N2_1, 9.0);
   makeTone(path.join(assets, 'N2_2.wav'), FREQS.N2_2, 9.0);

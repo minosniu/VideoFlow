@@ -18,6 +18,11 @@ export interface RemixConfirmation {
   approver: string;
   issueRef: string;
   confirmedAt: string;
+  revoked?: {
+    supersededBy?: string;
+    reason?: string;
+    revokedAt: string;
+  };
 }
 
 export interface RemixApplyResult {
@@ -74,6 +79,7 @@ export function confirmRemix(options: {
   plan: RemixPlan;
   approver: string;
   issueRef: string;
+  supersedes?: string;
 }): RemixConfirmation {
   if (options.plan.blockers.length > 0) {
     throw new BlockedError(
@@ -82,19 +88,36 @@ export function confirmRemix(options: {
       `BLOCKED PLAN_HAS_BLOCKERS: cannot confirm plan ${options.plan.planId} with ${options.plan.blockers.length} blocker(s)`,
     );
   }
-  const confirmation: RemixConfirmation = {
-    format: 1,
-    planId: options.plan.planId,
-    planDigest: options.plan.planDigest,
-    approver: options.approver,
-    issueRef: options.issueRef,
-    confirmedAt: new Date().toISOString(),
-  };
-  writeJsonAtomic(
-    remixConfirmPath(options.homeDir, options.plan.projectId, options.plan.planId),
-    confirmation,
-  );
-  return confirmation;
+  const lock = acquireWriteLock(options.homeDir, options.plan.projectId, `remix-confirm:${options.plan.planId}`);
+  try {
+    if (options.supersedes) {
+      const oldPath = remixConfirmPath(options.homeDir, options.plan.projectId, options.supersedes);
+      if (fs.existsSync(oldPath)) {
+        const oldConf = JSON.parse(fs.readFileSync(oldPath, 'utf8')) as RemixConfirmation;
+        oldConf.revoked = {
+          supersededBy: options.plan.planId,
+          reason: 'superseded',
+          revokedAt: new Date().toISOString(),
+        };
+        writeJsonAtomic(oldPath, oldConf);
+      }
+    }
+    const confirmation: RemixConfirmation = {
+      format: 1,
+      planId: options.plan.planId,
+      planDigest: options.plan.planDigest,
+      approver: options.approver,
+      issueRef: options.issueRef,
+      confirmedAt: new Date().toISOString(),
+    };
+    writeJsonAtomic(
+      remixConfirmPath(options.homeDir, options.plan.projectId, options.plan.planId),
+      confirmation,
+    );
+    return confirmation;
+  } finally {
+    releaseWriteLock(options.homeDir, options.plan.projectId, lock.token);
+  }
 }
 
 export function applyRemix(options: {
@@ -145,11 +168,28 @@ export function applyRemix(options: {
       );
     }
     const confirmation = JSON.parse(fs.readFileSync(confirmPath, 'utf8')) as RemixConfirmation;
+    if (confirmation.revoked) {
+      throw new BlockedError(
+        'CONFIRMATION_REVOKED',
+        [plan.planId, confirmation.revoked.supersededBy ?? 'revoked'],
+        `BLOCKED CONFIRMATION_REVOKED: confirmation for plan ${plan.planId} was revoked`,
+      );
+    }
     if (confirmation.planDigest !== plan.planDigest) {
       throw new BlockedError(
         'CONFIRMATION_DIGEST_MISMATCH',
         [plan.planId, confirmation.planDigest, plan.planDigest],
         `BLOCKED CONFIRMATION_DIGEST_MISMATCH: confirmation digest does not match plan digest`,
+      );
+    }
+
+    // C8: Refuse dirty tracked worktree before applying
+    const dirty = gitStdout(['status', '--porcelain', '--untracked-files=no'], { cwd: repoDir, env });
+    if (dirty.length > 0) {
+      throw new BlockedError(
+        'DIRTY_WORKTREE',
+        dirty.split(/\r?\n/).filter(Boolean),
+        `BLOCKED DIRTY_WORKTREE: worktree has uncommitted tracked changes`,
       );
     }
 
