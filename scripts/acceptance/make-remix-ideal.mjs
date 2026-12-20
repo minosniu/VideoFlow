@@ -105,15 +105,21 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
   const scenePlan = {
     project_id: PROJECT_ID,
     release_id: releaseId,
-    scenes: scenes.map((s, idx) => ({
-      id: s.id,
-      logical_scene_id: s.logicalSceneId,
-      order: idx + 1,
-      duration_seconds: s.duration,
-      visual: s.visual,
-      clip: s.clip,
-      narration_text: s.text,
-    })),
+    scenes: scenes.map((s, idx) => {
+      const start = scenes.slice(0, idx).reduce((acc, x) => acc + x.duration, 0);
+      return {
+        id: s.id,
+        script_section_id: `sec-${idx + 1}`,
+        logical_scene_id: s.logicalSceneId,
+        order: idx + 1,
+        start_seconds: start,
+        end_seconds: start + s.duration,
+        duration_seconds: s.duration,
+        visual: s.visual,
+        clip: s.clip,
+        narration_text: s.text,
+      };
+    }),
   };
   const assetManifest = {
     project_id: PROJECT_ID,
@@ -136,6 +142,59 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
       unused: extraUnused,
     },
   };
+  const omManifest = {
+    project_id: PROJECT_ID,
+    release_id: releaseId,
+    assets: [
+      ...scenes.map((s, idx) => ({
+        id: `vis-${idx + 1}`,
+        scene_id: s.id,
+        type: 'video',
+        path: s.clip,
+        duration_seconds: s.duration,
+      })),
+      ...narrationSegments.map((n) => ({
+        id: n.id,
+        scene_id: n.sceneId,
+        type: 'narration',
+        path: n.path,
+        start_seconds: n.start,
+        duration_seconds: n.duration,
+      })),
+      { id: 'music-1', type: 'music', path: musicPath, duration_seconds: musicDuration },
+      { id: 'sub-1', type: 'subtitle', path: 'assets/subtitles.srt' },
+    ],
+  };
+  const scriptDoc = {
+    project_id: PROJECT_ID,
+    release_id: releaseId,
+    sections: scenes.map((s, idx) => ({ id: `sec-${idx + 1}`, text: s.text })),
+  };
+  writeJson(path.join(repo, 'decision_log.json'), {
+    project_id: PROJECT_ID,
+    release_id: releaseId,
+    decisions: [{ category: 'approval_policy', decision_id: `dec-${releaseId.toLowerCase()}` }],
+  });
+  fs.mkdirSync(path.join(repo, 'assets'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, 'assets', 'subtitles.srt'),
+    '1\n00:00:00,000 --> 00:00:09,000\n第一镜字幕\n',
+    'utf8',
+  );
+  for (const stage of ['script', 'scene_plan', 'assets', 'edit', 'compose', 'publish']) {
+    writeJson(path.join(repo, `checkpoint_${stage}.json`), {
+      version: '1.0',
+      project_id: PROJECT_ID,
+      pipeline_type: 'animated-explainer',
+      stage,
+      status: 'completed',
+      timestamp: '2026-12-20T00:00:00Z',
+      checkpoint_policy: 'guided',
+      human_approval_required: ['script', 'scene_plan', 'assets', 'publish'].includes(stage),
+      human_approved: ['script', 'scene_plan', 'assets', 'publish'].includes(stage),
+      artifacts: {},
+    });
+  }
   const editDecisions = {
     project_id: PROJECT_ID,
     release_id: releaseId,
@@ -162,12 +221,22 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
   writeJson(path.join(repo, 'scene_plan.json'), scenePlan);
   writeJson(path.join(repo, 'asset_manifest.json'), assetManifest);
   writeJson(path.join(repo, 'edit_decisions.json'), editDecisions);
+  writeJson(path.join(repo, 'artifacts', 'scene_plan.json'), scenePlan);
+  writeJson(path.join(repo, 'artifacts', 'asset_manifest.json'), omManifest);
+  writeJson(path.join(repo, 'artifacts', 'edit_decisions.json'), editDecisions);
+  writeJson(path.join(repo, 'artifacts', 'script.json'), scriptDoc);
   writeJson(path.join(repo, 'videoflow', 'identity', `${releaseId}.json`), {
     format: 1,
-    releaseId,
-    records: scenes.map((s, idx) => ({
+    projectId: PROJECT_ID,
+    changeId: `chg-${releaseId.toLowerCase()}`,
+    runId: `run-${releaseId.toLowerCase()}`,
+    mappings: scenes.map((s, idx) => ({
       logicalSceneId: s.logicalSceneId,
-      nativeSceneId: s.id,
+      sceneId: s.id,
+      sectionId: `sec-${idx + 1}`,
+      path: 'artifacts/scene_plan.json',
+      pointer: `/scenes/${idx}`,
+      evidence: [`artifacts/scene_plan.json#/scenes/${idx}/id`],
       order: idx + 1,
     })),
   });
@@ -184,7 +253,10 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
   git(repo, ['add', '-A']);
   git(repo, ['commit', '-m', `release ${releaseId}`]);
   const sha = git(repo, ['rev-parse', 'HEAD']);
-  const finalPath = scenes[0].clip;
+  const finalPath = 'assets/final.mp4';
+  if (!fs.existsSync(path.join(repo, finalPath))) {
+    makeClip(path.join(repo, finalPath), '0x112233', 30);
+  }
   const finalSha256 = createHash('sha256')
     .update(fs.readFileSync(path.join(repo, finalPath)))
     .digest('hex');
@@ -242,8 +314,8 @@ function main() {
   makeClip(path.join(assets, 'C4.mp4'), COLORS.C4, 10);
 
   // Narration stems
-  makeTone(path.join(assets, 'N1_1.wav'), FREQS.N1_1, 8.5);
-  makeTone(path.join(assets, 'N1_2.wav'), FREQS.N1_2, 9.0);
+  makeTone(path.join(assets, 'N1_1.wav'), FREQS.N1_1, 9.0);
+  makeTone(path.join(assets, 'N1_2.wav'), FREQS.N1_2, 9.5);
   makeTone(path.join(assets, 'N1_3.wav'), FREQS.N1_3, 11.5);
   makeTone(path.join(assets, 'N2_1.wav'), FREQS.N2_1, 9.0);
   makeTone(path.join(assets, 'N2_2.wav'), FREQS.N2_2, 9.0);
