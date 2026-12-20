@@ -13,8 +13,11 @@ import {
 import {
   assertWritableActiveWorkspace,
   readActiveWorkspace,
+  readUnfinishedOps,
   switchWorkspace,
 } from '../src/workspaces/switch.js';
+import { acquireWriteLock, releaseWriteLock, writeGeneration } from '../src/state/index.js';
+import { opLogPath } from '../src/state/paths.js';
 import { createRemixIdealChainFixture } from './helpers/remix-ideal-chain.js';
 
 function git(repoDir: string, args: string[]): string {
@@ -103,4 +106,87 @@ test('T4: switchWorkspace creates readonly worktree, guards writes, and preserve
   });
   assert.equal(activeV4.snapshotSha, fixture.releases.V4);
   assert.equal(activeV4.mode, 'readonly');
+});
+
+test('T4 guards: dirty main repo, concurrent lock, generation mismatch, and op-log crash recovery', () => {
+  const fixture = createRemixIdealChainFixture();
+
+  // 1. Dirty main repo with no previous active record
+  fs.writeFileSync(path.join(fixture.repoDir, 'dirty.txt'), 'uncommitted\n', 'utf8');
+  assert.throws(
+    () =>
+      switchWorkspace({
+        homeDir: fixture.homeDir,
+        repoDir: fixture.repoDir,
+        projectId: fixture.projectId,
+        at: 'V2',
+      }),
+    (err: unknown) => err instanceof BlockedError && err.message.includes('WORKTREE_DIRTY'),
+  );
+  fs.unlinkSync(path.join(fixture.repoDir, 'dirty.txt'));
+
+  // 2. Concurrent write lock blocks switch
+  const lock = acquireWriteLock(fixture.homeDir, fixture.projectId, 'other-owner');
+  try {
+    assert.throws(
+      () =>
+        switchWorkspace({
+          homeDir: fixture.homeDir,
+          repoDir: fixture.repoDir,
+          projectId: fixture.projectId,
+          at: 'V2',
+        }),
+      (err: unknown) => /LOCKED/.test(err instanceof Error ? err.message : String(err)),
+    );
+  } finally {
+    releaseWriteLock(fixture.homeDir, fixture.projectId, lock.token);
+  }
+
+  // 3. Generation mismatch blocks switch
+  writeGeneration(fixture.homeDir, fixture.projectId, 5);
+  assert.throws(
+    () =>
+      switchWorkspace({
+        homeDir: fixture.homeDir,
+        repoDir: fixture.repoDir,
+        projectId: fixture.projectId,
+        at: 'V2',
+        expectedGeneration: 4,
+      }),
+    (err: unknown) => err instanceof BlockedError && err.message.includes('GENERATION_MISMATCH'),
+  );
+
+  // 4. Op-log crash mid-op detection
+  const logFile = opLogPath(fixture.homeDir, fixture.projectId);
+  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  fs.appendFileSync(
+    logFile,
+    `${JSON.stringify({ op: 'switch', phase: 'started', ref: 'V3', snapshotSha: fixture.releases.V3, timestamp: new Date().toISOString() })}\n`,
+    'utf8',
+  );
+  const unfinished = readUnfinishedOps(fixture.homeDir, fixture.projectId);
+  assert.equal(unfinished.length, 1);
+  assert.equal(unfinished[0]!.ref, 'V3');
+});
+
+test('T3 staleness: loadDerivedSnapshots falls back to live graph when refs advance', () => {
+  const fixture = createRemixIdealChainFixture();
+  const info = rebuildDerivedIndex({
+    homeDir: fixture.homeDir,
+    repoDir: fixture.repoDir,
+    projectId: fixture.projectId,
+  });
+  assert.equal(info.snapshotCount, 4);
+
+  // Advance refs with a new commit
+  fs.writeFileSync(path.join(fixture.repoDir, 'extra.txt'), 'new\n', 'utf8');
+  git(fixture.repoDir, ['add', 'extra.txt']);
+  git(fixture.repoDir, ['commit', '-m', 'advance head']);
+
+  const after = loadDerivedSnapshots({
+    homeDir: fixture.homeDir,
+    repoDir: fixture.repoDir,
+    projectId: fixture.projectId,
+  });
+  assert.equal(after.snapshots.length, 5);
 });

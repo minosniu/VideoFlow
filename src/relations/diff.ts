@@ -1,4 +1,4 @@
-import { listIdentityRecordsAt } from '../archive/identity.js';
+import { listIdentityRecordsWithIssuesAt, type IdentityIssue } from '../archive/identity.js';
 import { listAssets } from './query.js';
 
 export type DiffChangeType =
@@ -35,15 +35,15 @@ function sceneOrderMap(
   repoDir: string,
   sha: string,
   env?: NodeJS.ProcessEnv,
-): Map<string, number> {
+): { orderMap: Map<string, number>; issues: IdentityIssue[] } {
   const orderMap = new Map<string, number>();
-  const records = listIdentityRecordsAt(repoDir, sha, env);
+  const { records, issues } = listIdentityRecordsWithIssuesAt(repoDir, sha, env);
   const latest = records[records.length - 1];
-  if (!latest) return orderMap;
+  if (!latest) return { orderMap, issues };
   latest.mappings.forEach((m, index) => {
     orderMap.set(m.logicalSceneId, m.order ?? index + 1);
   });
-  return orderMap;
+  return { orderMap, issues };
 }
 
 export function diffSnapshots(options: {
@@ -56,8 +56,10 @@ export function diffSnapshots(options: {
 }): DiffResult {
   const fromGraph = listAssets({ repoDir: options.repoDir, at: options.fromSha, env: options.env });
   const toGraph = listAssets({ repoDir: options.repoDir, at: options.toSha, env: options.env });
-  const fromOrders = sceneOrderMap(options.repoDir, options.fromSha, options.env);
-  const toOrders = sceneOrderMap(options.repoDir, options.toSha, options.env);
+  const fromOrderInfo = sceneOrderMap(options.repoDir, options.fromSha, options.env);
+  const toOrderInfo = sceneOrderMap(options.repoDir, options.toSha, options.env);
+  const fromOrders = fromOrderInfo.orderMap;
+  const toOrders = toOrderInfo.orderMap;
   const fromByPath = new Map(fromGraph.items.filter((i) => i.path).map((i) => [i.path!, i]));
   const toByPath = new Map(toGraph.items.filter((i) => i.path).map((i) => [i.path!, i]));
   const fromByContent = new Map(
@@ -150,6 +152,9 @@ export function diffSnapshots(options: {
     toSha: options.toSha,
     items,
     relations: [],
-    issues: [],
+    issues: [...fromOrderInfo.issues, ...toOrderInfo.issues].map((i) => ({
+      code: i.code,
+      message: `${i.file}: ${i.message}`,
+    })),
   };
 }

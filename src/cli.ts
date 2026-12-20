@@ -33,6 +33,9 @@ import { restoreCheck, restoreRelease } from './release/restore.js';
 import { measureCoverage } from './relations/coverage.js';
 import { listAssets, tracePath, type AssetRelationFilter } from './relations/query.js';
 import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
+import { listSnapshots, resolveParentSha } from './git/snapshots.js';
+import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
+import { switchWorkspace } from './workspaces/switch.js';
 import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
 import { diffSnapshots } from './relations/diff.js';
 import { beginChange, type ChangeBeginOptions } from './archive/change.js';
@@ -196,6 +199,8 @@ interface ParsedCli {
     coverage?: boolean;
     from?: string;
     to?: string;
+    parent?: string;
+    expectedGeneration?: string;
     requirementFile?: string;
     approvalFile?: string;
     planFile?: string;
@@ -818,8 +823,19 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
 
     if (parsed.command === 'diff') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-      const fromSha = resolveCommitSha(repo, requireFlag(parsed.flags.from, '--from'), env);
-      const toSha = resolveCommitSha(repo, requireFlag(parsed.flags.to, '--to'), env);
+      let fromSha: string;
+      let toSha: string;
+      if (parsed.flags.at && parsed.flags.parent) {
+        toSha = resolveCommitSha(repo, parsed.flags.at, env);
+        const parentIndex = Number.parseInt(parsed.flags.parent, 10);
+        if (!Number.isInteger(parentIndex) || parentIndex < 1) {
+          throw new VideoFlowError('--parent must be a positive integer (1-based).', EXIT_CODE.VALIDATION, 'VALIDATION');
+        }
+        fromSha = resolveParentSha(repo, toSha, parentIndex, env);
+      } else {
+        fromSha = resolveCommitSha(repo, requireFlag(parsed.flags.from, '--from'), env);
+        toSha = resolveCommitSha(repo, requireFlag(parsed.flags.to, '--to'), env);
+      }
       const result = diffSnapshots({
         repoDir: repo,
         projectId: parsed.flags.project ?? 'unknown',
@@ -830,6 +846,76 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       return {
         exitCode: 0,
         stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'snapshots') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const result = parsed.flags.project
+        ? loadDerivedSnapshots({
+            homeDir,
+            repoDir: repo,
+            projectId: parsed.flags.project,
+            env,
+          })
+        : listSnapshots(repo, env);
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.snapshots.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'index') {
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      if (parsed.subcommand === 'rebuild') {
+        const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+        const info = rebuildDerivedIndex({
+          homeDir,
+          repoDir: repo,
+          projectId,
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(info) : `${info.backend}:${info.snapshotCount}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'drop') {
+        const dropped = dropDerivedIndex(homeDir, projectId);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(dropped) : `${dropped.removed.length}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError(
+        `Unknown index subcommand "${parsed.subcommand ?? ''}". Use rebuild or drop.`,
+        EXIT_CODE.VALIDATION,
+        'VALIDATION',
+      );
+    }
+
+    if (parsed.command === 'switch') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      const at = requireFlag(parsed.flags.at, '--at');
+      const expectedGeneration = parsed.flags.expectedGeneration
+        ? Number.parseInt(parsed.flags.expectedGeneration, 10)
+        : undefined;
+      const record = switchWorkspace({
+        homeDir,
+        repoDir: repo,
+        projectId,
+        at,
+        ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+        env,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(record) : `${record.worktreeDir}\n`,
         stderr: '',
       };
     }

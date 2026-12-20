@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { runGit } from '../git/exec.js';
 import { listSnapshots, type SnapshotGraph } from '../git/snapshots.js';
 import { projectStateDir } from '../state/paths.js';
 
@@ -14,7 +16,9 @@ export interface DerivedIndexInfo {
   projectId: string;
   snapshotCount: number;
   edgeCount: number;
+  refsDigest: string;
   rebuiltAt: string;
+  sqliteError?: string;
 }
 
 interface SqliteDatabaseLike {
@@ -27,13 +31,28 @@ interface SqliteDatabaseLike {
   close(): void;
 }
 
-function loadSqliteCtor(): (new (filePath: string) => SqliteDatabaseLike) | null {
+function loadSqliteCtor(): {
+  ctor: (new (filePath: string) => SqliteDatabaseLike) | null;
+  error?: string;
+} {
   try {
     const mod = require('node:sqlite') as { DatabaseSync?: new (filePath: string) => SqliteDatabaseLike };
-    return typeof mod.DatabaseSync === 'function' ? mod.DatabaseSync : null;
-  } catch {
-    return null;
+    if (typeof mod.DatabaseSync === 'function') {
+      return { ctor: mod.DatabaseSync };
+    }
+    return { ctor: null, error: 'node:sqlite did not export DatabaseSync' };
+  } catch (err) {
+    return { ctor: null, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+function computeRefsDigest(repoDir: string, env?: NodeJS.ProcessEnv): string {
+  const res = runGit(['for-each-ref', '--format=%(refname) %(objectname)'], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  return createHash('sha256').update(res.stdout).digest('hex');
 }
 
 export function indexSqlitePath(homeDir: string, projectId: string): string {
@@ -67,15 +86,16 @@ export function rebuildDerivedIndex(options: {
   env?: NodeJS.ProcessEnv;
 }): DerivedIndexInfo {
   const graph = listSnapshots(options.repoDir, options.env);
+  const refsDigest = computeRefsDigest(options.repoDir, options.env);
   const rebuiltAt = new Date().toISOString();
   const dir = projectStateDir(options.homeDir, options.projectId);
   fs.mkdirSync(dir, { recursive: true });
 
-  const DatabaseSync = loadSqliteCtor();
+  const { ctor: DatabaseSync, error: sqliteError } = loadSqliteCtor();
   if (DatabaseSync) {
     const dbPath = indexSqlitePath(options.homeDir, options.projectId);
-    dropDerivedIndex(options.homeDir, options.projectId);
-    const db = new DatabaseSync(dbPath);
+    const tmpPath = `${dbPath}.tmp-${process.pid}-${Date.now()}`;
+    const db = new DatabaseSync(tmpPath);
     try {
       db.exec(`
         CREATE TABLE snapshots (
@@ -91,6 +111,28 @@ export function rebuildDerivedIndex(options: {
           parent_sha TEXT NOT NULL,
           parent_index INTEGER NOT NULL,
           PRIMARY KEY (child_sha, parent_index)
+        );
+        CREATE TABLE nodes (
+          node_id TEXT PRIMARY KEY,
+          snapshot_sha TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          path TEXT,
+          content_id TEXT,
+          logical_scene_id TEXT
+        );
+        CREATE TABLE relations (
+          rel_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          snapshot_sha TEXT NOT NULL,
+          type TEXT NOT NULL,
+          from_node TEXT NOT NULL,
+          to_node TEXT NOT NULL
+        );
+        CREATE TABLE evidence (
+          evidence_id INTEGER PRIMARY KEY AUTOINCREMENT,
+          snapshot_sha TEXT NOT NULL,
+          source_path TEXT NOT NULL,
+          pointer TEXT,
+          note TEXT
         );
         CREATE TABLE blob_cache (
           blob_id TEXT PRIMARY KEY,
@@ -120,39 +162,52 @@ export function rebuildDerivedIndex(options: {
       for (const e of graph.edges) {
         insertEdge.run(e.child, e.parent, e.parentIndex);
       }
-      db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('rebuiltAt', rebuiltAt);
-      db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('projectId', options.projectId);
+      const insertMeta = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
+      insertMeta.run('rebuiltAt', rebuiltAt);
+      insertMeta.run('projectId', options.projectId);
+      insertMeta.run('refsDigest', refsDigest);
     } finally {
       db.close();
     }
+    fs.renameSync(tmpPath, dbPath);
     return {
       backend: 'sqlite',
       path: dbPath,
       projectId: options.projectId,
       snapshotCount: graph.snapshots.length,
       edgeCount: graph.edges.length,
+      refsDigest,
       rebuiltAt,
     };
   }
 
-  // Fallback to JSON cache when node:sqlite is unavailable
+  // Fallback to JSON cache when node:sqlite is unavailable (atomic rename)
   const jsonPath = indexJsonPath(options.homeDir, options.projectId);
+  const tmpJson = `${jsonPath}.tmp-${process.pid}-${Date.now()}`;
   const payload = {
     format: 1,
     backend: 'json' as const,
     projectId: options.projectId,
+    refsDigest,
     rebuiltAt,
+    sqliteError,
     graph,
+    nodes: [] as unknown[],
+    relations: [] as unknown[],
+    evidence: [] as unknown[],
     blobCache: {} as Record<string, unknown>,
   };
-  fs.writeFileSync(jsonPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(tmpJson, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  fs.renameSync(tmpJson, jsonPath);
   return {
     backend: 'json',
     path: jsonPath,
     projectId: options.projectId,
     snapshotCount: graph.snapshots.length,
     edgeCount: graph.edges.length,
+    refsDigest,
     rebuiltAt,
+    ...(sqliteError ? { sqliteError } : {}),
   };
 }
 
@@ -162,38 +217,42 @@ export function loadDerivedSnapshots(options: {
   projectId: string;
   env?: NodeJS.ProcessEnv;
 }): SnapshotGraph {
+  const currentDigest = computeRefsDigest(options.repoDir, options.env);
   const dbPath = indexSqlitePath(options.homeDir, options.projectId);
-  const DatabaseSync = loadSqliteCtor();
+  const { ctor: DatabaseSync } = loadSqliteCtor();
   if (DatabaseSync && fs.existsSync(dbPath)) {
     const db = new DatabaseSync(dbPath);
     try {
-      const snapRows = db.prepare('SELECT * FROM snapshots').all();
-      const edgeRows = db
-        .prepare('SELECT * FROM parent_edges ORDER BY child_sha, parent_index')
-        .all();
-      const parentsByChild = new Map<string, string[]>();
-      const edges = edgeRows.map((row) => {
-        const child = String(row.child_sha);
-        const parent = String(row.parent_sha);
-        const parentIndex = Number(row.parent_index);
-        const list = parentsByChild.get(child) ?? [];
-        list.push(parent);
-        parentsByChild.set(child, list);
-        return { child, parent, parentIndex };
-      });
-      const snapshots = snapRows.map((row) => {
-        const sha = String(row.sha);
-        return {
-          sha,
-          parents: parentsByChild.get(sha) ?? [],
-          subject: String(row.subject),
-          committedAt: String(row.committed_at),
-          refs: JSON.parse(String(row.refs_json)) as string[],
-          releases: JSON.parse(String(row.releases_json)) as string[],
-          trailers: JSON.parse(String(row.trailers_json)) as Record<string, string>,
-        };
-      });
-      return { format: 1, repoDir: options.repoDir, snapshots, edges };
+      const digestRow = db.prepare('SELECT value FROM meta WHERE key = ?').get('refsDigest');
+      if (digestRow && String(digestRow.value) === currentDigest) {
+        const snapRows = db.prepare('SELECT * FROM snapshots').all();
+        const edgeRows = db
+          .prepare('SELECT * FROM parent_edges ORDER BY child_sha, parent_index')
+          .all();
+        const parentsByChild = new Map<string, string[]>();
+        const edges = edgeRows.map((row) => {
+          const child = String(row.child_sha);
+          const parent = String(row.parent_sha);
+          const parentIndex = Number(row.parent_index);
+          const list = parentsByChild.get(child) ?? [];
+          list.push(parent);
+          parentsByChild.set(child, list);
+          return { child, parent, parentIndex };
+        });
+        const snapshots = snapRows.map((row) => {
+          const sha = String(row.sha);
+          return {
+            sha,
+            parents: parentsByChild.get(sha) ?? [],
+            subject: String(row.subject),
+            committedAt: String(row.committed_at),
+            refs: JSON.parse(String(row.refs_json)) as string[],
+            releases: JSON.parse(String(row.releases_json)) as string[],
+            trailers: JSON.parse(String(row.trailers_json)) as Record<string, string>,
+          };
+        });
+        return { format: 1, repoDir: options.repoDir, snapshots, edges };
+      }
     } finally {
       db.close();
     }
@@ -201,8 +260,13 @@ export function loadDerivedSnapshots(options: {
 
   const jsonPath = indexJsonPath(options.homeDir, options.projectId);
   if (fs.existsSync(jsonPath)) {
-    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as { graph: SnapshotGraph };
-    return parsed.graph;
+    const parsed = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as {
+      refsDigest?: string;
+      graph: SnapshotGraph;
+    };
+    if (parsed.refsDigest === currentDigest) {
+      return parsed.graph;
+    }
   }
 
   return listSnapshots(options.repoDir, options.env);

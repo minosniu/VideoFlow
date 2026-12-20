@@ -121,14 +121,17 @@ function findLastCommitTouching(
   sha: string,
   file: string,
   env?: NodeJS.ProcessEnv,
-): string | null {
-  try {
-    const res = runGit(['log', '-n', '1', '--format=%H', sha, '--', file], { cwd: repoDir, env });
-    const commit = res.stdout.trim();
-    return commit || null;
-  } catch {
-    return null;
+): string {
+  const res = runGit(['log', '-n', '1', '--format=%H', sha, '--', file], { cwd: repoDir, env });
+  const commit = res.stdout.trim();
+  if (!commit) {
+    throw new BlockedError(
+      'IDENTITY_COMMIT_MISSING',
+      [sha, file],
+      `BLOCKED IDENTITY_COMMIT_MISSING: no commit touching ${file} reachable from ${sha}`,
+    );
   }
+  return commit;
 }
 
 export function listIdentityRecordsWithIssuesAt(
@@ -146,8 +149,11 @@ export function listIdentityRecordsWithIssuesAt(
     try {
       const raw = showFileAt(repoDir, sha, file, env);
       const record = validateIdentity(JSON.parse(raw));
-      const introducing = files.length > 1 ? findLastCommitTouching(repoDir, sha, file, env) : null;
-      const rank = introducing ? (topo.get(introducing) ?? 0) : 0;
+      let rank = 0;
+      if (files.length > 1) {
+        const introducing = findLastCommitTouching(repoDir, sha, file, env);
+        rank = topo.get(introducing) ?? 0;
+      }
       items.push({ file, rank, record });
     } catch (err) {
       issues.push({

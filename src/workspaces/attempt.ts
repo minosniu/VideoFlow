@@ -14,6 +14,7 @@ import {
   type AttemptStateRecord,
 } from '../state/index.js';
 import { provisionAttemptWorktree } from './worktree.js';
+import { assertWritableActiveWorkspace } from './switch.js';
 
 export interface AttemptStartOptions {
   repoDir: string;
@@ -37,6 +38,7 @@ const RELEASE_ID_RE = /^V[1-9][0-9]*$/;
 export function startAttempt(options: AttemptStartOptions): AttemptStartResult {
   const lock = acquireWriteLock(options.homeDir, options.projectId, `attempt-start:${options.attemptId}`);
   try {
+    assertWritableActiveWorkspace(options.homeDir, options.projectId);
     ensureProjectState(options.homeDir, options.projectId);
     let startSha: string;
     let sourceReleaseId: string | undefined;
