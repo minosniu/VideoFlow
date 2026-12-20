@@ -42,6 +42,7 @@ import {
   planRemix,
   recordRemixResult,
   recoverOpLog,
+  traceRemixSource,
   type RemixIntent,
   type RemixPlan,
   type RemixResultEntry,
@@ -219,6 +220,7 @@ interface ParsedCli {
     history?: boolean;
     reason?: string;
     sourceRelease?: string;
+    source?: string;
   };
 }
 
@@ -961,6 +963,20 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
 
     if (parsed.command === 'trace') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      if (parsed.flags.source) {
+        const hits = traceRemixSource({
+          repoDir: repo,
+          sourceQuery: parsed.flags.source,
+          at: parsed.flags.at ?? 'HEAD',
+          includeUnknown: true,
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ format: 1, source: parsed.flags.source, hits }) : `${hits.length}\n`,
+          stderr: '',
+        };
+      }
       if (parsed.flags.scene && parsed.flags.history) {
         const result = traceSceneHistory({
           repoDir: repo,

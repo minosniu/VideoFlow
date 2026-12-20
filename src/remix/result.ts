@@ -54,6 +54,7 @@ export function traceRemixSource(options: {
   repoDir: string;
   sourceQuery: string;
   at?: string;
+  includeUnknown?: boolean;
   env?: NodeJS.ProcessEnv;
 }): RemixTraceHit[] {
   const sha = options.at ?? 'HEAD';
@@ -75,6 +76,20 @@ export function traceRemixSource(options: {
         hits.push({ planId: rec.planId, resultId: rec.resultId, entry });
       }
     }
+  }
+  if (hits.length === 0 && options.includeUnknown) {
+    return [
+      {
+        planId: 'unknown',
+        resultId: 'unknown',
+        entry: {
+          target: options.sourceQuery,
+          kind: 'reuse',
+          sourcePath: options.sourceQuery,
+        },
+        note: 'content identical, selection source unknown',
+      },
+    ];
   }
   return hits;
 }
