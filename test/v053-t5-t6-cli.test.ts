@@ -142,3 +142,94 @@ test('v0.5.3 T6 CLI: release create enforces --candidate (NOT_FOUND, INVALIDATED
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('v0.5.3 T6 CLI: managed release create blocks open todo[] and missing publish review', async () => {
+  const root = makeTmp();
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  const approvalFile = path.join(root, 'approval.json');
+  const credFile = path.join(root, 'cred.json');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.writeFileSync(approvalFile, JSON.stringify({ approvalRef: 'auth-1' }), 'utf8');
+  fs.writeFileSync(credFile, JSON.stringify({ format: 1 }), 'utf8');
+  const sha = 'a'.repeat(40);
+  try {
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'creator-1' };
+    createCandidateRecord({
+      repoDir,
+      candidateId: 'C10',
+      attemptId: 'att-10',
+      planDigest: 'p'.repeat(64),
+      resultId: 'res-10',
+      snapshotSha: sha,
+      finalPath: 'exports/final.mp4',
+      finalSha256: 'f'.repeat(64),
+      changeId: 'chg-open',
+    });
+    const baseArgs = [
+      'release', 'create',
+      '--repo', repoDir,
+      '--project', 'proj-t6-gate',
+      '--release', 'auto',
+      '--request', 'req-10',
+      '--attempt', 'att-10',
+      '--remix-result', 'res-10',
+      '--approval-file', approvalFile,
+      '--credential-file', credFile,
+      '--candidate', 'C10',
+      '--at', sha,
+      '--final-path', 'exports/final.mp4',
+    ];
+
+    // 1. Open todo[] blocks with REWORK_ORDER
+    const changePath = path.join(repoDir, 'videoflow', 'changes', 'chg-open.json');
+    fs.mkdirSync(path.dirname(changePath), { recursive: true });
+    fs.writeFileSync(
+      changePath,
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-t6-gate',
+        changeId: 'chg-open',
+        attemptId: 'att-10',
+        startSha: sha,
+        objectScope: [],
+        dependsOn: [],
+        planSummary: 'open todo',
+        planDigest: 'd'.repeat(64),
+        taskId: 'task-10',
+        todo: [{ stage: 'edit', action: 'rebuild', reason: 'still open' }],
+        createdAt: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+    const openTodoRes = await runCli(baseArgs, { env });
+    assert.notEqual(openTodoRes.exitCode, 0);
+    assert.match(openTodoRes.stderr, /REWORK_ORDER/);
+
+    // 2. Empty todo[] but missing native publish review blocks
+    fs.writeFileSync(
+      changePath,
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-t6-gate',
+        changeId: 'chg-open',
+        attemptId: 'att-10',
+        startSha: sha,
+        objectScope: [],
+        dependsOn: [],
+        planSummary: 'done todo',
+        planDigest: 'd'.repeat(64),
+        taskId: 'task-10',
+        todo: [],
+        createdAt: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+    const noPublishRes = await runCli(baseArgs, { env });
+    assert.notEqual(noPublishRes.exitCode, 0);
+    assert.match(noPublishRes.stderr, /BLOCKED/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -43,6 +43,8 @@ import { listSnapshots, resolveParentSha } from './git/snapshots.js';
 import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
 import { switchWorkspace } from './workspaces/switch.js';
 import { consumeApprovalCredential, verifyApprovalCredential } from './archive/approval.js';
+import { verifyNativeCheckpoint } from './archive/native.js';
+import { assertReworkGate } from './archive/rework.js';
 import {
   applyRemix,
   confirmRemix,
@@ -732,6 +734,17 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           }
           if (cand.snapshotSha !== snapshotSha || cand.attemptId !== parsed.flags.attempt || cand.resultId !== parsed.flags.remixResult) {
             throw new VideoFlowError(`BLOCKED CANDIDATE_MISMATCH: candidate ${parsed.flags.candidate} does not match release inputs`, EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
+          // Verify rework todo[] is completely cleared before release
+          assertReworkGate({ repoDir: repo, changeId: cand.changeId, stage: 'release' });
+          // Verify native publish review is completed and approved
+          const publishCheckpoint = verifyNativeCheckpoint(repo, 'publish');
+          if (publishCheckpoint.status !== 'completed' || publishCheckpoint.human_approved !== true) {
+            throw new VideoFlowError(
+              'BLOCKED CHECKPOINT_UNAPPROVED: native publish review must be completed and approved before managed release',
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
           }
           const issueRef = parsed.flags.issue ?? requireFlag(parsed.flags.project, '--project');
           const taskId = parsed.flags.task ?? requireFlag(parsed.flags.request, '--request');
