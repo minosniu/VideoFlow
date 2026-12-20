@@ -307,15 +307,24 @@ export function applyRemix(options: {
           }
         }
       }
-      if (narrationSel?.narrationSegments && Array.isArray(ed.audio?.narration?.segments)) {
-        ed.audio!.narration!.segments.forEach((seg, i) => {
-          const id = typeof seg.id === 'string' ? seg.id : '';
-          const mapped = segById.get(id) ?? narrationSel.narrationSegments![i];
-          if (mapped) {
-            seg.start_seconds = mapped.startSeconds;
-            edChanged = true;
+      if (narrationSel?.narrationSegments && ed.audio?.narration) {
+        const cutStartBySceneId = new Map<string, number>();
+        if (Array.isArray(ed.cuts)) {
+          for (const cut of ed.cuts) {
+            const sid = typeof cut.scene_id === 'string' ? cut.scene_id : '';
+            if (sid && typeof cut.start_seconds === 'number') {
+              cutStartBySceneId.set(sid, cut.start_seconds);
+            }
           }
-        });
+        }
+        ed.audio.narration.segments = narrationSel.narrationSegments.map((seg) => ({
+          id: seg.id,
+          scene_id: seg.sceneId,
+          path: seg.path,
+          start_seconds: cutStartBySceneId.get(seg.sceneId) ?? seg.startSeconds,
+          ...(seg.durationSeconds !== undefined ? { duration_seconds: seg.durationSeconds } : {}),
+        }));
+        edChanged = true;
       }
       if (edChanged) {
         fileBackups.set(edAbs, fs.readFileSync(edAbs));
@@ -328,11 +337,22 @@ export function applyRemix(options: {
     // Build source LFS retention list (T7)
     const sourceLfsRetention = plan.selections
       .filter((s) => !s.inherited)
-      .map((s) => ({
-        sourceSha: s.sourceSha,
-        sourcePath: s.sourcePath,
-        ...(s.blobId ? { blobId: s.blobId } : {}),
-      }));
+      .flatMap((s) => {
+        if ((s.kind === 'fullNarration' || s.kind === 'shotNarration') && s.narrationSegments?.length) {
+          return s.narrationSegments.map((seg) => ({
+            sourceSha: s.sourceSha,
+            sourcePath: seg.path,
+            ...(s.blobId ? { blobId: s.blobId } : {}),
+          }));
+        }
+        return [
+          {
+            sourceSha: s.sourceSha,
+            sourcePath: s.sourcePath,
+            ...(s.blobId ? { blobId: s.blobId } : {}),
+          },
+        ];
+      });
 
     // 4. Derive rework todo via src/archive/rework.ts (excluding already-archived stages)
     const archivedStages = readCommittedArchivedStages(repoDir, plan.planId);
