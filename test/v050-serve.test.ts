@@ -32,6 +32,13 @@ test('T8: vf serve binds strictly to 127.0.0.1 and serves health, snapshots, and
     assert.ok(html.includes('Snapshot Tree'));
     assert.ok(html.includes('Asset Relations'));
     assert.ok(html.includes('Remix Grid'));
+
+    const mediaRes = await fetch(`${srv.url}/api/media?path=assets/A1.mp4`, {
+      headers: { Range: 'bytes=0-4' },
+    });
+    assert.equal(mediaRes.status, 206);
+    assert.ok((mediaRes.headers.get('content-range') ?? '').startsWith('bytes 0-4/'));
+    assert.equal((await mediaRes.arrayBuffer()).byteLength, 5);
   } finally {
     await srv.close();
   }

@@ -2,9 +2,13 @@ import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BlockedError } from '../errors.js';
+import { parseByteRange } from '../gui/range.js';
 import { loadDerivedSnapshots } from '../index/store.js';
 import { listAssets } from '../relations/query.js';
 import { applyRemix, confirmRemix, planRemix, traceRemixSource, type RemixIntent, type RemixPlan } from '../remix/index.js';
+import { startAttempt } from '../workspaces/attempt.js';
+import { switchWorkspace } from '../workspaces/switch.js';
 
 export interface LocalServerOptions {
   homeDir: string;
@@ -73,6 +77,71 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         sendJson(res, 200, { format: 1, source, hits });
         return;
       }
+      if (req.method === 'GET' && url.pathname === '/api/media') {
+        const rel = url.searchParams.get('path') ?? '';
+        const abs = path.resolve(repoDir, rel);
+        if (!rel || !abs.startsWith(path.resolve(repoDir) + path.sep) || !fs.existsSync(abs)) {
+          sendJson(res, 404, { error: 'Media not found', path: rel });
+          return;
+        }
+        const stat = fs.statSync(abs);
+        const range = parseByteRange(req.headers.range, stat.size);
+        if (range.kind === 'unsatisfiable') {
+          res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+          res.end();
+          return;
+        }
+        if (range.kind === 'partial') {
+          res.writeHead(206, {
+            'Content-Range': `bytes ${range.start}-${range.end}/${stat.size}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': range.end - range.start + 1,
+            'Content-Type': 'application/octet-stream',
+          });
+          fs.createReadStream(abs, { start: range.start, end: range.end }).pipe(res);
+          return;
+        }
+        res.writeHead(200, {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': stat.size,
+          'Content-Type': 'application/octet-stream',
+        });
+        fs.createReadStream(abs).pipe(res);
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/switch') {
+        const body = (await readJsonBody(req)) as { at: string; expectedGeneration?: number };
+        sendJson(
+          res,
+          200,
+          switchWorkspace({
+            homeDir,
+            repoDir,
+            projectId,
+            at: body.at,
+            ...(body.expectedGeneration !== undefined ? { expectedGeneration: body.expectedGeneration } : {}),
+            env,
+          }),
+        );
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/attempt') {
+        const body = (await readJsonBody(req)) as { attemptId: string; from: string; taskId?: string };
+        sendJson(
+          res,
+          200,
+          startAttempt({
+            homeDir,
+            repoDir,
+            projectId,
+            attemptId: body.attemptId,
+            from: body.from,
+            taskId: body.taskId ?? body.attemptId,
+            env,
+          }),
+        );
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/api/remix/plan') {
         const intent = (await readJsonBody(req)) as RemixIntent;
         sendJson(res, 200, planRemix({ repoDir, homeDir, intent, env }));
@@ -98,7 +167,8 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
       }
       sendJson(res, 404, { error: 'Not found', path: url.pathname });
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      const status = err instanceof BlockedError ? 409 : 500;
+      sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
     }
   });
 

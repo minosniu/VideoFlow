@@ -47,6 +47,7 @@ import {
   type RemixPlan,
   type RemixResultEntry,
 } from './remix/index.js';
+import { startLocalServer } from './service/server.js';
 import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
 import { diffSnapshots } from './relations/diff.js';
 import { beginChange, type ChangeBeginOptions } from './archive/change.js';
@@ -221,6 +222,7 @@ interface ParsedCli {
     reason?: string;
     sourceRelease?: string;
     source?: string;
+    port?: string;
   };
 }
 
@@ -1040,6 +1042,28 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
         stderr: '',
       };
+    }
+
+    if (parsed.command === 'serve') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = parsed.flags.project ?? path.basename(repo);
+      const port = parsed.flags.port ? Number.parseInt(parsed.flags.port, 10) : 0;
+      const srv = await startLocalServer({
+        homeDir,
+        repoDir: repo,
+        projectId,
+        port,
+        env,
+      });
+      process.stdout.write(`${JSON.stringify({ ok: true, host: srv.host, port: srv.port, url: srv.url })}\n`);
+      await new Promise<void>((resolve) => {
+        const shutdown = () => {
+          void srv.close().finally(() => resolve());
+        };
+        process.once('SIGINT', shutdown);
+        process.once('SIGTERM', shutdown);
+      });
+      return { exitCode: 0, stdout: '', stderr: '' };
     }
 
     if (parsed.command === 'recover') {

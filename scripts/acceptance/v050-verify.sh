@@ -11,6 +11,9 @@ REPO="$(cd "$1" && pwd)"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/vf-v050-verify.XXXXXX")"
 
+echo "==> 0/3 Building CLI and tests"
+(cd "$ROOT" && npm run build && npx tsc -p tsconfig.test.json)
+
 echo "==> 1/3 Checking v0.4.3 release chain (C2 startSha + ancestry)"
 bash "$ROOT/scripts/acceptance/v043-verify.sh" "$REPO" "$OUT/v043"
 
