@@ -98,6 +98,7 @@ export function applyRemix(options: {
   const { homeDir, repoDir, plan, requestId, env } = options;
   const lock = acquireWriteLock(homeDir, plan.projectId, `remix-apply:${requestId}`);
   const createdRefs: string[] = [];
+  const fileBackups = new Map<string, Buffer | null>();
   let opStarted = false;
   try {
     // Write safety guards
@@ -184,7 +185,9 @@ export function applyRemix(options: {
 
     const patchedFiles: string[] = [];
 
-    // Per-object patch of edit_decisions.json when present (align narration start_seconds to 0/10/20)
+    // Per-object patch of edit_decisions.json when present using mapped start_seconds (never hardcoded i * 10)
+    const narrationSel = plan.selections.find((s) => s.kind === 'fullNarration' || s.kind === 'shotNarration');
+    const segById = new Map((narrationSel?.narrationSegments ?? []).map((s) => [s.id, s]));
     for (const edRel of ['artifacts/edit_decisions.json', 'edit_decisions.json']) {
       const edAbs = path.join(repoDir, edRel);
       if (!fs.existsSync(edAbs)) continue;
@@ -192,10 +195,14 @@ export function applyRemix(options: {
         audio?: { narration?: { segments?: Array<Record<string, unknown>> } };
         [k: string]: unknown;
       };
-      const hasNarration = plan.selections.some((s) => s.kind === 'fullNarration' || s.kind === 'shotNarration');
-      if (hasNarration && Array.isArray(ed.audio?.narration?.segments)) {
+      if (narrationSel?.narrationSegments && Array.isArray(ed.audio?.narration?.segments)) {
+        fileBackups.set(edAbs, fs.readFileSync(edAbs));
         ed.audio!.narration!.segments.forEach((seg, i) => {
-          seg.start_seconds = i * 10;
+          const id = typeof seg.id === 'string' ? seg.id : '';
+          const mapped = segById.get(id) ?? narrationSel.narrationSegments![i];
+          if (mapped) {
+            seg.start_seconds = mapped.startSeconds;
+          }
         });
         writeJsonAtomic(edAbs, ed);
         patchedFiles.push(edRel);
@@ -206,6 +213,7 @@ export function applyRemix(options: {
     // Write remix record into repo
     const recordRel = `videoflow/remixes/${plan.planId}.json`;
     const recordAbs = path.join(repoDir, recordRel);
+    fileBackups.set(recordAbs, fs.existsSync(recordAbs) ? fs.readFileSync(recordAbs) : null);
     patchedFiles.push(recordRel);
 
     const result: RemixApplyResult = {
@@ -237,7 +245,14 @@ export function applyRemix(options: {
     });
     return result;
   } catch (err) {
-    // Roll back any protected refs created during this failed apply
+    // Roll back any protected refs and patched/created files from this failed apply
+    for (const [abs, prev] of fileBackups) {
+      if (prev === null) {
+        if (fs.existsSync(abs)) fs.rmSync(abs, { force: true });
+      } else {
+        fs.writeFileSync(abs, prev);
+      }
+    }
     for (const refName of createdRefs) {
       runGit(['update-ref', '-d', refName], { cwd: repoDir, env, allowFail: true });
     }

@@ -3,6 +3,7 @@ import { BlockedError } from '../errors.js';
 import { gitStdout } from '../git/exec.js';
 import { pathExistsAt, showFileAt } from '../git/repo.js';
 import { resolveScene } from '../relations/resolve.js';
+import { readGeneration } from '../state/store.js';
 
 export type RemixObjectKind =
   | 'shotVisual'
@@ -26,6 +27,14 @@ export interface RemixIntent {
   selections: RemixSelectionIntent[];
 }
 
+export interface RemixNarrationSegment {
+  id: string;
+  sceneId: string;
+  path: string;
+  startSeconds: number;
+  durationSeconds?: number;
+}
+
 export interface RemixResolvedSelection {
   index: number;
   kind: RemixObjectKind;
@@ -39,6 +48,7 @@ export interface RemixResolvedSelection {
   targetDurationSeconds?: number;
   inherited: boolean;
   blobId?: string;
+  narrationSegments?: RemixNarrationSegment[];
 }
 
 export interface RemixDecision {
@@ -92,12 +102,16 @@ function getBlobId(repoDir: string, sha: string, relPath: string, env?: NodeJS.P
 
 export function planRemix(options: {
   repoDir: string;
+  homeDir?: string;
   intent: RemixIntent;
   env?: NodeJS.ProcessEnv;
 }): RemixPlan {
-  const { repoDir, intent, env } = options;
+  const { repoDir, homeDir, intent, env } = options;
   const baseSha = gitStdout(['rev-parse', '--verify', `${intent.baseRef}^{commit}`], { cwd: repoDir, env });
-  const generation = intent.generation ?? 1;
+  const generation =
+    intent.generation ?? (homeDir ? readGeneration(homeDir, intent.projectId) : 1);
+  const baseManifest = readJsonAtSafe(repoDir, baseSha, ['artifacts/asset_manifest.json', 'asset_manifest.json'], env);
+  const manifestDigest = baseManifest ? sha256Hex(JSON.stringify(baseManifest.data)) : null;
 
   const blockers: Array<{ code: string; target: string; message: string }> = [];
   const decisions: RemixDecision[] = [];
@@ -184,12 +198,21 @@ export function planRemix(options: {
       }
       const sourcePath = manifest.path;
       const blobId = getBlobId(repoDir, sourceSha, sourcePath, env);
+      const narrationSegments: RemixNarrationSegment[] = [];
       for (const seg of narration) {
         const sceneId = typeof seg.scene_id === 'string' ? seg.scene_id : '';
         const dur = typeof seg.duration_seconds === 'number' ? seg.duration_seconds : undefined;
+        const start = typeof seg.start_seconds === 'number' ? seg.start_seconds : 0;
         if (sceneId && dur !== undefined) {
           narrationDurations.set(sceneId, dur);
         }
+        narrationSegments.push({
+          id: typeof seg.id === 'string' ? seg.id : '',
+          sceneId,
+          path: typeof seg.path === 'string' ? seg.path : '',
+          startSeconds: start,
+          ...(dur !== undefined ? { durationSeconds: dur } : {}),
+        });
       }
       selections.push({
         index,
@@ -202,6 +225,7 @@ export function planRemix(options: {
         sourcePointer: '/assets/narration',
         inherited,
         ...(blobId ? { blobId } : {}),
+        narrationSegments,
       });
       return;
     }
@@ -261,6 +285,7 @@ export function planRemix(options: {
     projectId: intent.projectId,
     baseSha,
     generation,
+    manifestDigest,
     selections: selections.map((s) => ({
       kind: s.kind,
       target: s.target,
