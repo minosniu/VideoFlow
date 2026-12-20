@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readCommittedArchivedStages } from '../archive/rework.js';
 import { BlockedError } from '../errors.js';
 import { gitStdout, runGit } from '../git/exec.js';
 import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
-import { opLogPath, projectStateDir } from '../state/paths.js';
+import { activeWorkspacePath, opLogPath, projectStateDir } from '../state/paths.js';
 import { readGeneration } from '../state/store.js';
 import { assertWritableActiveWorkspace, readUnfinishedOps } from '../workspaces/switch.js';
 import type { RemixPlan } from './plan.js';
@@ -20,13 +23,16 @@ export interface RemixConfirmation {
 export interface RemixApplyResult {
   format: 1;
   planId: string;
+  attemptId: string;
   requestId: string;
   planDigest: string;
   baseSha: string;
   patchedFiles: string[];
+  copiedAssets: Array<{ path: string; sha256: string; sourceSha: string }>;
   reworkTodo: string[];
   protectedRefs: string[];
   sourceLfsRetention: Array<{ sourceSha: string; sourcePath: string; blobId?: string }>;
+  attemptRecordPath: string;
   changeRecordPath: string;
   recordPath: string;
   deduplicated: boolean;
@@ -186,8 +192,68 @@ export function applyRemix(options: {
     }
 
     const patchedFiles: string[] = [];
+    const copiedAssets: Array<{ path: string; sha256: string; sourceSha: string }> = [];
 
-    // Per-object patch of edit_decisions.json when present using mapped start_seconds (never hardcoded i * 10)
+    // 1. Copy & verify non-inherited source objects from sourceSha
+    for (const sel of plan.selections) {
+      if (sel.inherited || sel.kind === 'fullNarration' || sel.kind === 'shotNarration') continue;
+      const bytes = execFileSync('git', ['-C', repoDir, 'show', `${sel.sourceSha}:${sel.sourcePath}`], {
+        maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, ...env },
+      });
+      const expectedSha256 = createHash('sha256').update(bytes).digest('hex');
+      const targetAbs = path.join(repoDir, sel.sourcePath);
+      if (!fileBackups.has(targetAbs)) {
+        fileBackups.set(targetAbs, fs.existsSync(targetAbs) ? fs.readFileSync(targetAbs) : null);
+      }
+      fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+      fs.writeFileSync(targetAbs, bytes);
+      const actualSha256 = createHash('sha256').update(fs.readFileSync(targetAbs)).digest('hex');
+      if (actualSha256 !== expectedSha256) {
+        throw new BlockedError(
+          'LFS_OID_MISMATCH',
+          [sel.sourcePath, expectedSha256, actualSha256],
+          `BLOCKED LFS_OID_MISMATCH: copied ${sel.sourcePath} failed SHA-256 verification`,
+        );
+      }
+      copiedAssets.push({ path: sel.sourcePath, sha256: actualSha256, sourceSha: sel.sourceSha });
+      patchedFiles.push(sel.sourcePath);
+    }
+
+    // 2. Per-object patch of scene_plan.json when present (untouched scenes stay identical)
+    for (const spRel of ['artifacts/scene_plan.json', 'scene_plan.json']) {
+      const spAbs = path.join(repoDir, spRel);
+      if (!fs.existsSync(spAbs)) continue;
+      const sp = JSON.parse(fs.readFileSync(spAbs, 'utf8')) as {
+        scenes?: Array<Record<string, unknown>>;
+        [k: string]: unknown;
+      };
+      if (!Array.isArray(sp.scenes)) continue;
+      let changed = false;
+      for (const scene of sp.scenes) {
+        const sid = typeof scene.id === 'string' ? scene.id : '';
+        const lsid = typeof scene.logical_scene_id === 'string' ? scene.logical_scene_id : '';
+        const sel = plan.selections.find(
+          (s) => (s.kind === 'shotClip' || s.kind === 'shotVisual') && (s.target === sid || s.target === lsid),
+        );
+        if (!sel || sel.inherited) continue;
+        if (sel.kind === 'shotClip' && sel.sourcePath.endsWith('.mp4')) {
+          scene.clip = sel.sourcePath;
+          changed = true;
+        } else if (sel.kind === 'shotVisual') {
+          scene.visual = sel.sourcePath;
+          changed = true;
+        }
+      }
+      if (changed) {
+        fileBackups.set(spAbs, fs.readFileSync(spAbs));
+        writeJsonAtomic(spAbs, sp);
+        patchedFiles.push(spRel);
+      }
+      break;
+    }
+
+    // 3. Per-object patch of edit_decisions.json when present using mapped start_seconds (never hardcoded i * 10)
     const narrationSel = plan.selections.find((s) => s.kind === 'fullNarration' || s.kind === 'shotNarration');
     const segById = new Map((narrationSel?.narrationSegments ?? []).map((s) => [s.id, s]));
     for (const edRel of ['artifacts/edit_decisions.json', 'edit_decisions.json']) {
@@ -221,7 +287,26 @@ export function applyRemix(options: {
         ...(s.blobId ? { blobId: s.blobId } : {}),
       }));
 
-    // Write linked change record into videoflow/changes/ (T6)
+    // 4. Derive rework todo via src/archive/rework.ts (excluding already-archived stages)
+    const archivedStages = readCommittedArchivedStages(repoDir, plan.planId);
+    const reworkTodo = plan.rebuildScope.filter((stage) => !archivedStages.has(stage));
+
+    // 5. Write attempt record linked to baseSha
+    const attemptId = `rmx-${plan.planId.slice(4)}-${requestId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8)}`;
+    const attemptRecordRel = `videoflow/attempts/${attemptId}.json`;
+    const attemptRecordAbs = path.join(repoDir, attemptRecordRel);
+    fileBackups.set(attemptRecordAbs, fs.existsSync(attemptRecordAbs) ? fs.readFileSync(attemptRecordAbs) : null);
+    writeJsonAtomic(attemptRecordAbs, {
+      format: 1,
+      projectId: plan.projectId,
+      attemptId,
+      planId: plan.planId,
+      startSha: plan.baseSha,
+      createdAt: new Date().toISOString(),
+    });
+    patchedFiles.push(attemptRecordRel);
+
+    // 6. Write linked change record into videoflow/changes/ (T6)
     const changeRecordRel = `videoflow/changes/${plan.planId}.json`;
     const changeRecordAbs = path.join(repoDir, changeRecordRel);
     fileBackups.set(changeRecordAbs, fs.existsSync(changeRecordAbs) ? fs.readFileSync(changeRecordAbs) : null);
@@ -230,14 +315,15 @@ export function applyRemix(options: {
       projectId: plan.projectId,
       changeId: plan.planId,
       planId: plan.planId,
+      attemptId,
       baseSha: plan.baseSha,
       reason: `remix apply for ${plan.planId}`,
-      reworkTodo: plan.rebuildScope,
+      reworkTodo,
       createdAt: new Date().toISOString(),
     });
     patchedFiles.push(changeRecordRel);
 
-    // Write remix record into repo
+    // 7. Write remix record into repo
     const recordRel = `videoflow/remixes/${plan.planId}.json`;
     const recordAbs = path.join(repoDir, recordRel);
     fileBackups.set(recordAbs, fs.existsSync(recordAbs) ? fs.readFileSync(recordAbs) : null);
@@ -246,13 +332,16 @@ export function applyRemix(options: {
     const result: RemixApplyResult = {
       format: 1,
       planId: plan.planId,
+      attemptId,
       requestId,
       planDigest: plan.planDigest,
       baseSha: plan.baseSha,
       patchedFiles,
-      reworkTodo: plan.rebuildScope,
+      copiedAssets,
+      reworkTodo,
       protectedRefs: [...createdRefs],
       sourceLfsRetention,
+      attemptRecordPath: attemptRecordRel,
       changeRecordPath: changeRecordRel,
       recordPath: recordRel,
       deduplicated: false,
@@ -265,6 +354,18 @@ export function applyRemix(options: {
       decisions: plan.decisions,
     });
     writeJsonAtomic(reqPath, result);
+
+    // 8. Atomically update active workspace record
+    writeJsonAtomic(activeWorkspacePath(homeDir, plan.projectId), {
+      format: 1,
+      projectId: plan.projectId,
+      mode: 'writable',
+      snapshotSha: plan.baseSha,
+      ref: attemptId,
+      worktreeDir: repoDir,
+      generation: currentGen,
+      updatedAt: new Date().toISOString(),
+    });
 
     appendOpLog(homeDir, plan.projectId, {
       op: 'remix-apply',
