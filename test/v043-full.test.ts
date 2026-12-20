@@ -144,7 +144,8 @@ test('AC-T1..T9 CLI wiring: attempt, impact, change, rework, releases, attempts,
     ],
     { homeDir, env },
   );
-  assert.equal(reverifyRes.exitCode, 0);
+  assert.notEqual(reverifyRes.exitCode, 0);
+  assert.match(reverifyRes.stderr, /REVERIFY_NOT_ALLOWED/);
 
   const reqFile = path.join(makeTempDir('vf-req-'), 'req.json');
   fs.writeFileSync(
