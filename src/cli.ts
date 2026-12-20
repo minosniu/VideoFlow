@@ -36,6 +36,16 @@ import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
 import { listSnapshots, resolveParentSha } from './git/snapshots.js';
 import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
 import { switchWorkspace } from './workspaces/switch.js';
+import {
+  applyRemix,
+  confirmRemix,
+  planRemix,
+  recordRemixResult,
+  recoverOpLog,
+  type RemixIntent,
+  type RemixPlan,
+  type RemixResultEntry,
+} from './remix/index.js';
 import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
 import { diffSnapshots } from './relations/diff.js';
 import { beginChange, type ChangeBeginOptions } from './archive/change.js';
@@ -1014,6 +1024,84 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         stdout: parsed.flags.json ? printJson(result) : `${result.items.length}\n`,
         stderr: '',
       };
+    }
+
+    if (parsed.command === 'recover') {
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      const result = recoverOpLog({
+        homeDir,
+        projectId,
+        ...(parsed.flags.reason ? { reason: parsed.flags.reason } : {}),
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(result) : `${result.recovered}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'remix') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      if (parsed.subcommand === 'plan') {
+        const intentPath = path.resolve(requireFlag(parsed.flags.file, '--file'));
+        const intent = readJsonFile(intentPath) as RemixIntent;
+        const plan = planRemix({ repoDir: repo, intent, env });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(plan) : `${plan.planId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'confirm') {
+        const planPath = path.resolve(requireFlag(parsed.flags.planFile, '--plan-file'));
+        const plan = readJsonFile(planPath) as RemixPlan;
+        const confirmation = confirmRemix({
+          homeDir,
+          plan,
+          approver: parsed.flags.issue ?? 'creator',
+          issueRef: parsed.flags.issue ?? 'ISSUE-UNKNOWN',
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(confirmation) : `${confirmation.planId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'apply') {
+        const planPath = path.resolve(requireFlag(parsed.flags.planFile, '--plan-file'));
+        const plan = readJsonFile(planPath) as RemixPlan;
+        const requestId = requireFlag(parsed.flags.request, '--request');
+        const applied = applyRemix({ homeDir, repoDir: repo, plan, requestId, env });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(applied) : `${applied.recordPath}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'result') {
+        const filePath = path.resolve(requireFlag(parsed.flags.file, '--file'));
+        const payload = readJsonFile(filePath) as {
+          planId: string;
+          resultId: string;
+          entries: RemixResultEntry[];
+        };
+        const recorded = recordRemixResult({
+          repoDir: repo,
+          planId: payload.planId,
+          resultId: payload.resultId,
+          entries: payload.entries,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(recorded) : `${recorded.recordPath}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError(
+        `Unknown remix subcommand "${parsed.subcommand ?? ''}". Use plan, confirm, apply, or result.`,
+        EXIT_CODE.VALIDATION,
+        'VALIDATION',
+      );
     }
 
     if (RESERVED_COMMANDS.has(parsed.command)) {
