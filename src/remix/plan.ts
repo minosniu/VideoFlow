@@ -15,6 +15,10 @@ import {
   resolveNarrationSegments,
   resolveShotClipPath,
 } from './native.js';
+import {
+  computeSceneTimeline,
+  type TimelineSegmentInput,
+} from './timeline.js';
 
 export type RemixObjectKind =
   | 'shotVisual'
@@ -460,7 +464,22 @@ export function planRemix(options: {
           });
         }
         if (seg.sceneId && dur !== undefined) {
-          narrationDurations.set(seg.sceneId, (narrationDurations.get(seg.sceneId) ?? 0) + dur);
+          const prevEnd = narrationDurations.get(seg.sceneId) ?? 0;
+          const sceneDur = sceneDurations.get(seg.sceneId) ?? Number.POSITIVE_INFINITY;
+          const segTimeline = computeSceneTimeline({
+            sceneId: seg.sceneId,
+            sceneDurationSeconds: sceneDur,
+            segments: [
+              {
+                id: seg.id,
+                sceneId: seg.sceneId,
+                startSeconds: 0,
+                measuredDurationSeconds: dur,
+                timeBase: 'relative',
+              } satisfies TimelineSegmentInput,
+            ],
+          });
+          narrationDurations.set(seg.sceneId, Math.max(prevEnd, segTimeline.tailOffsetSeconds));
         }
         narrationSegments.push({
           id: seg.id,
