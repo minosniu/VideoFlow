@@ -79,6 +79,16 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
       }
       if (req.method === 'GET' && url.pathname === '/api/media') {
         const rel = url.searchParams.get('path') ?? '';
+        const normalizedRel = rel.replace(/\\/g, '/');
+        if (
+          normalizedRel === '.git' ||
+          normalizedRel.startsWith('.git/') ||
+          normalizedRel.includes('/.git/') ||
+          normalizedRel.endsWith('/.git')
+        ) {
+          sendJson(res, 403, { error: 'Access to .git is forbidden', path: rel });
+          return;
+        }
         const abs = path.resolve(repoDir, rel);
         if (!rel || !abs.startsWith(path.resolve(repoDir) + path.sep) || !fs.existsSync(abs)) {
           sendJson(res, 404, { error: 'Media not found', path: rel });

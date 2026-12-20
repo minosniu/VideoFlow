@@ -39,6 +39,9 @@ test('T8: vf serve binds strictly to 127.0.0.1 and serves health, snapshots, and
     assert.equal(mediaRes.status, 206);
     assert.ok((mediaRes.headers.get('content-range') ?? '').startsWith('bytes 0-4/'));
     assert.equal((await mediaRes.arrayBuffer()).byteLength, 5);
+
+    const gitRes = await fetch(`${srv.url}/api/media?path=.git/config`);
+    assert.equal(gitRes.status, 403);
   } finally {
     await srv.close();
   }
