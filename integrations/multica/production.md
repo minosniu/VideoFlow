@@ -28,3 +28,9 @@ export OPENMONTAGE_PROJECTS_DIR="$CHECKOUT/projects"
 vf receipt begin --repo <project> --project <id> --file <receipt.json>
 vf receipt end --repo <project> --project <id> --file <receipt.json>
 ```
+
+## v0.5.0 Remix Production Rules
+
+- Apply changes strictly from a confirmed `vf remix plan` digest (`vf remix confirm` -> `vf remix apply`).
+- Do not modify untouched shots or narration segments; preserve original source release refs (`refs/videoflow/sources/<planId>/<n>`).
+- Record derived output provenance via `vf remix result` and verify with `vf trace --source`.

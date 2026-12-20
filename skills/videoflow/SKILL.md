@@ -36,3 +36,11 @@ vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation p
 - For v0.4.3 continuations, isolate each attempt in its own Git worktree, record changes under `videoflow/changes/`, and never skip unresolved rework stages.
 - `vf release create` checks persisted request idempotency before `HEAD == snapshotSha`, supports `--release auto`, and binds approval to `snapshotSha` and `finalSha256`.
 - Restoring a historical release is read-only and never creates an attempt, moves a tag, or invokes a model or renderer.
+
+## v0.5.0 Commands
+
+- `vf snapshots`, `vf diff --at <ref> --parent <N>`, `vf index rebuild|drop`
+- `vf switch --at <ref> [--expected-generation <n>]`, `vf recover`
+- `vf remix plan|confirm|apply|result`
+- `vf trace --source <query> [--at <ref>]`
+- `vf serve --repo <dir> [--project <id>] [--port <n>]`

@@ -29,3 +29,11 @@ Refuse a handoff whose generated media has no finished receipt. Production must 
 Release `V1` needs a verified local-release authorization. A CLI flag is not enough. Release also rechecks snapshot and worktree receipts against the authorization provider list.
 
 This project uses the Default Multica workflow. Hand off by assignment or mention.
+
+## v0.5.0 Commands & Remix Flow
+
+- Snapshot graph & derived index: `vf snapshots --repo <dir> [--project <id>] [--json]`, `vf diff --repo <dir> --at <ref> --parent <N> [--json]`, `vf index rebuild|drop --repo <dir> --project <id> [--json]`
+- Read-only switch & recovery: `vf switch --repo <dir> --project <id> --at <ref> [--expected-generation <n>] [--json]`, `vf recover --project <id> [--reason <text>]`
+- Remix flow: `vf remix plan --repo <dir> --file <intent.json> --json`, `vf remix confirm --repo <dir> --plan-file <plan.json> --issue <ISSUE> --json`, `vf remix apply --repo <dir> --plan-file <plan.json> --request <reqId> --json`, `vf remix result --repo <dir> --file <result.json> --json`
+- Provenance trace: `vf trace --repo <dir> --source <query> [--at <ref>] [--json]`
+- Local UI & service: `vf serve --repo <dir> [--project <id>] [--port <n>]` (binds `127.0.0.1` only)
