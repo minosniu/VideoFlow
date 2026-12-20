@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { parseByteRange } from '../src/gui/range.js';
 import { startLocalServer } from '../src/service/server.js';
@@ -45,4 +47,13 @@ test('T8: vf serve binds strictly to 127.0.0.1 and serves health, snapshots, and
   } finally {
     await srv.close();
   }
+});
+
+test('T8 regression: dist/gui/index.html is copied on build and served by dist/service/server.js', () => {
+  const distIndex = path.resolve(process.cwd(), 'dist', 'gui', 'index.html');
+  assert.equal(fs.existsSync(distIndex), true, 'expected dist/gui/index.html to exist after build');
+  const html = fs.readFileSync(distIndex, 'utf8');
+  assert.ok(html.includes('Snapshot Tree'));
+  assert.ok(html.includes('Asset Relations'));
+  assert.ok(html.includes('Remix Grid'));
 });

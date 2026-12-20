@@ -10,7 +10,7 @@
     "vf": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('fs'),p=require('path');fs.mkdirSync('dist/gui',{recursive:true});fs.copyFileSync(p.join('src','gui','index.html'),p.join('dist','gui','index.html'));\"",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'"
   },

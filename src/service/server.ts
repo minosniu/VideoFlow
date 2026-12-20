@@ -49,6 +49,7 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
   const here = path.dirname(fileURLToPath(import.meta.url));
   const indexHtmlCandidates = [
     path.resolve(here, '..', 'gui', 'index.html'),
+    path.resolve(here, '..', '..', 'src', 'gui', 'index.html'),
     path.resolve(here, '..', '..', '..', 'src', 'gui', 'index.html'),
   ];
   const indexHtmlPath = indexHtmlCandidates.find((p) => fs.existsSync(p)) ?? indexHtmlCandidates[0]!;
