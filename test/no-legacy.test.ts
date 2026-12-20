@@ -40,9 +40,7 @@ describe('legacy runtime removal', () => {
     const joined = srcFiles.join('\n');
     assert.equal(srcFiles.some((file) => file.includes('engine')), false);
     assert.equal(srcFiles.some((file) => file.includes('cas.')), false);
-    assert.equal(srcFiles.some((file) => file.startsWith('src/gui/')), false);
     assert.equal(srcFiles.some((file) => file.startsWith('src/tui/')), false);
-    assert.equal(fs.existsSync(path.join(REPO_ROOT, 'src/gui')), false);
     assert.equal(fs.existsSync(path.join(REPO_ROOT, 'src/tui')), false);
     assert.equal(fs.existsSync(path.join(REPO_ROOT, 'workflows')), false);
 

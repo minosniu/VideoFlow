@@ -334,16 +334,26 @@ export function applyRemix(options: {
       break;
     }
 
-    // Build source LFS retention list (T7)
+    // Build source LFS retention list (T7) with each narration stem's own blobId
+    const resolveBlobId = (sha: string, relPath: string): string | undefined => {
+      try {
+        return gitStdout(['rev-parse', `${sha}:${relPath}`], { cwd: repoDir, env });
+      } catch {
+        return undefined;
+      }
+    };
     const sourceLfsRetention = plan.selections
       .filter((s) => !s.inherited)
       .flatMap((s) => {
         if ((s.kind === 'fullNarration' || s.kind === 'shotNarration') && s.narrationSegments?.length) {
-          return s.narrationSegments.map((seg) => ({
-            sourceSha: s.sourceSha,
-            sourcePath: seg.path,
-            ...(s.blobId ? { blobId: s.blobId } : {}),
-          }));
+          return s.narrationSegments.map((seg) => {
+            const stemBlobId = resolveBlobId(s.sourceSha, seg.path);
+            return {
+              sourceSha: s.sourceSha,
+              sourcePath: seg.path,
+              ...(stemBlobId ? { blobId: stemBlobId } : {}),
+            };
+          });
         }
         return [
           {
@@ -422,10 +432,14 @@ export function applyRemix(options: {
     });
     writeJsonAtomic(reqPath, result);
 
-    // 8. Commit the applied attempt changes
+    // 8. Commit the applied attempt changes and pin ref if HEAD is detached
     runGit(['add', '--', ...patchedFiles], { cwd: repoDir, env });
     runGit(['commit', '-m', `remix: apply ${plan.planId} (${attemptId})`], { cwd: repoDir, env });
     const snapshotSha = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env });
+    const symRef = runGit(['symbolic-ref', '-q', 'HEAD'], { cwd: repoDir, env, allowFail: true });
+    if (symRef.status !== 0) {
+      gitStdout(['update-ref', `refs/videoflow/attempts/${attemptId}`, snapshotSha], { cwd: repoDir, env });
+    }
     result.snapshotSha = snapshotSha;
     writeJsonAtomic(reqPath, result);
 
