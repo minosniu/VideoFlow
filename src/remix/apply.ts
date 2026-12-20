@@ -439,9 +439,30 @@ export function applyRemix(options: {
       }
       if (narrationSel?.narrationSegments && ed.audio?.narration) {
         if (isNativeEd) {
+          // Compute per-scene shift while preserving intra-scene offsets so multi-segment scenes never overlap.
+          const sceneCounts = new Map<string, number>();
+          const minStartByScene = new Map<string, number>();
+          for (const seg of narrationSel.narrationSegments) {
+            sceneCounts.set(seg.sceneId, (sceneCounts.get(seg.sceneId) ?? 0) + 1);
+            const cur = minStartByScene.get(seg.sceneId);
+            if (cur === undefined || seg.startSeconds < cur) {
+              minStartByScene.set(seg.sceneId, seg.startSeconds);
+            }
+          }
+          const resolveSegStart = (next: { sceneId: string; startSeconds: number }): number => {
+            const targetCutStart = cutStartBySceneId.get(next.sceneId);
+            if (targetCutStart === undefined) return next.startSeconds;
+            const count = sceneCounts.get(next.sceneId) ?? 1;
+            if (count > 1) {
+              // Multi-segment scene: preserve exact source offset from target cut start
+              const relOffset = next.startSeconds - (minStartByScene.get(next.sceneId) ?? 0);
+              return Number((next.startSeconds >= targetCutStart ? next.startSeconds : targetCutStart + relOffset).toFixed(3));
+            }
+            return targetCutStart;
+          };
           if (narrationSel.kind === 'fullNarration') {
             ed.audio.narration.segments = narrationSel.narrationSegments.map((next) => {
-              const start = cutStartBySceneId.get(next.sceneId) ?? next.startSeconds;
+              const start = resolveSegStart(next);
               const end =
                 next.endSeconds !== undefined
                   ? next.endSeconds
@@ -462,7 +483,7 @@ export function applyRemix(options: {
                 const aid = typeof seg.asset_id === 'string' ? seg.asset_id : '';
                 const next = byId.get(aid);
                 if (next) {
-                  const start = cutStartBySceneId.get(next.sceneId) ?? next.startSeconds;
+                  const start = resolveSegStart(next);
                   seg.start_seconds = start;
                   if (next.endSeconds !== undefined) {
                     seg.end_seconds = next.endSeconds;
