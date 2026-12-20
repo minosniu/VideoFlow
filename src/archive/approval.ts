@@ -215,7 +215,7 @@ export function allocateApprovalShortCode(options: {
   return `${options.prefix}${data[options.prefix]}`;
 }
 
-export function verifyAndConsumeApprovalCredential(options: {
+export function verifyApprovalCredential(options: {
   credentialPath: string;
   authorizedAuthors: string[];
   issueRef: string;
@@ -290,10 +290,33 @@ export function verifyAndConsumeApprovalCredential(options: {
       `BLOCKED APPROVAL_CREDENTIAL_EXPIRED: credential ${cred.code} expired at ${cred.expiresAt}`,
     );
   }
+  return cred;
+}
+
+export function consumeApprovalCredential(options: {
+  credentialPath: string;
+  now?: Date;
+}): ApprovalCredential {
+  const cred = JSON.parse(fs.readFileSync(options.credentialPath, 'utf8')) as ApprovalCredential;
+  const nowMs = (options.now ?? new Date()).getTime();
   const consumed: ApprovalCredential = {
     ...cred,
     consumedAt: new Date(nowMs).toISOString(),
   };
   fs.writeFileSync(options.credentialPath, `${JSON.stringify(consumed, null, 2)}\n`, 'utf8');
   return consumed;
+}
+
+export function verifyAndConsumeApprovalCredential(options: {
+  credentialPath: string;
+  authorizedAuthors: string[];
+  issueRef: string;
+  taskId: string;
+  decisionType: ApprovalDecisionType;
+  digest: string;
+  opKey: string;
+  now?: Date;
+}): ApprovalCredential {
+  verifyApprovalCredential(options);
+  return consumeApprovalCredential({ credentialPath: options.credentialPath, ...(options.now ? { now: options.now } : {}) });
 }

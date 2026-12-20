@@ -42,7 +42,7 @@ import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
 import { listSnapshots, resolveParentSha } from './git/snapshots.js';
 import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
 import { switchWorkspace } from './workspaces/switch.js';
-import { verifyAndConsumeApprovalCredential } from './archive/approval.js';
+import { consumeApprovalCredential, verifyApprovalCredential } from './archive/approval.js';
 import {
   applyRemix,
   confirmRemix,
@@ -705,6 +705,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
       if (parsed.subcommand === 'create') {
         const managed = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
+        let pendingCredentialPath: string | undefined;
         if (managed) {
           if (!parsed.flags.attempt) {
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --attempt is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
@@ -718,12 +719,29 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           if (!parsed.flags.credentialFile) {
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
+          if (!parsed.flags.candidate) {
+            throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --candidate is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
           const snapshotSha = requireFlag(parsed.flags.at, '--at');
+          const cand = readCandidateRecord(repo, parsed.flags.candidate);
+          if (!cand) {
+            throw new VideoFlowError(`BLOCKED CANDIDATE_NOT_FOUND: ${parsed.flags.candidate}`, EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
+          if (cand.invalidated) {
+            throw new VideoFlowError(`BLOCKED CANDIDATE_INVALIDATED: ${parsed.flags.candidate}`, EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
+          if (cand.snapshotSha !== snapshotSha || cand.attemptId !== parsed.flags.attempt || cand.resultId !== parsed.flags.remixResult) {
+            throw new VideoFlowError(`BLOCKED CANDIDATE_MISMATCH: candidate ${parsed.flags.candidate} does not match release inputs`, EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
           const issueRef = parsed.flags.issue ?? requireFlag(parsed.flags.project, '--project');
           const taskId = parsed.flags.task ?? requireFlag(parsed.flags.request, '--request');
-          const authors = (parsed.flags.authorizedAuthors ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-          verifyAndConsumeApprovalCredential({
-            credentialPath: path.resolve(parsed.flags.credentialFile),
+          const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+          if (authors.length === 0) {
+            throw new VideoFlowError('BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
+          pendingCredentialPath = path.resolve(parsed.flags.credentialFile);
+          verifyApprovalCredential({
+            credentialPath: pendingCredentialPath,
             authorizedAuthors: authors,
             issueRef,
             taskId,
@@ -731,18 +749,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             digest: snapshotSha,
             opKey: `${taskId}:pre_tag:${snapshotSha}`,
           });
-          if (parsed.flags.candidate) {
-            const cand = readCandidateRecord(repo, parsed.flags.candidate);
-            if (!cand) {
-              throw new VideoFlowError(`BLOCKED CANDIDATE_NOT_FOUND: ${parsed.flags.candidate}`, EXIT_CODE.BLOCKED, 'BLOCKED');
-            }
-            if (cand.invalidated) {
-              throw new VideoFlowError(`BLOCKED CANDIDATE_INVALIDATED: ${parsed.flags.candidate}`, EXIT_CODE.BLOCKED, 'BLOCKED');
-            }
-            if (cand.snapshotSha !== snapshotSha || cand.attemptId !== parsed.flags.attempt || cand.resultId !== parsed.flags.remixResult) {
-              throw new VideoFlowError(`BLOCKED CANDIDATE_MISMATCH: candidate ${parsed.flags.candidate} does not match release inputs`, EXIT_CODE.BLOCKED, 'BLOCKED');
-            }
-          }
         }
         const approval = parsed.flags.approvalFile
           ? (readJsonFile(path.resolve(parsed.flags.approvalFile)) as ReleaseApproval)
@@ -767,6 +773,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           allowRealV1: parsed.flags.allowV1 === true,
           env,
         });
+        if (pendingCredentialPath) {
+          consumeApprovalCredential({ credentialPath: pendingCredentialPath });
+        }
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.tagObjectId}\n`,
@@ -1223,14 +1232,19 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         if (managed && !parsed.flags.approver) {
           throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --approver is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
         }
+        let confirmCredPath: string | undefined;
         if (managed) {
           if (!parsed.flags.credentialFile) {
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
-          const authors = (parsed.flags.authorizedAuthors ?? parsed.flags.approver ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+          const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+          if (authors.length === 0) {
+            throw new VideoFlowError('BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+          }
           const taskId = parsed.flags.task ?? plan.planId;
-          verifyAndConsumeApprovalCredential({
-            credentialPath: path.resolve(parsed.flags.credentialFile),
+          confirmCredPath = path.resolve(parsed.flags.credentialFile);
+          verifyApprovalCredential({
+            credentialPath: confirmCredPath,
             authorizedAuthors: authors,
             issueRef: parsed.flags.issue!,
             taskId,
@@ -1246,6 +1260,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           issueRef: parsed.flags.issue ?? 'ISSUE-UNKNOWN',
           ...(parsed.flags.supersedes ? { supersedes: parsed.flags.supersedes } : {}),
         });
+        if (confirmCredPath) {
+          consumeApprovalCredential({ credentialPath: confirmCredPath });
+        }
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(confirmation) : `${confirmation.planId}\n`,
