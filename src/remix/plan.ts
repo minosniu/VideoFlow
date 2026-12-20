@@ -141,8 +141,8 @@ function getMediaInfo(
   sha: string,
   relPath: string,
   env?: NodeJS.ProcessEnv,
-): { mediaOid?: string; bytes?: number; measuredDurationSeconds?: number } {
-  if (!pathExistsAt(repoDir, sha, relPath, env)) return {};
+): { mediaOid?: string; bytes?: number; measuredDurationSeconds?: number; missing?: boolean } {
+  if (!pathExistsAt(repoDir, sha, relPath, env)) return { missing: true };
   try {
     const raw = execFileSync('git', ['-C', repoDir, 'show', `${sha}:${relPath}`], {
       maxBuffer: 64 * 1024 * 1024,
@@ -152,8 +152,11 @@ function getMediaInfo(
     const ptr = isLfsPath(relPath) ? parseLfsPointer(text) : null;
     if (ptr) {
       const objPath = lfsObjectPath(repoDir, ptr.oid);
+      if (!fs.existsSync(objPath)) {
+        return { mediaOid: ptr.oid, bytes: ptr.bytes, missing: true };
+      }
       let measuredDurationSeconds: number | undefined;
-      if (fs.existsSync(objPath) && /\.(mp4|mov|mkv|webm|wav|mp3|m4a|aac|flac|ogg)$/i.test(relPath)) {
+      if (/\.(mp4|mov|mkv|webm|wav|mp3|m4a|aac|flac|ogg)$/i.test(relPath)) {
         measuredDurationSeconds = probeDuration(objPath);
       }
       return {
@@ -167,7 +170,7 @@ function getMediaInfo(
       bytes: raw.length,
     };
   } catch {
-    return {};
+    return { missing: true };
   }
 }
 
@@ -326,6 +329,13 @@ export function planRemix(options: {
         }
         const blobId = getBlobId(repoDir, sourceSha, sourcePath, env);
         const media = getMediaInfo(repoDir, sourceSha, sourcePath, env);
+        if (media.missing && !inherited) {
+          blockers.push({
+            code: 'LFS_MISSING',
+            target: dedupeKey,
+            message: `Source object ${sourcePath} (${media.mediaOid ?? 'unknown'}) is missing from local LFS store`,
+          });
+        }
         const effectiveDur = media.measuredDurationSeconds ?? resolvedDur;
         if (
           resolvedDur !== undefined &&
@@ -430,6 +440,13 @@ export function planRemix(options: {
           continue;
         }
         const media = seg.path ? getMediaInfo(repoDir, sourceSha, seg.path, env) : {};
+        if (media.missing && !inherited) {
+          blockers.push({
+            code: 'LFS_MISSING',
+            target: `${dedupeKey}:${seg.id || seg.sceneId}`,
+            message: `Narration stem ${seg.path} (${media.mediaOid ?? 'unknown'}) is missing from local LFS store`,
+          });
+        }
         const dur = media.measuredDurationSeconds ?? seg.durationSeconds;
         if (
           seg.durationSeconds !== undefined &&
@@ -547,6 +564,12 @@ export function planRemix(options: {
     const val = resolutions[decisionKey(d)] ?? resolutions[d.code];
     if (val && d.choices.includes(val)) {
       d.chosen = val;
+    } else if (!d.chosen) {
+      blockers.push({
+        code: 'DECISION_UNRESOLVED',
+        target: decisionKey(d),
+        message: `Decision ${decisionKey(d)} requires one of: ${d.choices.join(', ')}`,
+      });
     }
   }
 

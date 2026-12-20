@@ -171,7 +171,7 @@ Usage:
   vf switch --repo <project> --project <id> --at <ref> [--expected-generation <n>] [--json]
   vf recover --project <id> [--reason <text>] [--json]
   vf remix plan --repo <project> --file <intent.json> [--json]
-  vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--json]
+  vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--approver <name>] [--supersedes <planId>] [--json]
   vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--json]
   vf remix result --repo <project> --file <result.json> [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
@@ -226,6 +226,8 @@ interface ParsedCli {
     requirementFile?: string;
     approvalFile?: string;
     planFile?: string;
+    approver?: string;
+    supersedes?: string;
     evidence?: string;
     scene?: string;
     history?: boolean;
@@ -305,6 +307,8 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--requirement-file': 'requirementFile',
       '--approval-file': 'approvalFile',
       '--plan-file': 'planFile',
+      '--approver': 'approver',
+      '--supersedes': 'supersedes',
       '--evidence': 'evidence',
       '--scene': 'scene',
       '--reason': 'reason',
@@ -1099,7 +1103,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (parsed.subcommand === 'plan') {
         const intentPath = path.resolve(requireFlag(parsed.flags.file, '--file'));
         const intent = readJsonFile(intentPath) as RemixIntent;
-        const plan = planRemix({ repoDir: repo, intent, env });
+        const plan = planRemix({ repoDir: repo, homeDir, intent, env });
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(plan) : `${plan.planId}\n`,
@@ -1112,8 +1116,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const confirmation = confirmRemix({
           homeDir,
           plan,
-          approver: parsed.flags.issue ?? 'creator',
+          approver: parsed.flags.approver ?? parsed.flags.issue ?? 'creator',
           issueRef: parsed.flags.issue ?? 'ISSUE-UNKNOWN',
+          ...(parsed.flags.supersedes ? { supersedes: parsed.flags.supersedes } : {}),
         });
         return {
           exitCode: 0,

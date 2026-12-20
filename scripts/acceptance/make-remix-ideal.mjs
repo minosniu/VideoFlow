@@ -218,12 +218,41 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
     },
   };
 
+  const nativeEditDecisions = {
+    version: '1.0',
+    cuts: scenes.map((s, idx) => ({
+      id: `cut${idx + 1}`,
+      source: s.clip,
+      in_seconds: 0,
+      out_seconds: s.duration,
+      layer: 'primary',
+      speed: 1,
+      transition_in: 'cut',
+      transition_duration: 0,
+      reason: s.text,
+    })),
+    render_runtime: 'ffmpeg',
+    renderer_family: 'animation-first',
+    composition_mode: 'atelier',
+    audio: {
+      narration: {
+        segments: narrationSegments.map((n) => ({
+          asset_id: n.id,
+          start_seconds: n.start,
+          end_seconds: Number((n.start + n.duration).toFixed(3)),
+        })),
+      },
+      music: { asset_id: 'music-1', volume: 0.15, fade_in_seconds: 0.5, fade_out_seconds: 1.0, ducking: false },
+    },
+    subtitles: { enabled: true, source: 'assets/subtitles.srt' },
+  };
+
   writeJson(path.join(repo, 'scene_plan.json'), scenePlan);
   writeJson(path.join(repo, 'asset_manifest.json'), assetManifest);
   writeJson(path.join(repo, 'edit_decisions.json'), editDecisions);
   writeJson(path.join(repo, 'artifacts', 'scene_plan.json'), scenePlan);
-  writeJson(path.join(repo, 'artifacts', 'asset_manifest.json'), omManifest);
-  writeJson(path.join(repo, 'artifacts', 'edit_decisions.json'), editDecisions);
+  writeJson(path.join(repo, 'artifacts', 'asset_manifest.json'), { ...omManifest, version: '1.0' });
+  writeJson(path.join(repo, 'artifacts', 'edit_decisions.json'), nativeEditDecisions);
   writeJson(path.join(repo, 'artifacts', 'script.json'), scriptDoc);
   writeJson(path.join(repo, 'videoflow', 'identity', `${releaseId}.json`), {
     format: 1,
