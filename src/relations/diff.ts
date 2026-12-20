@@ -1,4 +1,4 @@
-import { listIdentityRecordsWithIssuesAt, type IdentityIssue } from '../archive/identity.js';
+import { listIdentityRecordsWithIssuesAt, type IdentityIssue } from './identity-order.js';
 import { listAssets } from './query.js';
 
 export type DiffChangeType =

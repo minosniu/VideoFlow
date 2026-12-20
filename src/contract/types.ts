@@ -160,7 +160,16 @@ export interface ReleaseApproval {
   finalSha256: string;
 }
 
+export interface ReleaseRemixRef {
+  planId: string;
+  planDigest: string;
+  resultId: string;
+  recordPath: string;
+  resultPath: string;
+}
+
 export interface ReleaseBody extends ContractRecordBase {
+  remix?: ReleaseRemixRef;
   releaseId: string;
   requestId: string;
   attemptId: string;

@@ -404,7 +404,7 @@ export function validateReleaseBody(value: unknown): ReleaseBody {
   assertAttemptId(attemptId);
   const finalSha256 = requireString(record, 'finalSha256', 'release');
   assertSha256Hex(finalSha256);
-  return {
+  const out: ReleaseBody = {
     format: 1,
     projectId,
     releaseId,
@@ -417,6 +417,31 @@ export function validateReleaseBody(value: unknown): ReleaseBody {
     approvalRef: requireString(record, 'approvalRef', 'release'),
     createdAt: requireString(record, 'createdAt', 'release'),
   };
+  if (typeof record.sourceReleaseId === 'string') {
+    out.sourceReleaseId = record.sourceReleaseId;
+  }
+  if (record.approval && typeof record.approval === 'object' && !Array.isArray(record.approval)) {
+    out.approval = record.approval as ReleaseBody['approval'];
+  }
+  if (record.remix && typeof record.remix === 'object' && !Array.isArray(record.remix)) {
+    const rm = record.remix as Record<string, unknown>;
+    if (
+      typeof rm.planId === 'string' &&
+      typeof rm.planDigest === 'string' &&
+      typeof rm.resultId === 'string' &&
+      typeof rm.recordPath === 'string' &&
+      typeof rm.resultPath === 'string'
+    ) {
+      out.remix = {
+        planId: rm.planId,
+        planDigest: rm.planDigest,
+        resultId: rm.resultId,
+        recordPath: rm.recordPath,
+        resultPath: rm.resultPath,
+      };
+    }
+  }
+  return out;
 }
 
 export function validateQueryResult(value: unknown): QueryResult {
