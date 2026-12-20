@@ -183,8 +183,8 @@ Usage:
   vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--attempt <id>] [--change <id>] [--json]
   vf remix reopen --repo <project> --attempt <id> --from <snapshotSha> --reason <text> --stages <s1,s2> [--change <id>] [--project <id>] [--json]
   vf remix status --project <id> --issue <ISSUE> --task <id> [--json]
-  vf remix handoff --project <id> --task <id> --owner <nextOwner> --step <nextStep> --seq <n> --from-owner <owner> --generation <g> --at <sha> [--json]
-  vf remix accept --project <id> --task <id> --owner <owner> --step <step> --seq <n> --generation <g> --at <sha> [--json]
+  vf remix handoff --project <id> --task <id> --from <owner> --to <nextOwner> --stage <nextStep> --seq <n> --at <sha> [--json]
+  vf remix accept --project <id> --task <id> --to <owner> --stage <step> --seq <n> --at <sha> [--json]
   vf remix result --repo <project> --file <result.json> [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
   vf contract check --repo <project> [--json]
@@ -1258,6 +1258,13 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const expectedOwner = requireFlag(parsed.flags.from, '--from');
         const nextOwner = requireFlag(parsed.flags.to, '--to');
         const nextStep = requireFlag(parsed.flags.stage, '--stage');
+        const managed = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
+        if (managed && parsed.flags.seq === undefined) {
+          throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --seq is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+        }
+        if (managed && !parsed.flags.at) {
+          throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --at is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+        }
         const expectedSeq = Number(parsed.flags.seq ?? '0');
         const generation = readGeneration(homeDir, projectId);
         const headSha = parsed.flags.at ?? '0'.repeat(40);
@@ -1283,6 +1290,13 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const taskId = requireFlag(parsed.flags.task, '--task');
         const owner = requireFlag(parsed.flags.to, '--to');
         const step = requireFlag(parsed.flags.stage, '--stage');
+        const managed = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
+        if (managed && parsed.flags.seq === undefined) {
+          throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --seq is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+        }
+        if (managed && !parsed.flags.at) {
+          throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --at is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+        }
         const expectedSeq = Number(parsed.flags.seq ?? '0');
         const generation = readGeneration(homeDir, projectId);
         const headSha = parsed.flags.at ?? '0'.repeat(40);
