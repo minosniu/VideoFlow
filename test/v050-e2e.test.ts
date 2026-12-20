@@ -32,6 +32,11 @@ test('T10 E2E: sky-ideal-050 §9 plan -> confirm -> apply and 31.5s duration ver
         { kind: 'fullNarration', target: 'narration', sourceRef: 'V1' },
         { kind: 'music', target: 'music', sourceRef: 'V4' },
       ],
+      resolutions: {
+        'AV_OVERRUN:scene-03': 'extend_still',
+        SUBTITLES: 'reuse_source_subtitles',
+        TEXT_CHANGE: 'keep_source_text',
+      },
     },
   });
 
@@ -48,40 +53,46 @@ test('T10 E2E: sky-ideal-050 §9 plan -> confirm -> apply and 31.5s duration ver
   assert.ok(applied.protectedRefs.length >= 1);
 
   const ed = JSON.parse(fs.readFileSync(path.join(meta.repo, 'artifacts/edit_decisions.json'), 'utf8')) as {
-    cuts: Array<{ scene_id: string; path: string; start_seconds: number; duration_seconds: number }>;
+    cuts: Array<{ id?: string; source?: string; in_seconds?: number; out_seconds?: number }>;
     audio: {
-      narration: { segments: Array<{ id: string; path: string; start_seconds: number }> };
-      music: { path: string };
+      narration: { segments: Array<{ asset_id: string; start_seconds: number; end_seconds: number }> };
+      music: { asset_id: string };
     };
   };
+  const manifest = JSON.parse(fs.readFileSync(path.join(meta.repo, 'artifacts/asset_manifest.json'), 'utf8')) as {
+    assets: Array<{ id: string; type: string; path: string }>;
+  };
   assert.deepEqual(
-    ed.audio.narration.segments.map((s) => s.id),
+    ed.audio.narration.segments.map((s) => s.asset_id),
     ['n1-1', 'n1-2', 'n1-3'],
   );
   assert.deepEqual(
     ed.audio.narration.segments.map((s) => s.start_seconds),
     [0, 10, 20],
   );
+  assert.equal(ed.cuts[2]!.out_seconds, 11.5);
 
   // Distinct stem blobIds in sourceLfsRetention
   const stemRetentions = applied.sourceLfsRetention.filter((r) => r.sourcePath.includes('N1_'));
   assert.equal(stemRetentions.length, 3);
   assert.equal(new Set(stemRetentions.map((r) => r.blobId)).size, 3);
 
-  // Render V5 stand-in from actual edit_decisions.json cuts[] (A1 10s, B2 10s, C3 extended +1.5s -> 11.5s)
+  // Render V5 stand-in from actual native edit_decisions.json cuts[] (A1 10s, B2 10s, C3 extended -> 11.5s)
   // plus N1 stems delayed at 0/10/20s and M4 music bed.
   const v5StandIn = path.join(fxParent, 'v5-31.5s.mp4');
-  const clipA = path.join(meta.repo, ed.cuts[0]!.path);
-  const clipB = path.join(meta.repo, ed.cuts[1]!.path);
-  const clipC = path.join(meta.repo, ed.cuts[2]!.path);
-  const nar1 = path.join(meta.repo, ed.audio.narration.segments[0]!.path);
-  const nar2 = path.join(meta.repo, ed.audio.narration.segments[1]!.path);
-  const nar3 = path.join(meta.repo, ed.audio.narration.segments[2]!.path);
-  const music = path.join(meta.repo, ed.audio.music.path);
+  const clipA = path.join(meta.repo, ed.cuts[0]!.source!);
+  const clipB = path.join(meta.repo, ed.cuts[1]!.source!);
+  const clipC = path.join(meta.repo, ed.cuts[2]!.source!);
+  const narById = new Map(manifest.assets.filter((a) => a.type === 'narration').map((a) => [a.id, a.path]));
+  const nar1 = path.join(meta.repo, narById.get(ed.audio.narration.segments[0]!.asset_id)!);
+  const nar2 = path.join(meta.repo, narById.get(ed.audio.narration.segments[1]!.asset_id)!);
+  const nar3 = path.join(meta.repo, narById.get(ed.audio.narration.segments[2]!.asset_id)!);
+  const musicAsset = manifest.assets.find((a) => a.id === ed.audio.music.asset_id)!;
+  const music = path.join(meta.repo, musicAsset.path);
 
-  const d0 = ed.cuts[0]!.duration_seconds;
-  const d1 = ed.cuts[1]!.duration_seconds;
-  const d2 = ed.cuts[2]!.duration_seconds + (overrun.deltaSeconds ?? 0);
+  const d0 = (ed.cuts[0]!.out_seconds ?? 10) - (ed.cuts[0]!.in_seconds ?? 0);
+  const d1 = (ed.cuts[1]!.out_seconds ?? 10) - (ed.cuts[1]!.in_seconds ?? 0);
+  const d2 = (ed.cuts[2]!.out_seconds ?? 11.5) - (ed.cuts[2]!.in_seconds ?? 0);
   const expectedTotal = d0 + d1 + d2;
 
   const filter = [

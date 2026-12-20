@@ -439,20 +439,38 @@ export function applyRemix(options: {
       }
       if (narrationSel?.narrationSegments && ed.audio?.narration) {
         if (isNativeEd) {
-          const byId = new Map(narrationSel.narrationSegments.map((seg) => [seg.id, seg]));
-          if (Array.isArray(ed.audio.narration.segments)) {
-            for (const seg of ed.audio.narration.segments) {
-              const aid = typeof seg.asset_id === 'string' ? seg.asset_id : '';
-              const next = byId.get(aid);
-              if (next) {
-                const start = cutStartBySceneId.get(next.sceneId) ?? next.startSeconds;
-                seg.start_seconds = start;
-                if (next.endSeconds !== undefined) {
-                  seg.end_seconds = next.endSeconds;
-                } else if (next.durationSeconds !== undefined) {
-                  seg.end_seconds = Number((start + next.durationSeconds).toFixed(3));
+          if (narrationSel.kind === 'fullNarration') {
+            ed.audio.narration.segments = narrationSel.narrationSegments.map((next) => {
+              const start = cutStartBySceneId.get(next.sceneId) ?? next.startSeconds;
+              const end =
+                next.endSeconds !== undefined
+                  ? next.endSeconds
+                  : next.durationSeconds !== undefined
+                    ? Number((start + next.durationSeconds).toFixed(3))
+                    : start;
+              return {
+                asset_id: next.id,
+                start_seconds: start,
+                end_seconds: end,
+              };
+            });
+            edChanged = true;
+          } else {
+            const byId = new Map(narrationSel.narrationSegments.map((seg) => [seg.id, seg]));
+            if (Array.isArray(ed.audio.narration.segments)) {
+              for (const seg of ed.audio.narration.segments) {
+                const aid = typeof seg.asset_id === 'string' ? seg.asset_id : '';
+                const next = byId.get(aid);
+                if (next) {
+                  const start = cutStartBySceneId.get(next.sceneId) ?? next.startSeconds;
+                  seg.start_seconds = start;
+                  if (next.endSeconds !== undefined) {
+                    seg.end_seconds = next.endSeconds;
+                  } else if (next.durationSeconds !== undefined) {
+                    seg.end_seconds = Number((start + next.durationSeconds).toFixed(3));
+                  }
+                  edChanged = true;
                 }
-                edChanged = true;
               }
             }
           }
@@ -472,7 +490,8 @@ export function applyRemix(options: {
         writeJsonAtomic(edAbs, ed);
         if (!patchedFiles.includes(edRel)) patchedFiles.push(edRel);
         const omDir = env?.OPENMONTAGE_DIR ?? process.env.OPENMONTAGE_DIR;
-        const pyBin = env?.OPENMONTAGE_PYTHON ?? process.env.OPENMONTAGE_PYTHON ?? 'python3';
+        const venvPy = omDir ? path.join(omDir, '.venv', 'bin', 'python') : undefined;
+        const pyBin = env?.OPENMONTAGE_PYTHON ?? process.env.OPENMONTAGE_PYTHON ?? (venvPy && fs.existsSync(venvPy) ? venvPy : 'python3');
         if (isNativeEd && omDir && fs.existsSync(path.join(omDir, 'schemas', 'artifacts', 'edit_decisions.schema.json'))) {
           const check = validateJsonAgainstSchema(omDir, pyBin, 'schemas/artifacts/edit_decisions.schema.json', edAbs, { ...process.env, ...env });
           if (!check.valid) {
@@ -506,6 +525,23 @@ export function applyRemix(options: {
             }
           }
         }
+        if (narrationSel && !narrationSel.inherited && narrationSel.narrationSegments?.length && narrationSel.kind === 'fullNarration') {
+          const nonNarration = (m.assets as Array<Record<string, unknown>>).filter((a) => a.type !== 'narration');
+          const nextNarration = narrationSel.narrationSegments.map((seg) => ({
+            id: seg.id,
+            scene_id: seg.sceneId,
+            type: 'narration',
+            source_tool: 'local-ffmpeg',
+            path: seg.path,
+            ...(seg.measuredDurationSeconds !== undefined
+              ? { duration_seconds: seg.measuredDurationSeconds }
+              : seg.durationSeconds !== undefined
+                ? { duration_seconds: seg.durationSeconds }
+                : {}),
+          }));
+          m.assets = [...nonNarration, ...nextNarration];
+          mChanged = true;
+        }
         if (mChanged) {
           fileBackups.set(omManifestAbs, fs.readFileSync(omManifestAbs));
           writeJsonAtomic(omManifestAbs, m);
@@ -513,7 +549,8 @@ export function applyRemix(options: {
             patchedFiles.push('artifacts/asset_manifest.json');
           }
           const omDir = env?.OPENMONTAGE_DIR ?? process.env.OPENMONTAGE_DIR;
-          const pyBin = env?.OPENMONTAGE_PYTHON ?? process.env.OPENMONTAGE_PYTHON ?? 'python3';
+          const venvPy = omDir ? path.join(omDir, '.venv', 'bin', 'python') : undefined;
+          const pyBin = env?.OPENMONTAGE_PYTHON ?? process.env.OPENMONTAGE_PYTHON ?? (venvPy && fs.existsSync(venvPy) ? venvPy : 'python3');
           if (omDir && fs.existsSync(path.join(omDir, 'schemas', 'artifacts', 'asset_manifest.schema.json'))) {
             const check = validateJsonAgainstSchema(omDir, pyBin, 'schemas/artifacts/asset_manifest.schema.json', omManifestAbs, { ...process.env, ...env });
             if (!check.valid) {
@@ -654,6 +691,7 @@ export function applyRemix(options: {
       phase: 'completed',
       ref: plan.planId,
       snapshotSha: plan.baseSha,
+      worktreeDir: repoDir,
     });
     return result;
   } catch (err) {

@@ -143,13 +143,13 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
     },
   };
   const omManifest = {
-    project_id: PROJECT_ID,
-    release_id: releaseId,
+    version: '1.0',
     assets: [
       ...scenes.map((s, idx) => ({
         id: `vis-${idx + 1}`,
         scene_id: s.id,
         type: 'video',
+        source_tool: 'local-ffmpeg',
         path: s.clip,
         duration_seconds: s.duration,
       })),
@@ -157,12 +157,12 @@ function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, mus
         id: n.id,
         scene_id: n.sceneId,
         type: 'narration',
+        source_tool: 'local-ffmpeg',
         path: n.path,
-        start_seconds: n.start,
         duration_seconds: n.duration,
       })),
-      { id: 'music-1', type: 'music', path: musicPath, duration_seconds: musicDuration },
-      { id: 'sub-1', type: 'subtitle', path: 'assets/subtitles.srt' },
+      { id: 'music-1', scene_id: 'scene-01', type: 'music', source_tool: 'local-ffmpeg', path: musicPath, duration_seconds: musicDuration },
+      { id: 'sub-1', scene_id: 'scene-01', type: 'subtitle', source_tool: 'local-ffmpeg', path: 'assets/subtitles.srt' },
     ],
   };
   const scriptDoc = {
