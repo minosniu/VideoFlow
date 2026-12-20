@@ -4,7 +4,7 @@
   "description": "Deterministic Git snapshot, provenance, and query tool for OpenMontage video projects",
   "type": "module",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.13.0"
   },
   "bin": {
     "vf": "./dist/cli.js"

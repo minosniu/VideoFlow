@@ -64,6 +64,12 @@ for TAG in $TAGS; do
       echo "ACCEPTANCE_FAIL: $PREV_TAG ($PREV_SHA) is not an ancestor of $TAG ($SHA)" >&2
       exit 1
     fi
+    # C2: Verify startSha == prev.snapshotSha when recorded in tag annotation
+    START_SHA="$(node -e 'const s=process.argv[1]; const i=s.indexOf("{"); if(i<0) process.exit(0); const j=JSON.parse(s.slice(i)); if(j.startSha) process.stdout.write(j.startSha);' "$BODY" 2>/dev/null || true)"
+    if [[ -n "$START_SHA" && "$START_SHA" != "$PREV_SHA" ]]; then
+      echo "ACCEPTANCE_FAIL: $TAG startSha ($START_SHA) != $PREV_TAG snapshotSha ($PREV_SHA)" >&2
+      exit 1
+    fi
   fi
   PREV_TAG="$TAG"
   PREV_SHA="$SHA"

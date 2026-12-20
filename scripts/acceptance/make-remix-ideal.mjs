@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+// Builds the compliant offline fixture `sky-ideal-050` (V1..V4) for v0.5.0 §9 acceptance.
+// Uses ffmpeg solid-colour video clips and sine-wave audio stems. Simulation only; not paid generation.
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const VF = path.join(ROOT, 'dist', 'cli.js');
+const PROJECT_ID = 'sky-ideal-050';
+
+const COLORS = {
+  A1: '0xff0000',
+  B1: '0x00ff00',
+  B2: '0x00aa00',
+  B3: '0x007700',
+  B4: '0x004400',
+  C1: '0x0000ff',
+  C3: '0x0088ff',
+  C4: '0x0044aa',
+};
+
+const FREQS = {
+  N1_1: 261.63,
+  N1_2: 293.66,
+  N1_3: 329.63,
+  N2_1: 349.23,
+  N2_2: 392.0,
+  N2_3: 440.0,
+  N4_1: 493.88,
+  N4_2: 523.25,
+  N4_3: 587.33,
+  M1: 196.0,
+  M3: 220.0,
+  M4: 246.94,
+};
+
+function run(cmd, args, cwd, extraEnv = {}) {
+  const result = spawnSync(cmd, args, {
+    cwd,
+    env: { ...process.env, ...extraEnv },
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) {
+    throw new Error(`${cmd} ${args.join(' ')} failed: ${result.stderr || result.stdout}`);
+  }
+  return result.stdout;
+}
+
+function makeClip(outPath, colorHex, durationSec) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  run(
+    'ffmpeg',
+    [
+      '-y',
+      '-f', 'lavfi',
+      '-i', `color=c=${colorHex}:s=320x180:r=24:d=${durationSec}`,
+      '-c:v', 'libx264',
+      '-pix_fmt', 'yuv420p',
+      '-movflags', '+faststart',
+      outPath,
+    ],
+    ROOT,
+  );
+}
+
+function makePng(outPath, colorHex) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  run(
+    'ffmpeg',
+    ['-y', '-f', 'lavfi', '-i', `color=c=${colorHex}:s=320x180:d=1`, '-frames:v', '1', outPath],
+    ROOT,
+  );
+}
+
+function makeTone(outPath, freqHz, durationSec) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  run(
+    'ffmpeg',
+    [
+      '-y',
+      '-f', 'lavfi',
+      '-i', `sine=frequency=${freqHz}:duration=${durationSec}`,
+      '-ar', '16000',
+      '-ac', '1',
+      outPath,
+    ],
+    ROOT,
+  );
+}
+
+function writeJson(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+}
+
+function git(repo, args) {
+  return run('git', ['-C', repo, ...args], repo).trim();
+}
+
+function buildRelease(repo, releaseId, scenes, narrationSegments, musicPath, musicDuration, extraUnused = {}) {
+  const scenePlan = {
+    project_id: PROJECT_ID,
+    release_id: releaseId,
+    scenes: scenes.map((s, idx) => ({
+      id: s.id,
+      logical_scene_id: s.logicalSceneId,
+      order: idx + 1,
+      duration_seconds: s.duration,
+      visual: s.visual,
+      clip: s.clip,
+      narration_text: s.text,
+    })),
+  };
+  const assetManifest = {
+    project_id: PROJECT_ID,
+    release_id: releaseId,
+    assets: {
+      shots: scenes.map((s) => ({
+        scene_id: s.id,
+        path: s.clip,
+        thumbnail_path: s.visual,
+        duration_seconds: s.duration,
+      })),
+      narration: narrationSegments.map((n) => ({
+        id: n.id,
+        scene_id: n.sceneId,
+        path: n.path,
+        start_seconds: n.start,
+        duration_seconds: n.duration,
+      })),
+      music: { path: musicPath, duration_seconds: musicDuration },
+      unused: extraUnused,
+    },
+  };
+  const editDecisions = {
+    project_id: PROJECT_ID,
+    release_id: releaseId,
+    cuts: scenes.map((s, idx) => ({
+      scene_id: s.id,
+      path: s.clip,
+      start_seconds: scenes.slice(0, idx).reduce((acc, x) => acc + x.duration, 0),
+      duration_seconds: s.duration,
+    })),
+    audio: {
+      narration: {
+        segments: narrationSegments.map((n) => ({
+          id: n.id,
+          scene_id: n.sceneId,
+          path: n.path,
+          start_seconds: n.start,
+          duration_seconds: n.duration,
+        })),
+      },
+      music: { path: musicPath, duration_seconds: musicDuration },
+    },
+  };
+
+  writeJson(path.join(repo, 'scene_plan.json'), scenePlan);
+  writeJson(path.join(repo, 'asset_manifest.json'), assetManifest);
+  writeJson(path.join(repo, 'edit_decisions.json'), editDecisions);
+  writeJson(path.join(repo, 'videoflow', 'identity', `${releaseId}.json`), {
+    format: 1,
+    releaseId,
+    records: scenes.map((s, idx) => ({
+      logicalSceneId: s.logicalSceneId,
+      nativeSceneId: s.id,
+      order: idx + 1,
+    })),
+  });
+
+  git(repo, ['add', '-A']);
+  git(repo, ['commit', '-m', `release ${releaseId}`]);
+  const sha = git(repo, ['rev-parse', 'HEAD']);
+  git(repo, [
+    'tag',
+    '-a',
+    releaseId,
+    sha,
+    '-m',
+    JSON.stringify({ releaseId, projectId: PROJECT_ID, snapshotSha: sha }),
+  ]);
+  return sha;
+}
+
+function main() {
+  const outArg = process.argv[2];
+  const baseDir = outArg ? path.resolve(outArg) : fs.mkdtempSync(path.join(os.tmpdir(), 'vf-sky-ideal-050-'));
+  fs.mkdirSync(baseDir, { recursive: true });
+  const repo = path.join(baseDir, PROJECT_ID);
+  fs.mkdirSync(repo, { recursive: true });
+
+  git(repo, ['init', '-b', 'main']);
+  git(repo, ['config', 'user.name', 'VideoFlow Fixture']);
+  git(repo, ['config', 'user.email', 'fixture@videoflow.local']);
+
+  const assets = path.join(repo, 'assets');
+  // Visuals
+  for (const [key, color] of Object.entries(COLORS)) {
+    makePng(path.join(assets, `${key}.png`), color);
+  }
+  // Clips (V1 durations for 1-suffix, 10s for V2-V4 variants)
+  makeClip(path.join(assets, 'A1.mp4'), COLORS.A1, 9);
+  makeClip(path.join(assets, 'B1.mp4'), COLORS.B1, 9.5);
+  makeClip(path.join(assets, 'C1.mp4'), COLORS.C1, 11.5);
+  makeClip(path.join(assets, 'B2.mp4'), COLORS.B2, 10);
+  makeClip(path.join(assets, 'B3.mp4'), COLORS.B3, 10);
+  makeClip(path.join(assets, 'B4.mp4'), COLORS.B4, 10);
+  makeClip(path.join(assets, 'C3.mp4'), COLORS.C3, 10);
+  makeClip(path.join(assets, 'C4.mp4'), COLORS.C4, 10);
+
+  // Narration stems
+  makeTone(path.join(assets, 'N1_1.wav'), FREQS.N1_1, 8.5);
+  makeTone(path.join(assets, 'N1_2.wav'), FREQS.N1_2, 9.0);
+  makeTone(path.join(assets, 'N1_3.wav'), FREQS.N1_3, 11.5);
+  makeTone(path.join(assets, 'N2_1.wav'), FREQS.N2_1, 9.0);
+  makeTone(path.join(assets, 'N2_2.wav'), FREQS.N2_2, 9.0);
+  makeTone(path.join(assets, 'N2_3.wav'), FREQS.N2_3, 9.0);
+  makeTone(path.join(assets, 'N4_1.wav'), FREQS.N4_1, 9.0);
+  makeTone(path.join(assets, 'N4_2.wav'), FREQS.N4_2, 9.0);
+  makeTone(path.join(assets, 'N4_3.wav'), FREQS.N4_3, 9.0);
+
+  // Music stems
+  makeTone(path.join(assets, 'M1.wav'), FREQS.M1, 30);
+  makeTone(path.join(assets, 'M3.wav'), FREQS.M3, 30);
+  makeTone(path.join(assets, 'M4.wav'), FREQS.M4, 35);
+
+  const v1 = buildRelease(
+    repo,
+    'V1',
+    [
+      { id: 'scene-01', logicalSceneId: 'logical-01', duration: 9, visual: 'assets/A1.png', clip: 'assets/A1.mp4', text: 'Shot 1 V1' },
+      { id: 'scene-02', logicalSceneId: 'logical-02', duration: 9.5, visual: 'assets/B1.png', clip: 'assets/B1.mp4', text: 'Shot 2 V1' },
+      { id: 'scene-03', logicalSceneId: 'logical-03', duration: 11.5, visual: 'assets/C1.png', clip: 'assets/C1.mp4', text: 'Shot 3 V1' },
+    ],
+    [
+      { id: 'n1-1', sceneId: 'scene-01', path: 'assets/N1_1.wav', start: 0, duration: 8.5 },
+      { id: 'n1-2', sceneId: 'scene-02', path: 'assets/N1_2.wav', start: 9, duration: 9.0 },
+      { id: 'n1-3', sceneId: 'scene-03', path: 'assets/N1_3.wav', start: 18.5, duration: 11.5 },
+    ],
+    'assets/M1.wav',
+    30,
+  );
+  const v2 = buildRelease(
+    repo,
+    'V2',
+    [
+      { id: 'scene-01', logicalSceneId: 'logical-01', duration: 10, visual: 'assets/A1.png', clip: 'assets/A1.mp4', text: 'Shot 1 V2' },
+      { id: 'scene-02', logicalSceneId: 'logical-02', duration: 10, visual: 'assets/B2.png', clip: 'assets/B2.mp4', text: 'Shot 2 V2' },
+      { id: 'scene-03', logicalSceneId: 'logical-03', duration: 10, visual: 'assets/C1.png', clip: 'assets/C1.mp4', text: 'Shot 3 V2' },
+    ],
+    [
+      { id: 'n2-1', sceneId: 'scene-01', path: 'assets/N2_1.wav', start: 0, duration: 9.0 },
+      { id: 'n2-2', sceneId: 'scene-02', path: 'assets/N2_2.wav', start: 10, duration: 9.0 },
+      { id: 'n2-3', sceneId: 'scene-03', path: 'assets/N2_3.wav', start: 20, duration: 9.0 },
+    ],
+    'assets/M1.wav',
+    30,
+  );
+  const v3 = buildRelease(
+    repo,
+    'V3',
+    [
+      { id: 'scene-01', logicalSceneId: 'logical-01', duration: 10, visual: 'assets/A1.png', clip: 'assets/A1.mp4', text: 'Shot 1 V3' },
+      { id: 'scene-02', logicalSceneId: 'logical-02', duration: 10, visual: 'assets/B3.png', clip: 'assets/B3.mp4', text: 'Shot 2 V3' },
+      { id: 'scene-03', logicalSceneId: 'logical-03', duration: 10, visual: 'assets/C3.png', clip: 'assets/C3.mp4', text: 'Shot 3 V3' },
+    ],
+    [
+      { id: 'n2-1', sceneId: 'scene-01', path: 'assets/N2_1.wav', start: 0, duration: 9.0 },
+      { id: 'n2-2', sceneId: 'scene-02', path: 'assets/N2_2.wav', start: 10, duration: 9.0 },
+      { id: 'n2-3', sceneId: 'scene-03', path: 'assets/N2_3.wav', start: 20, duration: 9.0 },
+    ],
+    'assets/M3.wav',
+    30,
+  );
+  const v4 = buildRelease(
+    repo,
+    'V4',
+    [
+      { id: 'scene-01', logicalSceneId: 'logical-01', duration: 10, visual: 'assets/A1.png', clip: 'assets/A1.mp4', text: 'Shot 1 V4' },
+      { id: 'scene-02', logicalSceneId: 'logical-02', duration: 10, visual: 'assets/B4.png', clip: 'assets/B4.mp4', text: 'Shot 2 V4' },
+      { id: 'scene-03', logicalSceneId: 'logical-03', duration: 10, visual: 'assets/C4.png', clip: 'assets/C4.mp4', text: 'Shot 3 V4' },
+    ],
+    [
+      { id: 'n4-1', sceneId: 'scene-01', path: 'assets/N4_1.wav', start: 0, duration: 9.0 },
+      { id: 'n4-2', sceneId: 'scene-02', path: 'assets/N4_2.wav', start: 10, duration: 9.0 },
+      { id: 'n4-3', sceneId: 'scene-03', path: 'assets/N4_3.wav', start: 20, duration: 9.0 },
+    ],
+    'assets/M4.wav',
+    35,
+    { retainedOldCopies: ['assets/B2.mp4', 'assets/C3.mp4'] },
+  );
+
+  process.stdout.write(
+    `${JSON.stringify({ projectId: PROJECT_ID, repo, vfCli: VF, releases: { V1: v1, V2: v2, V3: v3, V4: v4 } }, null, 2)}\n`,
+  );
+}
+
+main();
