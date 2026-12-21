@@ -794,16 +794,21 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           }
           pendingCredentialPath = path.resolve(parsed.flags.credentialFile);
           const protectedCredDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
-          if (protectedCredDir) {
-            const realDir = fs.existsSync(protectedCredDir) ? fs.realpathSync(protectedCredDir) : path.resolve(protectedCredDir);
-            const realCred = fs.existsSync(pendingCredentialPath) ? fs.realpathSync(pendingCredentialPath) : pendingCredentialPath;
-            if (!realCred.startsWith(`${realDir}${path.sep}`)) {
-              throw new VideoFlowError(
-                `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedCredDir}`,
-                EXIT_CODE.BLOCKED,
-                'BLOCKED',
-              );
-            }
+          if (!protectedCredDir) {
+            throw new VideoFlowError(
+              'BLOCKED APPROVAL_CREDENTIAL_DIR_MISSING: VF_CREDENTIAL_DIR must be configured in managed mode',
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+          const realDir = fs.existsSync(protectedCredDir) ? fs.realpathSync(protectedCredDir) : path.resolve(protectedCredDir);
+          const realCred = fs.existsSync(pendingCredentialPath) ? fs.realpathSync(pendingCredentialPath) : pendingCredentialPath;
+          if (!realCred.startsWith(`${realDir}${path.sep}`)) {
+            throw new VideoFlowError(
+              `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedCredDir}`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
           }
           verifyApprovalCredential({
             credentialPath: pendingCredentialPath,
@@ -1310,16 +1315,21 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           const taskId = parsed.flags.task ?? plan.planId;
           confirmCredPath = path.resolve(parsed.flags.credentialFile);
           const protectedConfirmDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
-          if (protectedConfirmDir) {
-            const realDir = fs.existsSync(protectedConfirmDir) ? fs.realpathSync(protectedConfirmDir) : path.resolve(protectedConfirmDir);
-            const realCred = fs.existsSync(confirmCredPath) ? fs.realpathSync(confirmCredPath) : confirmCredPath;
-            if (!realCred.startsWith(`${realDir}${path.sep}`)) {
-              throw new VideoFlowError(
-                `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedConfirmDir}`,
-                EXIT_CODE.BLOCKED,
-                'BLOCKED',
-              );
-            }
+          if (!protectedConfirmDir) {
+            throw new VideoFlowError(
+              'BLOCKED APPROVAL_CREDENTIAL_DIR_MISSING: VF_CREDENTIAL_DIR must be configured in managed mode',
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+          const realDir = fs.existsSync(protectedConfirmDir) ? fs.realpathSync(protectedConfirmDir) : path.resolve(protectedConfirmDir);
+          const realCred = fs.existsSync(confirmCredPath) ? fs.realpathSync(confirmCredPath) : confirmCredPath;
+          if (!realCred.startsWith(`${realDir}${path.sep}`)) {
+            throw new VideoFlowError(
+              `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedConfirmDir}`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
           }
           verifyApprovalCredential({
             credentialPath: confirmCredPath,
@@ -1488,6 +1498,54 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson({ code, issueRef, prefix: rawPrefix }) : `${code}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'checkpoint-verify') {
+        const issueRef = requireFlag(parsed.flags.issue, '--issue');
+        const taskId = requireFlag(parsed.flags.task, '--task');
+        const snapshotSha = requireFlag(parsed.flags.at, '--at');
+        const credFile = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
+        const protectedDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
+        if (!protectedDir) {
+          throw new VideoFlowError(
+            'BLOCKED APPROVAL_CREDENTIAL_DIR_MISSING: VF_CREDENTIAL_DIR must be configured in managed mode',
+            EXIT_CODE.BLOCKED,
+            'BLOCKED',
+          );
+        }
+        const realDir = fs.existsSync(protectedDir) ? fs.realpathSync(protectedDir) : path.resolve(protectedDir);
+        const realCred = fs.existsSync(credFile) ? fs.realpathSync(credFile) : credFile;
+        if (!realCred.startsWith(`${realDir}${path.sep}`)) {
+          throw new VideoFlowError(
+            `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedDir}`,
+            EXIT_CODE.BLOCKED,
+            'BLOCKED',
+          );
+        }
+        const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (authors.length === 0) {
+          throw new VideoFlowError(
+            'BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode',
+            EXIT_CODE.BLOCKED,
+            'BLOCKED',
+          );
+        }
+        const opKey = `${taskId}:native_checkpoint:${snapshotSha}`;
+        verifyApprovalCredential({
+          credentialPath: credFile,
+          authorizedAuthors: authors,
+          issueRef,
+          taskId,
+          decisionType: 'native_checkpoint',
+          digest: snapshotSha,
+          opKey,
+          ledgerDir: homeDir,
+        });
+        const consumed = consumeApprovalCredential({ credentialPath: credFile, ledgerDir: homeDir });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(consumed) : `${consumed.code}\n`,
           stderr: '',
         };
       }

@@ -55,7 +55,7 @@ test('v0.5.3 T5 CLI: remix confirm requires --credential-file and consumes crede
   };
   fs.writeFileSync(credFile, JSON.stringify(cred), 'utf8');
   try {
-    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'creator-1' };
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'creator-1', VF_CREDENTIAL_DIR: root };
 
     // Missing --credential-file
     const missing = await runCli(
@@ -96,7 +96,7 @@ test('v0.5.3 T6 CLI: release create enforces --candidate (NOT_FOUND, INVALIDATED
   fs.writeFileSync(credFile, JSON.stringify({ format: 1 }), 'utf8');
   const sha = 'a'.repeat(40);
   try {
-    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'creator-1' };
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'creator-1', VF_CREDENTIAL_DIR: root };
     const baseArgs = [
       'release', 'create',
       '--repo', repoDir,
@@ -155,7 +155,7 @@ test('v0.5.3 T6 CLI: managed release create blocks open todo[] and missing publi
   fs.writeFileSync(credFile, JSON.stringify({ format: 1 }), 'utf8');
   const sha = 'a'.repeat(40);
   try {
-    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'creator-1' };
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'creator-1', VF_CREDENTIAL_DIR: root };
     createCandidateRecord({
       repoDir,
       candidateId: 'C10',
@@ -234,6 +234,70 @@ test('v0.5.3 T6 CLI: managed release create blocks open todo[] and missing publi
     const noPublishRes = await runCli(baseArgs, { env });
     assert.notEqual(noPublishRes.exitCode, 0);
     assert.match(noPublishRes.stderr, /BLOCKED/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('v0.5.3 L4 CLI: missing VF_CREDENTIAL_DIR fails closed and checkpoint-verify consumes native_checkpoint', async () => {
+  const root = makeTmp();
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  const credDir = path.join(root, 'creds');
+  const credFile = path.join(credDir, 'ckpt.json');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(credDir, { recursive: true });
+  const sha = 'a'.repeat(40);
+  fs.writeFileSync(
+    credFile,
+    JSON.stringify({
+      format: 1,
+      code: 'C1',
+      issueRef: 'ISSUE-116',
+      taskId: 'task-ckpt',
+      decisionType: 'native_checkpoint',
+      digest: sha,
+      opKey: `task-ckpt:native_checkpoint:${sha}`,
+      authorId: 'creator-1',
+      commentId: 'cmt-ckpt',
+      commentRevision: 1,
+      issuedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    }),
+    'utf8',
+  );
+  try {
+    const args = [
+      'remix', 'checkpoint-verify',
+      '--repo', repoDir,
+      '--issue', 'ISSUE-116',
+      '--task', 'task-ckpt',
+      '--at', sha,
+      '--credential-file', credFile,
+    ];
+    // Missing VF_CREDENTIAL_DIR fails closed
+    const missingDir = await runCli(args, {
+      env: { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'creator-1' },
+    });
+    assert.notEqual(missingDir.exitCode, 0);
+    assert.match(missingDir.stderr, /APPROVAL_CREDENTIAL_DIR_MISSING/);
+
+    // Valid credential verifies and consumes
+    const env = {
+      ...process.env,
+      VIDEOFLOW_HOME: homeDir,
+      VF_MANAGED_MODE: '1',
+      VF_AUTHORIZED_AUTHORS: 'creator-1',
+      VF_CREDENTIAL_DIR: credDir,
+    };
+    const ok = await runCli(args, { env });
+    assert.equal(ok.exitCode, 0);
+
+    // Reusing consumed credential fails
+    const reuse = await runCli(args, { env });
+    assert.notEqual(reuse.exitCode, 0);
+    assert.match(reuse.stderr, /APPROVAL_ALREADY_CONSUMED/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

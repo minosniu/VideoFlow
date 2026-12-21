@@ -472,7 +472,16 @@ export function planRemix(options: {
           let sourceSceneStart: number | undefined;
           const srcCuts = (srcEd?.data.cuts ?? []) as Array<Record<string, unknown>>;
           if (Array.isArray(srcCuts) && srcCuts.length > 0) {
+            const hasExplicitSceneIds = srcCuts.some((c) => typeof c.scene_id === 'string');
             const srcScenes = (Array.isArray(srcSp?.data.scenes) ? srcSp.data.scenes : []) as Array<Record<string, unknown>>;
+            if (!hasExplicitSceneIds && srcScenes.length > 0 && srcCuts.length !== srcScenes.length) {
+              blockers.push({
+                code: 'SCENE_START_UNKNOWN',
+                target: `${dedupeKey}:${seg.sceneId}`,
+                message: `Cannot map ${srcCuts.length} cuts without scene_id to ${srcScenes.length} scenes`,
+              });
+              continue;
+            }
             let acc = 0;
             for (let ci = 0; ci < srcCuts.length; ci += 1) {
               const c = srcCuts[ci]!;
