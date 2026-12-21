@@ -121,3 +121,79 @@ test('B8 cross-command: code-alloc --plan-file binds planDigest and never collid
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('B6 remix confirm (direct): explicit refusal fails without writing ledger', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-b6-conf-ref-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify({ approval: { mode: 'direct' } }), 'utf8');
+    const planDigest = 'f'.repeat(64);
+    const planFile = path.join(root, 'plan.json');
+    fs.writeFileSync(planFile, JSON.stringify({ format: 1, projectId: 'proj-c', planId: 'plan-c', planDigest, baseRef: 'a'.repeat(40), blockers: [], decisions: [], selections: [] }), 'utf8');
+    const linksDir = path.join(homeDir, 'approval-codes');
+    fs.mkdirSync(linksDir, { recursive: true });
+    fs.writeFileSync(path.join(linksDir, 'ISSUE-118-links.json'), JSON.stringify({ P1: { format: 1, code: 'P1', issueRef: 'ISSUE-118', taskId: 'task-c', digest: planDigest, createdAt: new Date(Date.now() - 5000).toISOString() } }), 'utf8');
+    const cli = stubMultica(root, [{ id: 'cmt-ref', author_id: 'member-1', author_type: 'member', content: '@Mika不要 批准 P1', revision: 1, created_at: new Date().toISOString() }]);
+    const res = await runCli(
+      ['remix', 'confirm', '--repo', repoDir, '--plan-file', planFile, '--issue', 'ISSUE-118', '--approver', 'member-1', '--task', 'task-c', '--json'],
+      { env: { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'member-1', MULTICA_CLI_PATH: cli } },
+    );
+    assert.equal(res.exitCode, 28, res.stderr);
+    assert.match(res.stderr, /APPROVAL_COMMENT_NOT_FOUND/);
+    const ledgerDir = path.join(homeDir, 'consumed-credentials');
+    assert.equal(fs.existsSync(ledgerDir) ? fs.readdirSync(ledgerDir).length : 0, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('B6 remix confirm (direct): valid member approval succeeds and consumes ledger once', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-b6-conf-ok-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify({ approval: { mode: 'direct' } }), 'utf8');
+    const planDigest = '1'.repeat(64);
+    const planFile = path.join(root, 'plan.json');
+    fs.writeFileSync(planFile, JSON.stringify({ format: 1, projectId: 'proj-c', planId: 'plan-c', planDigest, baseRef: 'a'.repeat(40), blockers: [], decisions: [], selections: [] }), 'utf8');
+    const linksDir = path.join(homeDir, 'approval-codes');
+    fs.mkdirSync(linksDir, { recursive: true });
+    fs.writeFileSync(path.join(linksDir, 'ISSUE-118-links.json'), JSON.stringify({ P1: { format: 1, code: 'P1', issueRef: 'ISSUE-118', taskId: 'task-c', digest: planDigest, createdAt: new Date(Date.now() - 5000).toISOString() } }), 'utf8');
+    const cli = stubMultica(root, [{ id: 'cmt-ok', author_id: 'member-1', author_type: 'member', content: '批准 P1', revision: 1, created_at: new Date().toISOString() }]);
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'member-1', MULTICA_CLI_PATH: cli };
+    const r1 = await runCli(['remix', 'confirm', '--repo', repoDir, '--plan-file', planFile, '--issue', 'ISSUE-118', '--approver', 'member-1', '--task', 'task-c', '--json'], { env });
+    assert.equal(r1.exitCode, 0, r1.stderr);
+    assert.equal(fs.readdirSync(path.join(homeDir, 'consumed-credentials')).length, 1);
+
+    const r2 = await runCli(['remix', 'confirm', '--repo', repoDir, '--plan-file', planFile, '--issue', 'ISSUE-118', '--approver', 'member-1', '--task', 'task-c', '--json'], { env });
+    assert.equal(r2.exitCode, 28, r2.stderr);
+    assert.match(r2.stderr, /APPROVAL_ALREADY_CONSUMED/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('B6 remix confirm (issuer): omitting --credential-file fails with MANAGED_FLAG_REQUIRED', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-b6-conf-iss-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  try {
+    const planFile = path.join(root, 'plan.json');
+    fs.writeFileSync(planFile, JSON.stringify({ format: 1, projectId: 'proj-c', planId: 'plan-c', planDigest: '2'.repeat(64), baseRef: 'a'.repeat(40), items: [] }), 'utf8');
+    const res = await runCli(
+      ['remix', 'confirm', '--repo', repoDir, '--plan-file', planFile, '--issue', 'ISSUE-118', '--approver', 'member-1', '--task', 'task-c', '--json'],
+      { env: { ...process.env, VIDEOFLOW_HOME: homeDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'member-1' } },
+    );
+    assert.equal(res.exitCode, 28, res.stderr);
+    assert.match(res.stderr, /MANAGED_FLAG_REQUIRED/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
