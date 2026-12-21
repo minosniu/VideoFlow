@@ -38,6 +38,9 @@ function setupReleaseCreateCase(c: (typeof CASES)[number], managed: boolean) {
   fs.mkdirSync(path.join(homeDir, 'approval-codes'), { recursive: true });
   fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
   fs.mkdirSync(path.join(repoDir, 'videoflow', 'remixes', 'plan-rc', 'results'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'authorizations'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'changes'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'candidates'), { recursive: true });
 
   execFileSync('git', ['init', '-b', 'attempt/att-ok'], { cwd: repoDir });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
@@ -45,8 +48,49 @@ function setupReleaseCreateCase(c: (typeof CASES)[number], managed: boolean) {
   const finalBytes = Buffer.from(`bytes-${c.name}`);
   const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
   fs.writeFileSync(path.join(repoDir, 'exports', 'final.mp4'), finalBytes);
-  const ckptBefore = JSON.stringify({ stage: 'publish', status: 'awaiting_human', human_approved: false });
+  const ckptBefore = JSON.stringify({ stage: 'publish', status: 'completed', human_approved: true });
   fs.writeFileSync(path.join(repoDir, 'checkpoint_publish.json'), ckptBefore, 'utf8');
+  fs.writeFileSync(
+    path.join(repoDir, 'decision_log.json'),
+    JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(repoDir, 'videoflow', 'authorizations', 'auth-001.json'),
+    JSON.stringify({
+      format: 1,
+      authorizationId: 'auth-001',
+      projectId: 'proj-rc',
+      issueRef: 'ISSUE-118',
+      scope: ['release', 'publish'],
+      budgetUsd: 100,
+      planVersion: '1',
+      providers: ['local'],
+      localRelease: true,
+      externalPublish: false,
+      createdAt: new Date().toISOString(),
+      authorizedBy: 'member-1',
+      authorizedAt: new Date().toISOString(),
+    }),
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(repoDir, 'videoflow', 'changes', 'chg-rc.json'),
+    JSON.stringify({
+      format: 1,
+      projectId: 'proj-rc',
+      changeId: 'chg-rc',
+      attemptId: 'att-ok',
+      requestId: 'req-chg-rc',
+      baseRef: 'attempt/att-ok',
+      summary: 'rc matrix change',
+      touchedStages: ['publish'],
+      reusableStages: [],
+      todo: [],
+      createdAt: new Date().toISOString(),
+    }),
+    'utf8',
+  );
   if (c.plan) {
     fs.writeFileSync(path.join(repoDir, 'videoflow', 'remixes', 'plan-rc.json'), JSON.stringify(c.plan), 'utf8');
   }
@@ -54,13 +98,29 @@ function setupReleaseCreateCase(c: (typeof CASES)[number], managed: boolean) {
   execFileSync('git', ['add', '.'], { cwd: repoDir });
   execFileSync('git', ['commit', '-m', `init ${c.name}`], { cwd: repoDir });
   const snapshotSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+  fs.writeFileSync(
+    path.join(repoDir, 'videoflow', 'candidates', 'C1.json'),
+    JSON.stringify({
+      format: 1,
+      candidate: 'C1',
+      issue: 'ISSUE-118',
+      taskId: 'task-rc',
+      attemptId: 'att-ok',
+      changeId: 'chg-rc',
+      snapshotSha,
+      finalPath: 'exports/final.mp4',
+      finalSha256,
+      resultId: 'res-rc',
+    }),
+    'utf8',
+  );
 
   const approvalFile = path.join(root, 'approval.json');
   fs.writeFileSync(
     approvalFile,
     JSON.stringify({
       projectId: 'proj-rc',
-      approvalRef: 'apr-rc',
+      approvalRef: 'auth-001',
       snapshotSha,
       finalSha256,
       approver: 'member-1',
