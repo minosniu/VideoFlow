@@ -72,6 +72,9 @@ import {
   type RemixResultEntry,
 } from './remix/index.js';
 import { importEvidence } from './remix/evidence-import.js';
+import { runPipelinePrepare } from './pipeline/prepare.js';
+import { runPipelineRelease } from './pipeline/release.js';
+import { toErrorJson } from './errors.js';
 import { startLocalServer } from './service/server.js';
 import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
 import { diffSnapshots } from './relations/diff.js';
@@ -253,6 +256,7 @@ interface ParsedCli {
     authorizedAuthors?: string;
     candidate?: string;
     credentialFile?: string;
+    approvalComment?: string;
     finalPath?: string;
     finalSha256?: string;
     dest?: string;
@@ -352,6 +356,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--authorized-authors': 'authorizedAuthors',
       '--candidate': 'candidate',
       '--credential-file': 'credentialFile',
+      '--approval-comment': 'approvalComment',
       '--final-path': 'finalPath',
       '--final-sha256': 'finalSha256',
       '--dest': 'dest',
@@ -1767,6 +1772,41 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       );
     }
 
+    if (parsed.command === 'pipeline') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      if (parsed.subcommand === 'prepare') {
+        const specPath = path.resolve(requireFlag(parsed.flags.file, '--file'));
+        const result = runPipelinePrepare({ repoDir: repo, homeDir, projectId, specPath, env });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(result) : `${result.candidate}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'release') {
+        const candidate = requireFlag(parsed.flags.candidate, '--candidate');
+        const releaseId = parsed.flags.release ?? `V-${candidate}`;
+        const approvalRef = parsed.flags.authorization ?? `${candidate}-approval`;
+        const result = runPipelineRelease({
+          repoDir: repo,
+          homeDir,
+          projectId,
+          candidate,
+          releaseId,
+          approvalRef,
+          ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(result) : `${result.tagObjectId}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError('Usage: vf pipeline prepare|release', EXIT_CODE.VALIDATION, 'VALIDATION');
+    }
+
     if (RESERVED_COMMANDS.has(parsed.command)) {
       throw new NotImplementedError(
         parsed.subcommand ? `${parsed.command} ${parsed.subcommand}` : parsed.command,
@@ -1779,11 +1819,20 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       'VALIDATION',
     );
   } catch (err) {
+    const wantsJson = argv.includes('--json');
     if (err instanceof VideoFlowError) {
-      return { exitCode: err.exitCode, stdout: '', stderr: `${err.message}\n` };
+      return {
+        exitCode: err.exitCode,
+        stdout: wantsJson ? printJson(toErrorJson(err, { step: argv[0] ?? 'cli' })) : '',
+        stderr: `${err.message}\n`,
+      };
     }
     const message = err instanceof Error ? err.message : String(err);
-    return { exitCode: 1, stdout: '', stderr: `${message}\n` };
+    return {
+      exitCode: 1,
+      stdout: wantsJson ? printJson(toErrorJson(err, { step: argv[0] ?? 'cli' })) : '',
+      stderr: `${message}\n`,
+    };
   }
 }
 
