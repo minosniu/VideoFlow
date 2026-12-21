@@ -34,3 +34,10 @@ vf receipt end --repo <project> --project <id> --file <receipt.json>
 - Apply changes strictly from a confirmed `vf remix plan` digest (`vf remix confirm` -> `vf remix apply`).
 - Do not modify untouched shots or narration segments; preserve original source release refs (`refs/videoflow/sources/<planId>/<n>`).
 - Record derived output provenance via `vf remix result` and verify with `vf trace --source`.
+
+## v0.5.3 Workflow Update
+
+- Accept handoffs with `vf remix accept --project <id> --task <id> --to production --stage <stage> --seq <n> --at <sha>`.
+- Preserve segment offsets when rebuilding subtitles, mix, and export natively via OpenMontage; record `vf receipt begin` / `vf receipt end` even at `$0`.
+- Record external ops with `vf remix op` and hand back to engineering with `vf remix handoff`.
+- Do not retry an op in `unknown` state (`EXTERNAL_OP_UNKNOWN`) without reconciling first.

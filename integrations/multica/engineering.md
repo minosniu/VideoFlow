@@ -37,3 +37,10 @@ This project uses the Default Multica workflow. Hand off by assignment or mentio
 - Remix flow: `vf remix plan --repo <dir> --file <intent.json> --json`, `vf remix confirm --repo <dir> --plan-file <plan.json> --issue <ISSUE> --json`, `vf remix apply --repo <dir> --plan-file <plan.json> --request <reqId> --json`, `vf remix result --repo <dir> --file <result.json> --json`
 - Provenance trace: `vf trace --repo <dir> --source <query> [--at <ref>] [--json]`
 - Local UI & service: `vf serve --repo <dir> [--project <id>] [--port <n>]` (binds `127.0.0.1` only)
+
+## v0.5.3 Workflow Update
+
+- Use `vf remix task-init`, `vf remix status`, `vf remix handoff`, `vf remix accept`, and `vf remix op` for persistent task/handoff tracking.
+- Allocate short codes via `vf remix code-alloc --project <id> --issue <ISSUE> --prefix <P|C>`.
+- Managed mode (`VF_MANAGED_MODE=1`) requires `--credential-file` (verified via `integrations/multica/adapter/verify-approval.mjs` with consumed state tracked under `$VIDEOFLOW_HOME/consumed-credentials/`), `VF_AUTHORIZED_AUTHORS`, `--candidate` (created via `vf remix candidate-create`), an existing change record with cleared `todo[]`, and an approved native `publish` review.
+- Use `vf remix lock-takeover` only after all parent and child writers have stopped.
