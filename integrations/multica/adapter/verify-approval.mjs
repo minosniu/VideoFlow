@@ -60,7 +60,10 @@ if (opKey !== canonicalOpKey) {
 }
 const text = String(comment.content || '').replace(/&nbsp;/gi, ' ').trim();
 const escaped = expectedCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const exactApproveRe = new RegExp(`^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)|@\\S+(?:\\s+\\S+){0,2})\\s+)*(?:批准|同意|通过|approve|approved|confirm)\\s*${escaped}[。!！.]?$`, 'i');
+const exactApproveRe = new RegExp(
+  `^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)|@VF Archivist|@[^\\s]+)\\s+)*(?:批准|同意|通过|approve|approved|confirm)\\s*${escaped}[。!！.]?$`,
+  'i',
+);
 if (!exactApproveRe.test(text)) {
   console.error(`BLOCKED APPROVAL_EXACT_MATCH_REQUIRED: comment must be exact approval for ${expectedCode}`);
   process.exit(28);

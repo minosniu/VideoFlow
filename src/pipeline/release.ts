@@ -13,6 +13,7 @@ import { assertReworkGate } from '../archive/rework.js';
 import { resolveApprovalMode } from '../config.js';
 import { BlockedError } from '../errors.js';
 import { runGit } from '../git/exec.js';
+import { resolveOpenMontagePython } from '../openmontage.js';
 import { createRelease, verifyRelease } from '../release/release.js';
 import { readReleaseRequest } from '../state/index.js';
 
@@ -43,48 +44,52 @@ export interface PipelineReleaseResult {
 
 function writePublishCheckpointDirect(
   repoDir: string,
+  projectId: string,
   commentId: string,
   authorId: string,
   env?: NodeJS.ProcessEnv,
 ): boolean {
   const ckptPath = path.join(repoDir, 'checkpoint_publish.json');
+  let existingData: Record<string, unknown> = {};
   if (fs.existsSync(ckptPath)) {
     try {
-      const existing = JSON.parse(fs.readFileSync(ckptPath, 'utf8')) as {
-        status?: string;
-        human_approved?: boolean;
-      };
-      if (existing.status === 'completed' && existing.human_approved === true) {
+      existingData = JSON.parse(fs.readFileSync(ckptPath, 'utf8')) as Record<string, unknown>;
+      if (existingData.status === 'completed' && existingData.human_approved === true) {
         return false; // no-op on rerun
       }
     } catch {
-      // overwrite invalid file only after approval verification
+      existingData = {};
     }
   }
   const omDir = (env ?? process.env).OPENMONTAGE_DIR;
-  if (omDir && fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py'))) {
-    const pyScript = [
-      'import sys, json',
-      `sys.path.insert(0, ${JSON.stringify(omDir)})`,
-      'from lib.checkpoint import write_checkpoint',
-      `write_checkpoint(${JSON.stringify(repoDir)}, "publish", status="completed", human_approved=True, metadata={"approved_by": ${JSON.stringify(authorId)}, "approval_comment_id": ${JSON.stringify(commentId)}})`,
-    ].join('\n');
-    execFileSync('python3', ['-c', pyScript], { cwd: repoDir, env: env ?? process.env, stdio: 'pipe' });
-    return true;
+  if (!omDir || !fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py'))) {
+    throw new BlockedError(
+      'OPENMONTAGE_DIR_MISSING',
+      ['OPENMONTAGE_DIR'],
+      'BLOCKED OPENMONTAGE_DIR_MISSING: direct-mode publish checkpoint promotion requires OPENMONTAGE_DIR with lib/checkpoint.py',
+    );
   }
-  const existingData = fs.existsSync(ckptPath)
-    ? (JSON.parse(fs.readFileSync(ckptPath, 'utf8')) as Record<string, unknown>)
-    : {};
-  const updated = {
-    ...existingData,
-    stage: 'publish',
-    status: 'completed',
-    human_approved: true,
-    approved_by: authorId,
-    approval_comment_id: commentId,
-    approved_at: new Date().toISOString(),
-  };
-  fs.writeFileSync(ckptPath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+  const pyBin = resolveOpenMontagePython(omDir);
+  if (!pyBin) {
+    throw new BlockedError(
+      'OPENMONTAGE_PYTHON_MISSING',
+      [omDir],
+      `BLOCKED OPENMONTAGE_PYTHON_MISSING: could not resolve OpenMontage Python under ${omDir}`,
+    );
+  }
+  const existingArtifacts =
+    existingData.artifacts && typeof existingData.artifacts === 'object'
+      ? existingData.artifacts
+      : {};
+  const pyScript = [
+    'import sys, json',
+    `sys.path.insert(0, ${JSON.stringify(omDir)})`,
+    'from lib.checkpoint import write_checkpoint',
+    `artifacts = json.loads(${JSON.stringify(JSON.stringify(existingArtifacts))})`,
+    `meta = {"approved_by": ${JSON.stringify(authorId)}, "approval_comment_id": ${JSON.stringify(commentId)}}`,
+    `write_checkpoint(${JSON.stringify(repoDir)}, ${JSON.stringify(projectId)}, "publish", "completed", artifacts, human_approved=True, metadata=meta)`,
+  ].join('\n');
+  execFileSync(pyBin, ['-c', pyScript], { cwd: repoDir, env: env ?? process.env, stdio: 'pipe' });
   return true;
 }
 
@@ -196,6 +201,7 @@ export function runPipelineRelease(options: {
   // D1: only in direct mode, promote publish checkpoint after verified approval
   const checkpointPromoted = writePublishCheckpointDirect(
     options.repoDir,
+    options.projectId,
     verified.commentId,
     verified.authorId,
     options.env,

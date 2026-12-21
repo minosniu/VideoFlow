@@ -215,9 +215,12 @@ export function matchApprovalComment(content: string, code: string): boolean {
   }
   const normalized = content.replace(/&nbsp;/gi, ' ').trim();
   const escapedCode = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Allow optional leading mention tokens (including spaces like "@VF Archivist 批准P1")
-  // followed by exact "批准<code>" at the end of the comment.
-  const re = new RegExp(`^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)|@\\S+(?:\\s+\\S+){0,2})\\s+)*批准\\s*${escapedCode}$`, 'i');
+  // Strip ONLY Multica mention links, known multi-word agent names ("@VF Archivist"),
+  // or single-token "@name". Never allow arbitrary words between @mention and "批准".
+  const re = new RegExp(
+    `^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)|@VF Archivist|@[^\\s]+)\\s+)*批准\\s*${escapedCode}$`,
+    'i',
+  );
   return re.test(normalized);
 }
 
