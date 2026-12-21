@@ -448,6 +448,14 @@ test('B5 CLI happy path: missing receipt -> repair -> prepare succeeds -> rerun 
     assert.equal(r3.snapshotSha, r2.snapshotSha);
     const taskAfter = JSON.parse(fs.readFileSync(taskFile, 'utf8')) as { handoffSeq: number };
     assert.equal(taskAfter.handoffSeq, 2);
+
+    // 4. Unrelated receipt file under another runId must be rejected by archive/worktree checks
+    const otherRunDir = path.join(repoDir, 'videoflow', 'receipts', 'other-unrelated-run');
+    fs.mkdirSync(otherRunDir, { recursive: true });
+    fs.writeFileSync(path.join(otherRunDir, 'stray.json'), '{}', 'utf8');
+    const stray = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'], { env });
+    assert.equal(stray.exitCode, 28, stray.stderr);
+    assert.match(stray.stderr, /WORKTREE_DIRTY|UNKNOWN_FILE/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

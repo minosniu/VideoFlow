@@ -203,7 +203,8 @@ export function runPipelinePrepare(options: {
     completed.push('remix_result');
   }
 
-  // B5: Verify clean worktree apart from videoflow/candidates/ and checkpoint/history metadata
+  // B5: Verify clean worktree apart from videoflow/candidates/, this handoff's receipts, and checkpoint/history metadata
+  const allowedReceiptPrefixes = spec.stages.map((s) => `videoflow/receipts/${s.runId}/`);
   const dirty = unexpectedChanges(options.repoDir, new Set<string>(), options.env).filter(
     (rel) =>
       rel !== 'decision_log.json' &&
@@ -211,7 +212,7 @@ export function runPipelinePrepare(options: {
       !(rel.startsWith('checkpoint_') && rel.endsWith('.json')) &&
       !rel.startsWith('history/') &&
       !rel.startsWith('videoflow/candidates/') &&
-      !rel.startsWith('videoflow/receipts/'),
+      !allowedReceiptPrefixes.some((prefix) => rel.startsWith(prefix)),
   );
   if (dirty.length > 0) {
     throw new BlockedError(
