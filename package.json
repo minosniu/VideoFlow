@@ -1,6 +1,6 @@
 {
   "name": "videoflow",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "description": "Deterministic Git snapshot, provenance, and query tool for OpenMontage video projects",
   "type": "module",
   "engines": {

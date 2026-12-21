@@ -43,6 +43,11 @@ import { createRelease, verifyRelease } from './release/index.js';
 import { restoreCheck, restoreRelease } from './release/restore.js';
 import { measureCoverage } from './relations/coverage.js';
 import { listAssets, tracePath, type AssetRelationFilter } from './relations/query.js';
+import {
+  buildReleaseGraph,
+  formatReleaseGraphDiagnostics,
+  formatReleaseGraphMermaid,
+} from './relations/release-graph.js';
 import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
 import { listSnapshots, resolveParentSha } from './git/snapshots.js';
 import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
@@ -185,7 +190,7 @@ Usage:
   vf change begin --repo <ws> --project <id> --attempt <id> --change <id> --task <id> --plan-file <file> [--json]
   vf rework next --repo <ws> --change <id> [--json]
   vf rework reverify --repo <ws> --project <id> --change <id> --stage <stage> --evidence <text> [--json]
-  vf releases --repo <project> --project <id> [--json]
+  vf releases --repo <project> --project <id> [--mermaid] [--json]
   vf attempts --project <id> [--json]
   vf diff --repo <project> --project <id> --from <Vn|sha> --to <Vn|sha> [--json]
   vf trace --repo <project> --at <snapshotSha|V1> --path <rel> [--json]
@@ -232,6 +237,7 @@ interface ParsedCli {
     help: boolean;
     version: boolean;
     json: boolean;
+    mermaid?: boolean;
     repo?: string;
     fixture?: string;
     file?: string;
@@ -317,6 +323,10 @@ export function parseArgs(argv: string[]): ParsedCli {
     }
     if (arg === '--json') {
       flags.json = true;
+      continue;
+    }
+    if (arg === '--mermaid') {
+      flags.mermaid = true;
       continue;
     }
     if (arg === '--allow-v1') {
@@ -1123,8 +1133,21 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
     }
 
     if (parsed.command === 'releases') {
+      const repoDir = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      if (parsed.flags.mermaid) {
+        if (parsed.flags.json) {
+          throw new VideoFlowError('--mermaid cannot be combined with --json.', EXIT_CODE.VALIDATION, 'VALIDATION');
+        }
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const graph = buildReleaseGraph({ repoDir, projectId, env });
+        return {
+          exitCode: 0,
+          stdout: formatReleaseGraphMermaid(graph),
+          stderr: formatReleaseGraphDiagnostics(graph),
+        };
+      }
       const result = listReleases({
-        repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
+        repoDir,
         projectId: parsed.flags.project ?? 'unknown',
         env,
       });
