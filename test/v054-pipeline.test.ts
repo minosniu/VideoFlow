@@ -461,6 +461,71 @@ test('B5 CLI happy path: missing receipt -> repair -> prepare succeeds -> rerun 
   }
 });
 
+test('B8 cross-command: code-alloc --plan-file -> prepare -> prepare rerun -> code-alloc yields C1, C2, C2, C3 and preserves C1 planDigest', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-b8-seq-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'artifacts'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'authorizations'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'receipts', 'run-b8'), { recursive: true });
+  try {
+    execFileSync('git', ['init', '-b', 'attempt/att-b8'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'install', '--local'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'track', '*.mp4'], { cwd: repoDir });
+
+    const finalRel = 'exports/final.mp4';
+    const finalBytes = Buffer.from('b8-mp4-bytes');
+    const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
+    fs.writeFileSync(path.join(repoDir, finalRel), finalBytes);
+    fs.writeFileSync(path.join(repoDir, 'artifacts', 'publish_log.json'), JSON.stringify({ version: '1.0', entries: [{ platform: 'local', status: 'exported', export_path: 'exports', timestamp: '2026-12-21T00:00:00Z' }] }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'decision_log.json'), JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'checkpoint_publish.json'), JSON.stringify({ stage: 'publish', status: 'completed', human_approved: true }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'videoflow', 'authorizations', 'auth-b8.json'), JSON.stringify({ format: 1, authorizationId: 'auth-b8', projectId: 'proj-b8', issueRef: 'ISSUE-118', scope: ['release', 'publish'], authorizedBy: 'member-1', authorizedAt: new Date().toISOString(), planVersion: '1', providers: ['local'], localRelease: true, externalPublish: false, createdAt: new Date().toISOString(), budgetUsd: 100 }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'videoflow', 'receipts', 'run-b8', 'r1.json'), JSON.stringify({ format: 1, projectId: 'proj-b8', runId: 'run-b8', opId: 'op-1', provider: 'local', tool: 'ffmpeg', status: 'succeeded', inputs: [], outputs: [{ path: finalRel, contentId: `sha256:${finalSha256}` }] }), 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init b8'], { cwd: repoDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+
+    const planDigest = '9'.repeat(64);
+    const planFile = path.join(root, 'plan.json');
+    fs.writeFileSync(planFile, JSON.stringify({ planId: 'plan-b8', planDigest }), 'utf8');
+    const specPath = path.join(root, 'handoff.json');
+    fs.writeFileSync(specPath, JSON.stringify({ format: 1, projectId: 'proj-b8', issue: 'ISSUE-118', taskId: 'task-b8', attemptId: 'att-b8', changeId: 'chg-b8', authorizationId: 'auth-b8', seq: 1, baseSha, finalPath: finalRel, stages: [{ stage: 'publish', runId: 'run-b8', files: [{ path: finalRel, sha256: finalSha256 }] }] }), 'utf8');
+
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir };
+
+    // 1. code-alloc --plan-file -> C1
+    const s1 = await runCli(['remix', 'code-alloc', '--repo', repoDir, '--project', 'proj-b8', '--issue', 'ISSUE-118', '--prefix', 'C', '--task', 'task-b8', '--plan-file', planFile, '--json'], { env });
+    assert.equal(s1.exitCode, 0, s1.stderr);
+    const c1 = (JSON.parse(s1.stdout) as { code: string }).code;
+
+    // 2. pipeline prepare -> C2
+    const s2 = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b8', '--file', specPath, '--json'], { env });
+    assert.equal(s2.exitCode, 0, s2.stderr);
+    const c2a = (JSON.parse(s2.stdout) as { candidate: string }).candidate;
+
+    // 3. same handoff pipeline prepare rerun -> C2
+    const s3 = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b8', '--file', specPath, '--json'], { env });
+    assert.equal(s3.exitCode, 0, s3.stderr);
+    const c2b = (JSON.parse(s3.stdout) as { candidate: string }).candidate;
+
+    // 4. code-alloc -> C3
+    const s4 = await runCli(['remix', 'code-alloc', '--repo', repoDir, '--project', 'proj-b8', '--issue', 'ISSUE-118', '--prefix', 'C', '--task', 'task-b8', '--json'], { env });
+    assert.equal(s4.exitCode, 0, s4.stderr);
+    const c3 = (JSON.parse(s4.stdout) as { code: string }).code;
+
+    assert.deepEqual([c1, c2a, c2b, c3], ['C1', 'C2', 'C2', 'C3']);
+    const links = JSON.parse(fs.readFileSync(path.join(homeDir, 'approval-codes', 'ISSUE-118-links.json'), 'utf8')) as Record<string, { digest: string }>;
+    assert.equal(links.C1?.digest, planDigest);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('B5 managed E2E: VF_MANAGED_MODE=1 prepare -> member approval -> default pipeline release -> idempotent retry', async () => {
   const omDir = process.env.OPENMONTAGE_DIR ?? '/Users/labuser/VideoFlowProjects/OpenMontage';
   const hasLiveOm = fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py'));
