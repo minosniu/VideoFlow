@@ -891,7 +891,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
               'BLOCKED',
             );
           }
-          verifyApprovalCredential({
+          const verifiedCred = verifyApprovalCredential({
             credentialPath: pendingCredentialPath,
             authorizedAuthors: authors,
             issueRef,
@@ -900,6 +900,16 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             digest: snapshotSha,
             opKey: `${taskId}:pre_tag:${snapshotSha}`,
             ledgerDir: homeDir,
+          });
+          // B9: claim comment BEFORE tagging so a reused comment can never create a tag
+          const { claimApprovalComment } = await import('./archive/approval.js');
+          claimApprovalComment({
+            ledgerDir: homeDir,
+            commentId: verifiedCred.commentId,
+            issueRef: verifiedCred.issueRef,
+            taskId: verifiedCred.taskId,
+            code: verifiedCred.code,
+            digest: verifiedCred.digest,
           });
         }
         const approval = parsed.flags.approvalFile

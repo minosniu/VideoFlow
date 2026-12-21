@@ -47,6 +47,13 @@ export function runPipelinePrepare(options: {
   }
 
   let currentBaseSha = headSha(options.repoDir, options.env);
+  if (spec.baseSha !== currentBaseSha) {
+    throw new BlockedError(
+      'BASE_DRIFT',
+      [spec.baseSha, currentBaseSha],
+      `BLOCKED BASE_DRIFT: handoff baseSha ${spec.baseSha} does not match HEAD ${currentBaseSha}`,
+    );
+  }
   for (let i = 0; i < spec.stages.length; i += 1) {
     const stageEntry = spec.stages[i]!;
     const pendingPaths = spec.stages

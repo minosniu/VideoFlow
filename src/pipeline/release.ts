@@ -13,6 +13,7 @@ import { assertReworkGate } from '../archive/rework.js';
 import { resolveApprovalMode } from '../config.js';
 import { BlockedError } from '../errors.js';
 import { runGit } from '../git/exec.js';
+import { listTree } from '../git/repo.js';
 import { resolveOpenMontagePython } from '../openmontage.js';
 import { createRelease, verifyRelease } from '../release/release.js';
 import { readReleaseRequest } from '../state/index.js';
@@ -165,7 +166,7 @@ export function runPipelineRelease(options: {
     }
   }
 
-  // B4: Enforce managed release gates (change record + rework gate) before consuming approval
+  // B4: Enforce managed release gates (change record + rework gate + remix result) before consuming approval
   const managed = (options.env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
   if (managed) {
     if (!readChangeRecord(options.repoDir, cand.changeId)) {
@@ -176,6 +177,17 @@ export function runPipelineRelease(options: {
       );
     }
     assertReworkGate({ repoDir: options.repoDir, changeId: cand.changeId, stage: 'release' });
+    const snapshotTree = listTree(options.repoDir, cand.snapshotSha, options.env);
+    const hasResult = snapshotTree.some(
+      (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${cand.resultId}.json`),
+    );
+    if (!hasResult) {
+      throw new BlockedError(
+        'REMIX_RESULT_NOT_FOUND',
+        [cand.resultId],
+        `BLOCKED REMIX_RESULT_NOT_FOUND: remix result ${cand.resultId} not found in snapshot ${cand.snapshotSha}`,
+      );
+    }
   }
 
   const verified = verifyDirectApproval({
@@ -202,8 +214,25 @@ export function runPipelineRelease(options: {
     opKey: approvalOpKey(cand.taskId, 'pre_tag', cand.snapshotSha),
   };
 
-  reserveApprovalLedgerEntry({ ledgerDir: options.homeDir, credential: ckptCred, requestId });
-  reserveApprovalLedgerEntry({ ledgerDir: options.homeDir, credential: preTagCred, requestId });
+  const reserveOrResumeSameRequest = (cred: ApprovalCredential): void => {
+    try {
+      reserveApprovalLedgerEntry({ ledgerDir: options.homeDir, credential: cred, requestId });
+    } catch (err) {
+      if (err instanceof BlockedError && err.reasonCode === 'APPROVAL_ALREADY_CONSUMED') {
+        const safeKey = cred.opKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const ledgerFile = path.join(options.homeDir, 'consumed-credentials', `${safeKey}.json`);
+        if (fs.existsSync(ledgerFile)) {
+          const entry = JSON.parse(fs.readFileSync(ledgerFile, 'utf8')) as { requestId?: string };
+          if (entry.requestId === requestId) {
+            return; // B3: retry of the same request resumes its own consumed checkpoint entry
+          }
+        }
+      }
+      throw err;
+    }
+  };
+  reserveOrResumeSameRequest(ckptCred);
+  reserveOrResumeSameRequest(preTagCred);
   completed.push('reserve_ledger');
 
   // D1: only in direct mode, promote publish checkpoint after verified approval
