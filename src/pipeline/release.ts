@@ -182,6 +182,10 @@ export function runPipelineRelease(options: {
 
   // B4: Enforce managed release gates (change record + rework gate + remix result) before consuming approval
   const managed = (options.env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
+  const snapshotTree = listTree(options.repoDir, cand.snapshotSha, options.env);
+  const matchedResultPath = snapshotTree.find(
+    (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${cand.resultId}.json`),
+  );
   if (managed) {
     if (!readChangeRecord(options.repoDir, cand.changeId)) {
       throw new BlockedError(
@@ -191,10 +195,6 @@ export function runPipelineRelease(options: {
       );
     }
     assertReworkGate({ repoDir: options.repoDir, changeId: cand.changeId, stage: 'release' });
-    const snapshotTree = listTree(options.repoDir, cand.snapshotSha, options.env);
-    const matchedResultPath = snapshotTree.find(
-      (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${cand.resultId}.json`),
-    );
     if (!matchedResultPath) {
       throw new BlockedError(
         'REMIX_RESULT_NOT_FOUND',
@@ -202,7 +202,19 @@ export function runPipelineRelease(options: {
         `BLOCKED REMIX_RESULT_NOT_FOUND: remix result ${cand.resultId} not found in snapshot ${cand.snapshotSha}`,
       );
     }
-    // Item 3: Reject cross-attempt remix plans just like release create
+  }
+  if (matchedResultPath) {
+    // Item 3: Reject cross-attempt remix result OR remix plan before approval/checkpoint/tag (managed and direct/default)
+    const resultRec = JSON.parse(showFileAt(options.repoDir, cand.snapshotSha, matchedResultPath, options.env)) as {
+      attemptId?: string;
+    };
+    if (resultRec.attemptId && resultRec.attemptId !== cand.attemptId) {
+      throw new BlockedError(
+        'REMIX_ATTEMPT_MISMATCH',
+        [resultRec.attemptId, cand.attemptId],
+        `BLOCKED REMIX_ATTEMPT_MISMATCH: remix result ${matchedResultPath} belongs to attempt ${resultRec.attemptId}, expected ${cand.attemptId}`,
+      );
+    }
     const planIdFromResult = matchedResultPath.split('/')[2];
     const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
     if (snapshotTree.includes(remixRecPath)) {

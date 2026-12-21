@@ -205,7 +205,7 @@ test('R4-2: prepare rerun with result in handoff.json succeeds without BASE_DRIF
   }
 });
 
-test('R4-3: pipeline release rejects cross-attempt remix plan with REMIX_ATTEMPT_MISMATCH', async () => {
+test('R4-3: pipeline release rejects cross-attempt remix plan and cross-attempt remix result with REMIX_ATTEMPT_MISMATCH', async () => {
   const ctx = initPreparedRepo('vf-r4-3-', {
     projectId: 'proj-r4-3',
     taskId: 'task-r4-3',
@@ -222,32 +222,35 @@ test('R4-3: pipeline release rejects cross-attempt remix plan with REMIX_ATTEMPT
     assert.equal(prep.exitCode, 0, prep.stderr);
     const prepJson = JSON.parse(prep.stdout) as { candidate: string; snapshotSha: string };
 
-    // Write a remix plan belonging to a DIFFERENT attemptId
-    const planDir = path.join(ctx.repoDir, 'videoflow', 'remix-plans');
-    fs.mkdirSync(planDir, { recursive: true });
+    // Commit both cross-attempt cases into a new snapshot commit
+    const remixDir = path.join(ctx.repoDir, 'videoflow', 'remixes');
+    fs.mkdirSync(path.join(remixDir, 'plan-cross', 'results'), { recursive: true });
+    fs.mkdirSync(path.join(remixDir, 'plan-ok', 'results'), { recursive: true });
+    // Case A: plan belongs to att-OTHER, result belongs to att-r4-3
     fs.writeFileSync(
-      path.join(planDir, 'plan-cross.json'),
-      JSON.stringify({
-        format: 1,
-        planId: 'plan-cross',
-        projectId: 'proj-r4-3',
-        taskId: 'task-r4-3',
-        attemptId: 'att-OTHER',
-        confirmed: true,
-        ops: [],
-      }),
+      path.join(remixDir, 'plan-cross.json'),
+      JSON.stringify({ format: 1, planId: 'plan-cross', attemptId: 'att-OTHER', planDigest: 'sha256:aaa' }),
       'utf8',
     );
-    // Also overwrite candidate's result record to reference plan-cross under att-OTHER
-    const remixResultsDir = path.join(ctx.homeDir, 'projects', 'proj-r4-3', 'remix-results');
-    if (fs.existsSync(remixResultsDir)) {
-      for (const f of fs.readdirSync(remixResultsDir)) {
-        const p = path.join(remixResultsDir, f);
-        const rec = JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>;
-        rec.attemptId = 'att-OTHER';
-        fs.writeFileSync(p, JSON.stringify(rec, null, 2), 'utf8');
-      }
-    }
+    fs.writeFileSync(
+      path.join(remixDir, 'plan-cross', 'results', 'res-cross.json'),
+      JSON.stringify({ format: 1, planId: 'plan-cross', resultId: 'res-cross', attemptId: 'att-r4-3', entries: [] }),
+      'utf8',
+    );
+    // Case B: plan belongs to att-r4-3, result belongs to att-OTHER
+    fs.writeFileSync(
+      path.join(remixDir, 'plan-ok.json'),
+      JSON.stringify({ format: 1, planId: 'plan-ok', attemptId: 'att-r4-3', planDigest: 'sha256:bbb' }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(remixDir, 'plan-ok', 'results', 'res-other.json'),
+      JSON.stringify({ format: 1, planId: 'plan-ok', resultId: 'res-other', attemptId: 'att-OTHER', entries: [] }),
+      'utf8',
+    );
+    execFileSync('git', ['add', 'videoflow/remixes'], { cwd: ctx.repoDir });
+    execFileSync('git', ['commit', '-m', 'add cross-attempt remix fixtures'], { cwd: ctx.repoDir });
+    const crossSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ctx.repoDir, encoding: 'utf8' }).trim();
 
     fs.writeFileSync(
       path.join(ctx.homeDir, 'config.json'),
@@ -265,32 +268,39 @@ EOF
 `,
       { mode: 0o755 },
     );
-    const rel = await runCli(
-      [
-        'pipeline',
-        'release',
-        '--repo',
-        ctx.repoDir,
-        '--project',
-        'proj-r4-3',
-        '--candidate',
-        prepJson.candidate,
-        '--json',
-      ],
-      {
-        env: {
-          ...process.env,
-          VIDEOFLOW_HOME: ctx.homeDir,
-          VF_APPROVAL_MODE: 'direct',
-          VF_AUTHORIZED_AUTHORS: 'member-1',
-          MULTICA_CLI_PATH: stubMultica,
-        },
-      },
-    );
-    assert.notEqual(rel.exitCode, 0, 'expected cross-attempt release to fail');
-    assert.match(rel.stderr + rel.stdout, /REMIX_ATTEMPT_MISMATCH/);
-    const tags = execFileSync('git', ['tag', '--list'], { cwd: ctx.repoDir, encoding: 'utf8' }).trim();
-    assert.equal(tags, '', `expected no release tag on REMIX_ATTEMPT_MISMATCH, got: ${tags}`);
+    const env = {
+      ...process.env,
+      VIDEOFLOW_HOME: ctx.homeDir,
+      VF_APPROVAL_MODE: 'direct',
+      VF_AUTHORIZED_AUTHORS: 'member-1',
+      MULTICA_CLI_PATH: stubMultica,
+    };
+    const linksPath = path.join(ctx.homeDir, 'approval-codes', 'ISSUE-118-links.json');
+    const links = JSON.parse(fs.readFileSync(linksPath, 'utf8')) as Record<string, Record<string, unknown>>;
+    links[prepJson.candidate] = { ...links[prepJson.candidate], digest: crossSha };
+    fs.writeFileSync(linksPath, JSON.stringify(links, null, 2), 'utf8');
+
+    const candPath = path.join(ctx.repoDir, 'videoflow', 'candidates', `${prepJson.candidate}.json`);
+    const baseCand = JSON.parse(fs.readFileSync(candPath, 'utf8')) as Record<string, unknown>;
+
+    for (const [label, resultId] of [
+      ['plan-cross', 'res-cross'],
+      ['result-cross', 'res-other'],
+    ] as const) {
+      fs.writeFileSync(
+        candPath,
+        JSON.stringify({ ...baseCand, snapshotSha: crossSha, resultId }, null, 2),
+        'utf8',
+      );
+      const rel = await runCli(
+        ['pipeline', 'release', '--repo', ctx.repoDir, '--project', 'proj-r4-3', '--candidate', prepJson.candidate, '--json'],
+        { env },
+      );
+      assert.notEqual(rel.exitCode, 0, `${label}: expected cross-attempt release to fail`);
+      assert.match(rel.stderr + rel.stdout, /REMIX_ATTEMPT_MISMATCH/, `${label}: wrong error`);
+      const tags = execFileSync('git', ['tag', '--list'], { cwd: ctx.repoDir, encoding: 'utf8' }).trim();
+      assert.equal(tags, '', `${label}: expected no release tag, got ${tags}`);
+    }
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }
