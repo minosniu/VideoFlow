@@ -132,11 +132,17 @@ export function runPipelineRelease(options: {
 
   const candPath = path.join(options.repoDir, 'videoflow', 'candidates', `${options.candidate}.json`);
   if (!fs.existsSync(candPath)) {
-    throw new BlockedError('CANDIDATE_NOT_FOUND', [options.candidate], `BLOCKED CANDIDATE_NOT_FOUND: ${options.candidate}`);
+    throw attachPipelineContext(
+      new BlockedError('CANDIDATE_NOT_FOUND', [options.candidate], `BLOCKED CANDIDATE_NOT_FOUND: ${options.candidate}`),
+      { step: 'load_candidate', completed: [...completed] },
+    );
   }
   const cand = JSON.parse(fs.readFileSync(candPath, 'utf8')) as CandidateRecord;
   if (cand.invalidated) {
-    throw new BlockedError('CANDIDATE_INVALIDATED', [options.candidate], `BLOCKED CANDIDATE_INVALIDATED: ${options.candidate}`);
+    throw attachPipelineContext(
+      new BlockedError('CANDIDATE_INVALIDATED', [options.candidate], `BLOCKED CANDIDATE_INVALIDATED: ${options.candidate}`),
+      { step: 'load_candidate', completed: [...completed] },
+    );
   }
   completed.push('load_candidate');
 

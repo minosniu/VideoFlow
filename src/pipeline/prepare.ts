@@ -43,7 +43,11 @@ export function runPipelinePrepare(options: {
 }): PipelinePrepareResult {
   const completed: string[] = [];
   let spec: HandoffSpec;
-  spec = loadAndValidateHandoffSpec({ specPath: options.specPath, repoDir: options.repoDir });
+  try {
+    spec = loadAndValidateHandoffSpec({ specPath: options.specPath, repoDir: options.repoDir });
+  } catch (err) {
+    throw attachPipelineContext(err, { step: 'validate_spec', completed: [...completed] });
+  }
   completed.push('validate_spec');
 
   if (spec.projectId !== options.projectId) {
