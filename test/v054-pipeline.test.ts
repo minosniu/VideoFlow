@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { BlockedError, toErrorJson } from '../src/errors.js';
+import { runCli } from '../src/cli.js';
 import { loadAndValidateHandoffSpec } from '../src/pipeline/spec.js';
 
 test('toErrorJson emits structured JSON with next action', () => {
@@ -55,5 +57,48 @@ test('loadAndValidateHandoffSpec rejects unsafe paths containing $ or ~', () => 
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('B5 CLI: vf pipeline prepare rejects fake authorizationId with AUTHORIZATION_MISSING', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-b5-auth-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
+  try {
+    execFileSync('git', ['init', '-b', 'attempt/att-b5'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, 'exports', 'final.mp4'), 'bytes', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+    const specPath = path.join(root, 'handoff.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-b5',
+        issue: 'ISSUE-118',
+        taskId: 'task-b5',
+        attemptId: 'att-b5',
+        changeId: 'chg-b5',
+        authorizationId: 'fake-auth-does-not-exist',
+        seq: 1,
+        baseSha,
+        finalPath: 'exports/final.mp4',
+        stages: [{ stage: 'publish', runId: 'run-b5', files: [{ path: 'exports/final.mp4', sha256: '' }] }],
+      }),
+      'utf8',
+    );
+    const res = await runCli(
+      ['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'],
+      { env: { ...process.env, VIDEOFLOW_HOME: homeDir } },
+    );
+    assert.equal(res.exitCode, 28, res.stderr);
+    assert.match(res.stderr, /AUTHORIZATION_MISSING/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });

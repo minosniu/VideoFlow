@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { allocateApprovalShortCode, findApprovalCodeForDigest } from '../archive/approval.js';
 import { archiveStage } from '../archive/archive.js';
+import { verifyAuthorizationScope } from '../archive/native.js';
 import { assertReworkGate } from '../archive/rework.js';
 import { BlockedError, toErrorJson, type StructuredErrorJson } from '../errors.js';
 import { headSha } from '../git/index.js';
 import { assertFullCoverage } from '../relations/coverage.js';
 import { readTaskRecord } from '../state/index.js';
+import { readRemixTask } from '../state/remix-task.js';
 import { loadAndValidateHandoffSpec, type HandoffSpec } from './spec.js';
 
 export interface PipelinePrepareResult {
@@ -46,6 +48,21 @@ export function runPipelinePrepare(options: {
       `BLOCKED PROJECT_MISMATCH: handoff projectId ${spec.projectId} != ${options.projectId}`,
     );
   }
+
+  // B5: Verify authorization record exists and covers publish scope before archiving
+  verifyAuthorizationScope(options.repoDir, 'publish', spec.authorizationId);
+  completed.push('verify_authorization');
+
+  // B5/G6: Reject stale handoff seq when remix task state already recorded a newer seq
+  const remixTask = readRemixTask(options.homeDir, spec.projectId, spec.taskId);
+  if (remixTask && typeof remixTask.handoffSeq === 'number' && spec.seq < remixTask.handoffSeq) {
+    throw new BlockedError(
+      'HANDOFF_STALE',
+      [String(spec.seq), String(remixTask.handoffSeq)],
+      `BLOCKED HANDOFF_STALE: handoff seq ${spec.seq} is older than task seq ${remixTask.handoffSeq}`,
+    );
+  }
+  completed.push('verify_seq');
 
   let currentBaseSha = headSha(options.repoDir, options.env);
   const priorShas = new Set(
