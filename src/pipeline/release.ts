@@ -275,6 +275,9 @@ export function runPipelineRelease(options: {
     remixResultId: cand.resultId,
     ...(options.env ? { env: options.env } : {}),
   });
+  if ((options.env ?? process.env).VF_TEST_FAULT === 'after_tag') {
+    throw new Error('INJECTED_FAULT: crashed after tag creation before finalizing pre_tag ledger');
+  }
   finalizeApprovalLedgerEntry({ ledgerDir: options.homeDir, opKey: preTagCred.opKey });
   completed.push('release_create');
 

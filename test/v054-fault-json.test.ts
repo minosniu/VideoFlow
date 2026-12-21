@@ -216,25 +216,24 @@ test('Fault 4: crash after tagging (reserved pre_tag, tag exists) -> retry consu
     fs.writeFileSync(stubCli, `#!/usr/bin/env bash\ncat "${commentsFile}"\n`, { mode: 0o755 });
     const env = { ...process.env, VIDEOFLOW_HOME: homeDir, OPENMONTAGE_DIR: omDir, VF_AUTHORIZED_AUTHORS: 'member-1', MULTICA_CLI_PATH: stubCli };
 
-    // First run creates release tag V2 and consumes pre_tag
-    const r1 = await runCli(['pipeline', 'release', '--repo', repoDir, '--project', 'proj-f4', '--candidate', 'C1', '--json'], { env });
-    assert.equal(r1.exitCode, 0, r1.stderr);
-    const out1 = JSON.parse(r1.stdout) as { ok: boolean; releaseId: string; tagObjectId: string };
+    // First run injects crash after tagging, before finalizing pre_tag ledger
+    const r1 = await runCli(['pipeline', 'release', '--repo', repoDir, '--project', 'proj-f4', '--candidate', 'C1', '--json'], {
+      env: { ...env, VF_TEST_FAULT: 'after_tag' },
+    });
+    assert.notEqual(r1.exitCode, 0);
+    assert.match(r1.stderr, /INJECTED_FAULT/);
+    const tagBefore = execFileSync('git', ['rev-parse', 'refs/tags/V2'], { cwd: repoDir, encoding: 'utf8' }).trim();
+    assert.match(tagBefore, /^[0-9a-f]{40}$/);
     const preTagKey = `task-f4:pre_tag:${snapshotSha}`.replace(/[^a-zA-Z0-9_-]/g, '_');
     const preTagFile = path.join(homeDir, 'consumed-credentials', `${preTagKey}.json`);
-    assert.equal(JSON.parse(fs.readFileSync(preTagFile, 'utf8')).state, 'consumed');
+    assert.equal(JSON.parse(fs.readFileSync(preTagFile, 'utf8')).state, 'reserved');
 
-    // Simulate crash window: pre_tag still 'reserved' while tag already exists
-    const reservedEntry = { ...JSON.parse(fs.readFileSync(preTagFile, 'utf8')), state: 'reserved', requestId: 'task-f4-C1-release' };
-    delete reservedEntry.consumedAt;
-    fs.writeFileSync(preTagFile, JSON.stringify(reservedEntry), 'utf8');
-
-    // Retry must succeed, reuse original tagObjectId, and finalize pre_tag to consumed
+    // Retry without fault must succeed, reuse original tagObjectId, and finalize pre_tag to consumed
     const r2 = await runCli(['pipeline', 'release', '--repo', repoDir, '--project', 'proj-f4', '--candidate', 'C1', '--json'], { env });
     assert.equal(r2.exitCode, 0, r2.stderr);
     const out2 = JSON.parse(r2.stdout) as { ok: boolean; releaseId: string; tagObjectId: string; reused: boolean };
-    assert.equal(out2.releaseId, out1.releaseId);
-    assert.equal(out2.tagObjectId, out1.tagObjectId);
+    assert.equal(out2.releaseId, 'V2');
+    assert.equal(out2.tagObjectId, tagBefore);
     assert.equal(out2.reused, true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
