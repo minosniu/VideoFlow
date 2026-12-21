@@ -323,6 +323,22 @@ test('B5 CLI happy path: missing receipt -> repair -> prepare succeeds -> rerun 
     const finalBytes = Buffer.from('b5-happy-mp4-bytes');
     const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
     fs.writeFileSync(path.join(repoDir, finalRel), finalBytes);
+    fs.mkdirSync(path.join(repoDir, 'artifacts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, 'artifacts', 'publish_log.json'),
+      JSON.stringify({
+        version: '1.0',
+        entries: [
+          {
+            platform: 'local',
+            status: 'exported',
+            export_path: 'exports',
+            timestamp: '2026-12-21T00:00:00Z',
+          },
+        ],
+      }),
+      'utf8',
+    );
     fs.writeFileSync(
       path.join(repoDir, 'decision_log.json'),
       JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }),

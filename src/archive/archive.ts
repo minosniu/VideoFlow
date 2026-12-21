@@ -185,7 +185,7 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
         !(rel.startsWith('checkpoint_') && rel.endsWith('.json')) &&
         !rel.startsWith('history/') &&
         !rel.startsWith('videoflow/candidates/') &&
-        !rel.startsWith('videoflow/receipts/') &&
+        !rel.startsWith(`videoflow/receipts/${options.runId}/`) &&
         !pendingSet.has(rel),
     );
     if (unexpected.length > 0) {
