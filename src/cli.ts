@@ -746,7 +746,27 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const releaseProjectId = requireFlag(parsed.flags.project, '--project');
         const releaseRequestId = requireFlag(parsed.flags.request, '--request');
         const priorReleaseReq = managed ? readReleaseRequest(homeDir, releaseProjectId, releaseRequestId) : null;
-        const isIdempotentRetry = priorReleaseReq?.status === 'created';
+        let isIdempotentRetry = false;
+        if (managed && priorReleaseReq?.status === 'created') {
+          const reqSnapshot = requireFlag(parsed.flags.at, '--at');
+          if (priorReleaseReq.snapshotSha !== reqSnapshot || (parsed.flags.attempt && priorReleaseReq.attemptId !== parsed.flags.attempt)) {
+            throw new VideoFlowError(
+              `CONFLICT RELEASE_REQUEST_CONFLICT: requestId ${releaseRequestId} already bound to ${priorReleaseReq.releaseId} (${priorReleaseReq.attemptId}@${priorReleaseReq.snapshotSha})`,
+              EXIT_CODE.CONFLICT,
+              'CONFLICT',
+            );
+          }
+          const { runGit } = await import('./git/exec.js');
+          const tagCheck = runGit(['rev-parse', '-q', '--verify', `refs/tags/${priorReleaseReq.releaseId}`], { cwd: repo, env, allowFail: true });
+          if (tagCheck.status !== 0) {
+            throw new VideoFlowError(
+              `BLOCKED RELEASE_TAG_MISSING: prior release tag ${priorReleaseReq.releaseId} does not exist`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+          isIdempotentRetry = true;
+        }
         if (managed && !isIdempotentRetry) {
           if (!parsed.flags.attempt) {
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --attempt is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
@@ -802,18 +822,30 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
               'BLOCKED',
             );
           }
-          // Verify remix result record exists in the snapshot tree before tagging
-          const { listTree } = await import('./git/repo.js');
+          // Verify remix result record exists in the snapshot tree and matches attemptId before tagging
+          const { listTree, showFileAt } = await import('./git/repo.js');
           const snapshotTree = listTree(repo, snapshotSha, env);
-          const hasResultInSnapshot = snapshotTree.some(
+          const matchedResultPath = snapshotTree.find(
             (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${parsed.flags.remixResult}.json`),
           );
-          if (!hasResultInSnapshot) {
+          if (!matchedResultPath) {
             throw new VideoFlowError(
               `BLOCKED REMIX_RESULT_NOT_FOUND: remix result ${parsed.flags.remixResult} not found in snapshot ${snapshotSha}`,
               EXIT_CODE.BLOCKED,
               'BLOCKED',
             );
+          }
+          const planIdFromResult = matchedResultPath.split('/')[2];
+          const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
+          if (snapshotTree.includes(remixRecPath)) {
+            const remixRec = JSON.parse(showFileAt(repo, snapshotSha, remixRecPath, env)) as { attemptId?: string };
+            if (remixRec.attemptId && remixRec.attemptId !== parsed.flags.attempt) {
+              throw new VideoFlowError(
+                `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId}, expected ${parsed.flags.attempt}`,
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
           }
           const issueRef = parsed.flags.issue ?? requireFlag(parsed.flags.project, '--project');
           const taskId = parsed.flags.task ?? requireFlag(parsed.flags.request, '--request');
@@ -1672,10 +1704,11 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           resultId: string;
           entries: RemixResultEntry[];
         };
+        const projectId = requireFlag(parsed.flags.project, '--project');
         const recorded = recordRemixResult({
           repoDir: repo,
           homeDir,
-          projectId: parsed.flags.project ?? path.basename(repo),
+          projectId,
           saveSnapshot: true,
           planId: payload.planId,
           resultId: payload.resultId,
