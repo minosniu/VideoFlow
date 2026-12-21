@@ -13,7 +13,7 @@ import { assertFullCoverage } from '../relations/coverage.js';
 import { restoreCheck } from '../release/restore.js';
 import { recordRemixResult } from '../remix/result.js';
 import { readTaskRecord } from '../state/index.js';
-import { readRemixTask } from '../state/remix-task.js';
+import { handoffRemixTask, readRemixTask } from '../state/remix-task.js';
 import { loadAndValidateHandoffSpec, type HandoffSpec } from './spec.js';
 
 export interface PipelinePrepareResult {
@@ -57,7 +57,7 @@ export function runPipelinePrepare(options: {
   verifyAuthorizationScope(options.repoDir, 'publish', spec.authorizationId);
   completed.push('verify_authorization');
 
-  // B5/G6: Reject stale handoff seq when remix task state already recorded a newer seq
+  // B5/G6: Reject stale handoff seq and perform production -> engineering handoff when needed
   const remixTask = readRemixTask(options.homeDir, spec.projectId, spec.taskId);
   if (remixTask && typeof remixTask.handoffSeq === 'number' && spec.seq < remixTask.handoffSeq) {
     throw new BlockedError(
@@ -65,6 +65,21 @@ export function runPipelinePrepare(options: {
       [String(spec.seq), String(remixTask.handoffSeq)],
       `BLOCKED HANDOFF_STALE: handoff seq ${spec.seq} is older than task seq ${remixTask.handoffSeq}`,
     );
+  }
+  if (remixTask && remixTask.owner === 'production') {
+    handoffRemixTask({
+      homeDir: options.homeDir,
+      projectId: spec.projectId,
+      taskId: spec.taskId,
+      expectedSeq: spec.seq,
+      expectedOwner: 'production',
+      nextOwner: 'engineering',
+      nextStep: 'publish',
+      generation: remixTask.generation,
+      executionEpoch: remixTask.executionEpoch,
+      headSha: spec.baseSha,
+    });
+    completed.push('handoff:production->engineering');
   }
   completed.push('verify_seq');
 
