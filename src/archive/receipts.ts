@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { writeJsonDurable } from '../budget.js';
@@ -112,6 +113,35 @@ export function assertReceiptsCoverMedia(
       'RECEIPT_MISSING',
       missing,
       `BLOCKED RECEIPT_MISSING: ${missing.join(', ')}`,
+    );
+  }
+  const mediaSet = new Set(mediaPaths);
+  const digestMismatches: string[] = [];
+  for (const receipt of receipts) {
+    if (receipt.status === 'started') continue;
+    for (const out of receipt.outputs) {
+      if (!mediaSet.has(out.path)) continue;
+      const rawDigest =
+        (out as { sha256?: unknown }).sha256 ??
+        (typeof out.contentId === 'string' && out.contentId.startsWith('sha256:')
+          ? out.contentId.slice('sha256:'.length)
+          : undefined);
+      if (typeof rawDigest === 'string' && rawDigest.length > 0) {
+        const fullPath = path.join(repoDir, out.path);
+        if (fs.existsSync(fullPath)) {
+          const actualSha = crypto.createHash('sha256').update(fs.readFileSync(fullPath)).digest('hex');
+          if (actualSha !== rawDigest) {
+            digestMismatches.push(out.path);
+          }
+        }
+      }
+    }
+  }
+  if (digestMismatches.length > 0) {
+    throw new BlockedError(
+      'RECEIPT_DIGEST_MISMATCH',
+      digestMismatches,
+      `BLOCKED RECEIPT_DIGEST_MISMATCH: ${digestMismatches.join(', ')}`,
     );
   }
   for (const receipt of receipts) {
