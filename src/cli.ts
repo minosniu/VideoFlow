@@ -30,6 +30,7 @@ import {
   getRemixTaskStatus,
   handoffRemixTask,
   readGeneration,
+  readReleaseRequest,
   recordExternalOp,
   releaseWriteLock,
   takeoverWriteLock,
@@ -742,7 +743,11 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (parsed.subcommand === 'create') {
         const managed = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
         let pendingCredentialPath: string | undefined;
-        if (managed) {
+        const releaseProjectId = requireFlag(parsed.flags.project, '--project');
+        const releaseRequestId = requireFlag(parsed.flags.request, '--request');
+        const priorReleaseReq = managed ? readReleaseRequest(homeDir, releaseProjectId, releaseRequestId) : null;
+        const isIdempotentRetry = priorReleaseReq?.status === 'created';
+        if (managed && !isIdempotentRetry) {
           if (!parsed.flags.attempt) {
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --attempt is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
@@ -793,6 +798,19 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           if (!fs.existsSync(ckptLedgerFile)) {
             throw new VideoFlowError(
               `BLOCKED NATIVE_CHECKPOINT_CREDENTIAL_MISSING: no consumed native_checkpoint credential found for task ${ckptTaskId} at ${snapshotSha}`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+          // Verify remix result record exists in the snapshot tree before tagging
+          const { listTree } = await import('./git/repo.js');
+          const snapshotTree = listTree(repo, snapshotSha, env);
+          const hasResultInSnapshot = snapshotTree.some(
+            (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${parsed.flags.remixResult}.json`),
+          );
+          if (!hasResultInSnapshot) {
+            throw new VideoFlowError(
+              `BLOCKED REMIX_RESULT_NOT_FOUND: remix result ${parsed.flags.remixResult} not found in snapshot ${snapshotSha}`,
               EXIT_CODE.BLOCKED,
               'BLOCKED',
             );
@@ -1657,7 +1675,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const recorded = recordRemixResult({
           repoDir: repo,
           homeDir,
-          ...(parsed.flags.project ? { projectId: parsed.flags.project } : {}),
+          projectId: parsed.flags.project ?? path.basename(repo),
           saveSnapshot: true,
           planId: payload.planId,
           resultId: payload.resultId,

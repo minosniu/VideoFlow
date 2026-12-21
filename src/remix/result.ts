@@ -93,9 +93,23 @@ export function recordRemixResult(options: {
         JSON.stringify(existing.entries) === JSON.stringify(options.entries) &&
         (options.derivedMixOid === undefined || existing.derivedMixOid === options.derivedMixOid)
       ) {
-        const snapshotSha = options.saveSnapshot
-          ? gitStdout(['rev-parse', 'HEAD'], { cwd: options.repoDir, env: options.env })
-          : undefined;
+        let snapshotSha: string | undefined;
+        if (options.saveSnapshot) {
+          const committed = gitStdout(['log', '-n', '1', '--format=%H', '--', recordRel], {
+            cwd: options.repoDir,
+            env: options.env,
+          });
+          if (committed) {
+            snapshotSha = committed;
+          } else {
+            runGit(['add', '--', recordRel], { cwd: options.repoDir, env: options.env });
+            runGit(
+              ['commit', '--only', '-m', `remix: record result ${options.resultId} for ${options.planId}`, '--', recordRel],
+              { cwd: options.repoDir, env: options.env },
+            );
+            snapshotSha = gitStdout(['rev-parse', 'HEAD'], { cwd: options.repoDir, env: options.env });
+          }
+        }
         return {
           recordPath: recordRel,
           record: existing,
@@ -161,10 +175,10 @@ export function recordRemixResult(options: {
     let snapshotSha: string | undefined;
     if (options.saveSnapshot) {
       runGit(['add', '--', recordRel], { cwd: options.repoDir, env: options.env });
-      runGit(['commit', '-m', `remix: record result ${options.resultId} for ${options.planId}`], {
-        cwd: options.repoDir,
-        env: options.env,
-      });
+      runGit(
+        ['commit', '--only', '-m', `remix: record result ${options.resultId} for ${options.planId}`, '--', recordRel],
+        { cwd: options.repoDir, env: options.env },
+      );
       snapshotSha = gitStdout(['rev-parse', 'HEAD'], { cwd: options.repoDir, env: options.env });
     }
     return {
