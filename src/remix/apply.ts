@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beginChange, changeFilePath } from '../archive/change.js';
 import { readCommittedArchivedStages } from '../archive/rework.js';
+import { validateStageRecord } from '../contract/validate.js';
 import type { ChangeTodoItem } from '../contract/types.js';
 import { BlockedError } from '../errors.js';
 import { gitStdout, runGit } from '../git/exec.js';
@@ -754,24 +755,33 @@ export function applyRemix(options: {
       patchedFiles.push(attemptRecordRel);
     }
 
-    // 5b. Record import provenance events for copied assets so sibling remixes pass coverage
+    // 5b. Record validated import provenance events for copied assets so sibling remixes pass coverage
     if (copiedAssets.length > 0) {
       const importRecordRel = `videoflow/stages/remix-import-${plan.planId}.json`;
       const importRecordAbs = path.join(repoDir, importRecordRel);
       fileBackups.set(importRecordAbs, fs.existsSync(importRecordAbs) ? fs.readFileSync(importRecordAbs) : null);
-      writeJsonAtomic(importRecordAbs, {
+      const importStage = validateStageRecord({
         format: 1,
         projectId: plan.projectId,
+        pipeline: 'videoflow',
+        stage: 'assets',
         attemptId,
         changeId,
-        stage: 'assets',
-        events: copiedAssets.map((c) => ({
+        taskId: plan.planId,
+        archiveTaskId: `remix-import-${plan.planId}`,
+        runId: requestId,
+        retryCount: 0,
+        baseSha: plan.baseSha,
+        events: copiedAssets.map((c, idx) => ({
+          eventId: `evt-import-${idx + 1}`,
           action: 'import',
+          inputs: [],
           outputs: [{ path: c.path, sha256: c.sha256 }],
           evidence: [`${c.sourceSha}:${c.path}`],
         })),
         createdAt: new Date().toISOString(),
       });
+      writeJsonAtomic(importRecordAbs, importStage);
       patchedFiles.push(importRecordRel);
     }
 
