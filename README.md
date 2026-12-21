@@ -29,6 +29,16 @@ vf trace --repo <project> --at <snapshotSha> --path <rel> --json
 vf assets --repo <project> --at <snapshotSha> [--stage <stage>] [--relation produced|imported|used|derived] [--coverage] --json
 ```
 
+## v0.5.4 Pipeline & Direct Approval Mode
+
+- `vf pipeline prepare --repo <ws> --project <id> --file <handoff.json> --json`: validates authorization, `handoffSeq` (with persisted spec-digest identity check requiring `handoffSeq === seq + 1` for idempotent reruns), runs `production → engineering` handoff, archives stages sequentially with `pendingPaths`, commits `spec.result` when supplied, checks clean worktree (scoping receipt exceptions to this handoff's `runId`s), verifies 100% coverage and `restoreCheck`, and creates/reuses a candidate code linked to `snapshotSha`.
+- `vf pipeline release --repo <ws> --project <id> --candidate <C#> [--approval-comment <id>] --json`: verifies approval in `direct` mode, reserves/finalizes `native_checkpoint` & `pre_tag` ledger entries, promotes OpenMontage's native `checkpoint_publish.json` via `lib.checkpoint.write_checkpoint` (D1, preserving `artifacts`, `metadata`, `pipeline_type`, and `review`), creates/verifies the release (default `auto` skips reserved `V1`), and is idempotent on retry.
+- `approval.mode` in `$VIDEOFLOW_HOME/config.json`: `"issuer"` (default) or `"direct"`. `VF_APPROVAL_MODE` may only tighten to `"issuer"`.
+- Direct mode is also supported in `vf remix confirm`, `vf remix checkpoint-verify`, and `vf release create` (with pre-tag verification and reservation).
+- Structured JSON errors (`--json`): `{ ok: false, step, code, exitCode, message, items, stage?, runId?, completed, next }`.
+- Verification: `export OPENMONTAGE_DIR=/Users/labuser/VideoFlowProjects/OpenMontage && ./scripts/acceptance/v054-verify.sh`
+
+
 Release `V1` stays reserved unless `--allow-v1` is set. The flag does not replace authorization, native decision, restore-check, or coverage checks. Receipt `provider` values must be listed in the current authorization record; a known cost of zero does not authorize an unlisted provider. `vf receipt begin` also refuses a paid unknown estimate, a prior unsettled paid call, or a projected total above the authorized budget.
 
 Read-only release acceptance: `scripts/acceptance/v042-verify.sh <repo> <releaseId> <empty-dir>` and `scripts/acceptance/v5-readonly.sh <repo> <releaseId> <empty-new-root>`. See `docs/v0.4.2/p0-5.md`.
