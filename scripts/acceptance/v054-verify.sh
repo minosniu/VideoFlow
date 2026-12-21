@@ -13,4 +13,5 @@ node --test \
   dist-test/test/v054-round3-repro.test.js \
   dist-test/test/v054-b6-release-create.test.js \
   dist-test/test/v054-b6-b8-cli.test.js \
-  dist-test/test/v054-fault-json.test.js
+  dist-test/test/v054-fault-json.test.js \
+  dist-test/test/v054-round4-repro.test.js
