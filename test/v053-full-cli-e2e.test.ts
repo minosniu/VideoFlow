@@ -92,14 +92,19 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
     );
     const finalRel = 'exports/final.mp4';
     const finalBytes = Buffer.from('fake-mp4-bytes');
-    fs.writeFileSync(path.join(repoDir, finalRel), finalBytes);
     const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
     execFileSync('git', ['add', '.'], { cwd: repoDir });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
     const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
 
-    // 1. Checkout attempt branch
-    execFileSync('git', ['checkout', '-b', `attempt/${attemptId}`], { cwd: repoDir });
+    // 1. Start attempt via CLI (registers attempt/<attemptId> branch & worktree)
+    const startRes = await runCli(
+      ['attempt', 'start', '--repo', repoDir, '--project', projectId, '--attempt', attemptId, '--from', baseSha, '--task', taskId, '--json'],
+      { env },
+    );
+    assert.equal(startRes.exitCode, 0, startRes.stderr);
+    const started = JSON.parse(startRes.stdout) as { attempt: { worktreePath: string } };
+    const worktreeDir = started.attempt.worktreePath;
 
     // 2. task-init via CLI
     const taskInit = await runCli(
@@ -128,7 +133,7 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
       'utf8',
     );
     const planRes = await runCli(
-      ['remix', 'plan', '--repo', repoDir, '--file', intentFile, '--json'],
+      ['remix', 'plan', '--repo', worktreeDir, '--file', intentFile, '--json'],
       { env },
     );
     assert.equal(planRes.exitCode, 0, planRes.stderr);
@@ -165,7 +170,7 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
 
     // 5. apply via CLI
     const applyRes = await runCli(
-      ['remix', 'apply', '--repo', repoDir, '--plan-file', planFile, '--request', 'req-apply-1', '--json'],
+      ['remix', 'apply', '--repo', worktreeDir, '--plan-file', planFile, '--attempt', attemptId, '--request', 'req-apply-1', '--json'],
       { env },
     );
     assert.equal(applyRes.exitCode, 0, applyRes.stderr);
@@ -183,7 +188,7 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
       'utf8',
     );
     const resultRes = await runCli(
-      ['remix', 'result', '--repo', repoDir, '--project', projectId, '--file', resultPayload, '--json'],
+      ['remix', 'result', '--repo', worktreeDir, '--project', projectId, '--file', resultPayload, '--json'],
       { env },
     );
     assert.equal(resultRes.exitCode, 0, resultRes.stderr);
@@ -237,7 +242,7 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
 
     // Confirm result record is committed at recorded.snapshotSha
     const committedTree = execFileSync('git', ['ls-tree', '-r', '--name-only', recorded.snapshotSha], {
-      cwd: repoDir,
+      cwd: worktreeDir,
       encoding: 'utf8',
     });
     assert.ok(committedTree.includes(recorded.recordPath), 'remix result must be committed in snapshot');

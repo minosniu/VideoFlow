@@ -135,6 +135,13 @@ test('v0.5.3 T4/T5 CLI: VF_MANAGED_MODE=1 rejects missing required flags with MA
     );
     assert.notEqual(releaseNoAttempt.exitCode, 0);
     assert.match(releaseNoAttempt.stderr, /MANAGED_FLAG_REQUIRED/);
+
+    const applyNoAttempt = await runCli(
+      ['remix', 'apply', '--repo', repoDir, '--plan-file', planFile, '--request', 'r1'],
+      { env },
+    );
+    assert.notEqual(applyNoAttempt.exitCode, 0);
+    assert.match(applyNoAttempt.stderr, /MANAGED_FLAG_REQUIRED/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

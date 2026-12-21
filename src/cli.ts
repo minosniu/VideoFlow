@@ -1435,6 +1435,10 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const planPath = path.resolve(requireFlag(parsed.flags.planFile, '--plan-file'));
         const plan = readJsonFile(planPath) as RemixPlan;
         const requestId = requireFlag(parsed.flags.request, '--request');
+        const managedApply = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
+        if (managedApply && !parsed.flags.attempt) {
+          throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --attempt is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+        }
         const applied = applyRemix({
           homeDir,
           repoDir: repo,
