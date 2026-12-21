@@ -72,6 +72,9 @@ import {
   type RemixResultEntry,
 } from './remix/index.js';
 import { importEvidence } from './remix/evidence-import.js';
+import { runPipelinePrepare } from './pipeline/prepare.js';
+import { runPipelineRelease } from './pipeline/release.js';
+import { toErrorJson } from './errors.js';
 import { startLocalServer } from './service/server.js';
 import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
 import { diffSnapshots } from './relations/diff.js';
@@ -210,6 +213,8 @@ Usage:
   vf remix handoff --repo <project> --project <id> --task <id> --from <owner> --to <nextOwner> --stage <nextStep> --seq <n> --at <sha> [--json]
   vf remix accept --repo <project> --project <id> --task <id> --to <owner> --stage <step> --seq <n> --at <sha> [--json]
   vf remix result --repo <project> --project <id> --file <result.json> [--json]
+  vf pipeline prepare --repo <project> --project <id> --file <handoff.json> [--json]
+  vf pipeline release --repo <project> --project <id> --candidate <C#> [--approval-comment <id>] [--release <id|auto>] [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
   vf contract check --repo <project> [--json]
   vf contract check --fixture <dir> [--json]
@@ -253,6 +258,7 @@ interface ParsedCli {
     authorizedAuthors?: string;
     candidate?: string;
     credentialFile?: string;
+    approvalComment?: string;
     finalPath?: string;
     finalSha256?: string;
     dest?: string;
@@ -352,6 +358,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--authorized-authors': 'authorizedAuthors',
       '--candidate': 'candidate',
       '--credential-file': 'credentialFile',
+      '--approval-comment': 'approvalComment',
       '--final-path': 'finalPath',
       '--final-sha256': 'finalSha256',
       '--dest': 'dest',
@@ -746,6 +753,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (parsed.subcommand === 'create') {
         const managed = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
         let pendingCredentialPath: string | undefined;
+        let pendingDirectPreTagOpKey: string | undefined;
         const releaseProjectId = requireFlag(parsed.flags.project, '--project');
         const releaseRequestId = requireFlag(parsed.flags.request, '--request');
         const priorReleaseReq = managed ? readReleaseRequest(homeDir, releaseProjectId, releaseRequestId) : null;
@@ -781,7 +789,10 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --remix-result is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
           if (!parsed.flags.credentialFile) {
-            throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+            const { resolveApprovalMode } = await import('./config.js');
+            if (resolveApprovalMode(homeDir, env) !== 'direct') {
+              throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+            }
           }
           if (!parsed.flags.candidate) {
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --candidate is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
@@ -838,17 +849,31 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
               'BLOCKED',
             );
           }
-          const planIdFromResult = matchedResultPath.split('/')[2];
-          const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
+          const resultRec = JSON.parse(showFileAt(repo, snapshotSha, matchedResultPath, env)) as { attemptId?: string };
+          if (resultRec.attemptId && resultRec.attemptId !== parsed.flags.attempt) {
+            throw new VideoFlowError(
+              `BLOCKED REMIX_ATTEMPT_MISMATCH: remix result ${matchedResultPath} belongs to attempt ${resultRec.attemptId}, expected ${parsed.flags.attempt}`,
+              EXIT_CODE.BLOCKED,
+              'REMIX_ATTEMPT_MISMATCH',
+            );
+          }
+          const remixRecPath = `videoflow/remixes/${matchedResultPath.split('/')[2]}.json`;
           if (!snapshotTree.includes(remixRecPath)) {
             throw new VideoFlowError(
-              `BLOCKED REMIX_RECORD_MISSING: remix record ${remixRecPath} not found in snapshot ${snapshotSha}`,
+              `BLOCKED REMIX_ATTEMPT_MISMATCH: remix plan ${remixRecPath} is missing for result ${matchedResultPath}`,
               EXIT_CODE.BLOCKED,
-              'BLOCKED',
+              'REMIX_ATTEMPT_MISMATCH',
             );
           }
           const remixRec = JSON.parse(showFileAt(repo, snapshotSha, remixRecPath, env)) as { attemptId?: string; planDigest?: string };
-          if (!remixRec.attemptId || !remixRec.planDigest) {
+          if (!remixRec.attemptId || remixRec.attemptId !== parsed.flags.attempt) {
+            throw new VideoFlowError(
+              `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId ?? 'missing'}, expected ${parsed.flags.attempt}`,
+              EXIT_CODE.BLOCKED,
+              'REMIX_ATTEMPT_MISMATCH',
+            );
+          }
+          if (!remixRec.planDigest) {
             throw new VideoFlowError(
               `BLOCKED REMIX_RECORD_INVALID: remix record ${remixRecPath} is missing attemptId or planDigest`,
               EXIT_CODE.BLOCKED,
@@ -868,34 +893,67 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           if (authors.length === 0) {
             throw new VideoFlowError('BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
-          pendingCredentialPath = path.resolve(parsed.flags.credentialFile);
-          const protectedCredDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
-          if (!protectedCredDir) {
-            throw new VideoFlowError(
-              'BLOCKED APPROVAL_CREDENTIAL_DIR_MISSING: VF_CREDENTIAL_DIR must be configured in managed mode',
-              EXIT_CODE.BLOCKED,
-              'BLOCKED',
-            );
+          const { resolveApprovalMode } = await import('./config.js');
+          if (!parsed.flags.credentialFile && resolveApprovalMode(homeDir, env) === 'direct') {
+            const { verifyDirectApproval } = await import('./archive/approval-source.js');
+            const { reserveApprovalLedgerEntry } = await import('./archive/approval.js');
+            const verifiedDirect = verifyDirectApproval({
+              homeDir,
+              issueRef,
+              taskId,
+              code: parsed.flags.candidate!,
+              decisionType: 'pre_tag',
+              digest: snapshotSha,
+              authorizedAuthors: authors,
+              ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
+              ...(env ? { env } : {}),
+            });
+            reserveApprovalLedgerEntry({
+              ledgerDir: homeDir,
+              credential: verifiedDirect,
+              requestId: releaseRequestId,
+            });
+            pendingDirectPreTagOpKey = verifiedDirect.opKey;
+          } else {
+            pendingCredentialPath = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
+            const protectedCredDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
+            if (!protectedCredDir) {
+              throw new VideoFlowError(
+                'BLOCKED APPROVAL_CREDENTIAL_DIR_MISSING: VF_CREDENTIAL_DIR must be configured in managed mode',
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
+            const realDir = fs.existsSync(protectedCredDir) ? fs.realpathSync(protectedCredDir) : path.resolve(protectedCredDir);
+            const realCred = fs.existsSync(pendingCredentialPath) ? fs.realpathSync(pendingCredentialPath) : pendingCredentialPath;
+            if (!realCred.startsWith(`${realDir}${path.sep}`)) {
+              throw new VideoFlowError(
+                `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedCredDir}`,
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
+            const verifiedCred = verifyApprovalCredential({
+              credentialPath: pendingCredentialPath,
+              authorizedAuthors: authors,
+              issueRef,
+              taskId,
+              decisionType: 'pre_tag',
+              digest: snapshotSha,
+              opKey: `${taskId}:pre_tag:${snapshotSha}`,
+              ledgerDir: homeDir,
+            });
+            // B9: claim comment BEFORE tagging so a reused comment can never create a tag
+            const { claimApprovalComment } = await import('./archive/approval.js');
+            claimApprovalComment({
+              ledgerDir: homeDir,
+              commentId: verifiedCred.commentId,
+              issueRef: verifiedCred.issueRef,
+              taskId: verifiedCred.taskId,
+              code: verifiedCred.code,
+              digest: verifiedCred.digest,
+            });
           }
-          const realDir = fs.existsSync(protectedCredDir) ? fs.realpathSync(protectedCredDir) : path.resolve(protectedCredDir);
-          const realCred = fs.existsSync(pendingCredentialPath) ? fs.realpathSync(pendingCredentialPath) : pendingCredentialPath;
-          if (!realCred.startsWith(`${realDir}${path.sep}`)) {
-            throw new VideoFlowError(
-              `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedCredDir}`,
-              EXIT_CODE.BLOCKED,
-              'BLOCKED',
-            );
-          }
-          verifyApprovalCredential({
-            credentialPath: pendingCredentialPath,
-            authorizedAuthors: authors,
-            issueRef,
-            taskId,
-            decisionType: 'pre_tag',
-            digest: snapshotSha,
-            opKey: `${taskId}:pre_tag:${snapshotSha}`,
-            ledgerDir: homeDir,
-          });
         }
         const approval = parsed.flags.approvalFile
           ? (readJsonFile(path.resolve(parsed.flags.approvalFile)) as ReleaseApproval)
@@ -922,6 +980,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         });
         if (pendingCredentialPath) {
           consumeApprovalCredential({ credentialPath: pendingCredentialPath, ledgerDir: homeDir });
+        } else if (pendingDirectPreTagOpKey) {
+          const { finalizeApprovalLedgerEntry } = await import('./archive/approval.js');
+          finalizeApprovalLedgerEntry({ ledgerDir: homeDir, opKey: pendingDirectPreTagOpKey });
         }
         return {
           exitCode: 0,
@@ -1380,16 +1441,43 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --approver is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
         }
         let confirmCredPath: string | undefined;
+        let confirmDirectCred: { opKey: string; commentId: string } | undefined;
         if (managed) {
-          if (!parsed.flags.credentialFile) {
-            throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
-          }
+          const { resolveApprovalMode } = await import('./config.js');
           const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
           if (authors.length === 0) {
             throw new VideoFlowError('BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
           const taskId = parsed.flags.task ?? plan.planId;
-          confirmCredPath = path.resolve(parsed.flags.credentialFile);
+          if (!parsed.flags.credentialFile && resolveApprovalMode(homeDir, env) === 'direct') {
+            const { findApprovalCodeForDigest, reserveApprovalLedgerEntry, finalizeApprovalLedgerEntry } = await import('./archive/approval.js');
+            const { verifyDirectApproval } = await import('./archive/approval-source.js');
+            const issueRef = parsed.flags.issue!;
+            const code =
+              parsed.flags.candidate ??
+              findApprovalCodeForDigest({ stateDir: homeDir, issueRef, taskId, digest: plan.planDigest, prefix: 'P' }) ??
+              'P1';
+            const cred = verifyDirectApproval({
+              homeDir,
+              issueRef,
+              taskId,
+              code,
+              decisionType: 'plan_confirm',
+              digest: plan.planDigest,
+              authorizedAuthors: authors,
+              ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
+              ...(env ? { env } : {}),
+            });
+            reserveApprovalLedgerEntry({ ledgerDir: homeDir, credential: cred, requestId: `${taskId}-confirm` });
+            confirmDirectCred = { opKey: cred.opKey, commentId: cred.commentId };
+          } else {
+          if (!parsed.flags.credentialFile) {
+            const { resolveApprovalMode } = await import('./config.js');
+            if (resolveApprovalMode(homeDir, env) !== 'direct') {
+              throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+            }
+          }
+          confirmCredPath = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
           const protectedConfirmDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
           if (!protectedConfirmDir) {
             throw new VideoFlowError(
@@ -1417,6 +1505,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             opKey: `${taskId}:plan_confirm:${plan.planDigest}`,
             ledgerDir: homeDir,
           });
+          }
         }
         const confirmation = confirmRemix({
           homeDir,
@@ -1427,6 +1516,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         });
         if (confirmCredPath) {
           consumeApprovalCredential({ credentialPath: confirmCredPath, ledgerDir: homeDir });
+        } else if (confirmDirectCred) {
+          const { finalizeApprovalLedgerEntry } = await import('./archive/approval.js');
+          finalizeApprovalLedgerEntry({ ledgerDir: homeDir, opKey: confirmDirectCred.opKey });
         }
         return {
           exitCode: 0,
@@ -1570,14 +1662,26 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             'VALIDATION',
           );
         }
+        let linkTaskId: string | undefined;
+        let linkDigest: string | undefined;
+        if (parsed.flags.planFile) {
+          const planData = readJsonFile(path.resolve(parsed.flags.planFile)) as { planDigest?: string };
+          if (typeof planData.planDigest === 'string' && planData.planDigest.length > 0) {
+            linkDigest = planData.planDigest;
+            linkTaskId = parsed.flags.task ?? projectId;
+          }
+        }
         const code = allocateApprovalShortCode({
-          stateDir: path.join(homeDir, 'projects', projectId),
+          stateDir: homeDir,
           issueRef,
           prefix: rawPrefix,
+          ...(linkTaskId && linkDigest ? { taskId: linkTaskId, digest: linkDigest } : {}),
         });
         return {
           exitCode: 0,
-          stdout: parsed.flags.json ? printJson({ code, issueRef, prefix: rawPrefix }) : `${code}\n`,
+          stdout: parsed.flags.json
+            ? printJson({ code, issueRef, prefix: rawPrefix, ...(linkDigest ? { digest: linkDigest } : {}) })
+            : `${code}\n`,
           stderr: '',
         };
       }
@@ -1585,6 +1689,42 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const issueRef = requireFlag(parsed.flags.issue, '--issue');
         const taskId = requireFlag(parsed.flags.task, '--task');
         const snapshotSha = requireFlag(parsed.flags.at, '--at');
+        const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (authors.length === 0) {
+          throw new VideoFlowError(
+            'BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode',
+            EXIT_CODE.BLOCKED,
+            'BLOCKED',
+          );
+        }
+        const { resolveApprovalMode } = await import('./config.js');
+        if (!parsed.flags.credentialFile && resolveApprovalMode(homeDir, env) === 'direct') {
+          const { findApprovalCodeForDigest, reserveApprovalLedgerEntry, finalizeApprovalLedgerEntry } = await import('./archive/approval.js');
+          const { verifyDirectApproval } = await import('./archive/approval-source.js');
+          const code =
+            parsed.flags.candidate ??
+            findApprovalCodeForDigest({ stateDir: homeDir, issueRef, taskId, digest: snapshotSha, prefix: 'C' }) ??
+            'C1';
+          const cred = verifyDirectApproval({
+            homeDir,
+            issueRef,
+            taskId,
+            code,
+            decisionType: 'native_checkpoint',
+            digest: snapshotSha,
+            authorizedAuthors: authors,
+            ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
+            ...(env ? { env } : {}),
+          });
+          const reqId = `${taskId}-checkpoint-verify`;
+          reserveApprovalLedgerEntry({ ledgerDir: homeDir, credential: cred, requestId: reqId });
+          finalizeApprovalLedgerEntry({ ledgerDir: homeDir, opKey: cred.opKey });
+          return {
+            exitCode: 0,
+            stdout: parsed.flags.json ? printJson({ ok: true, mode: 'direct', code, taskId, snapshotSha, commentId: cred.commentId }) : `${snapshotSha}\n`,
+            stderr: '',
+          };
+        }
         const credFile = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
         const protectedDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
         if (!protectedDir) {
@@ -1599,14 +1739,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         if (!realCred.startsWith(`${realDir}${path.sep}`)) {
           throw new VideoFlowError(
             `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedDir}`,
-            EXIT_CODE.BLOCKED,
-            'BLOCKED',
-          );
-        }
-        const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-        if (authors.length === 0) {
-          throw new VideoFlowError(
-            'BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode',
             EXIT_CODE.BLOCKED,
             'BLOCKED',
           );
@@ -1767,6 +1899,41 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       );
     }
 
+    if (parsed.command === 'pipeline') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const projectId = requireFlag(parsed.flags.project, '--project');
+      if (parsed.subcommand === 'prepare') {
+        const specPath = path.resolve(requireFlag(parsed.flags.file, '--file'));
+        const result = runPipelinePrepare({ repoDir: repo, homeDir, projectId, specPath, env });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(result) : `${result.candidate}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'release') {
+        const candidate = requireFlag(parsed.flags.candidate, '--candidate');
+        const releaseId = parsed.flags.release ?? 'auto';
+        const approvalRef = parsed.flags.authorization ?? 'auth-001';
+        const result = runPipelineRelease({
+          repoDir: repo,
+          homeDir,
+          projectId,
+          candidate,
+          releaseId,
+          approvalRef,
+          ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(result) : `${result.tagObjectId}\n`,
+          stderr: '',
+        };
+      }
+      throw new VideoFlowError('Usage: vf pipeline prepare|release', EXIT_CODE.VALIDATION, 'VALIDATION');
+    }
+
     if (RESERVED_COMMANDS.has(parsed.command)) {
       throw new NotImplementedError(
         parsed.subcommand ? `${parsed.command} ${parsed.subcommand}` : parsed.command,
@@ -1779,11 +1946,20 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       'VALIDATION',
     );
   } catch (err) {
+    const wantsJson = argv.includes('--json');
     if (err instanceof VideoFlowError) {
-      return { exitCode: err.exitCode, stdout: '', stderr: `${err.message}\n` };
+      return {
+        exitCode: err.exitCode,
+        stdout: wantsJson ? printJson(toErrorJson(err, { step: argv[0] ?? 'cli' })) : '',
+        stderr: `${err.message}\n`,
+      };
     }
     const message = err instanceof Error ? err.message : String(err);
-    return { exitCode: 1, stdout: '', stderr: `${message}\n` };
+    return {
+      exitCode: 1,
+      stdout: wantsJson ? printJson(toErrorJson(err, { step: argv[0] ?? 'cli' })) : '',
+      stderr: `${message}\n`,
+    };
   }
 }
 

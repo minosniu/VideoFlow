@@ -44,3 +44,15 @@ vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation p
 - `vf remix plan|confirm|apply|result`
 - `vf trace --source <query> [--at <ref>]`
 - `vf serve --repo <dir> [--project <id>] [--port <n>]`
+
+## v0.5.4 Pipeline & Direct Approval Mode
+
+- **Approval modes** (`$VIDEOFLOW_HOME/config.json` → `approval.mode`):
+  - `"issuer"` (default): requires short-lived credential files inside `VF_CREDENTIAL_DIR`.
+  - `"direct"`: verifies member approval comments directly via `MULTICA_CLI_PATH` (`--full`), rejects refusals/non-members/edited comments/reused comments, and uses the reserve/finalize ledger under `$VIDEOFLOW_HOME/consumed-credentials/`. `VF_APPROVAL_MODE` may only tighten to `"issuer"`.
+- **Commands:**
+  - `vf pipeline prepare --repo <ws> --project <id> --file <handoff.json> --json`
+  - `vf pipeline release --repo <ws> --project <id> --candidate <C#> [--approval-comment <id>] --json`
+- **D1 checkpoint rule (direct mode only):** After verifying approval and reserving ledger entries, `vf pipeline release` calls OpenMontage's native `lib.checkpoint.write_checkpoint` via `resolveOpenMontagePython`, preserving `artifacts`, `metadata`, `pipeline_type`, and `review`.
+- **Recovery & retry:** Rerunning `prepare` is allowed only when `HEAD` matches `baseSha` or this handoff's own archived `snapshotSha` (with `handoffSeq === seq + 1` and matching spec digest). Retrying `release` reuses the original tag and finalizes any `reserved` `pre_tag` entry without mutating `consumedAt`.
+- **Demo boundary:** `scripts/acceptance/v054-demo.sh` stubs only `MULTICA_CLI_PATH` to simulate member approval (`"批准 C1"`); Git, LFS, archive, coverage, restore-check, OpenMontage `write_checkpoint`, and tagging are real.

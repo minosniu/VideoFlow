@@ -58,6 +58,7 @@ export interface ArchiveOptions {
   baseSha: string;
   generation?: number;
   paths: string[];
+  pendingPaths?: string[];
   retryCount?: number;
   omRevision?: string;
   manifestDigest?: string;
@@ -176,12 +177,16 @@ export function archiveStage(options: ArchiveOptions): ArchiveResult {
       extraRecords.push(identityPath);
     }
     const allowed = new Set([...manifest, stageRel, ...extraRecords]);
+    const pendingSet = new Set((options.pendingPaths ?? []).map((item) => item.replace(/\\/g, '/')));
     const unexpected = unexpectedChanges(options.repoDir, allowed, options.env).filter(
       (rel) =>
         rel !== 'decision_log.json' &&
         rel !== 'project.json' &&
         !(rel.startsWith('checkpoint_') && rel.endsWith('.json')) &&
-        !rel.startsWith('history/'),
+        !rel.startsWith('history/') &&
+        !rel.startsWith('videoflow/candidates/') &&
+        !rel.startsWith(`videoflow/receipts/${options.runId}/`) &&
+        !pendingSet.has(rel),
     );
     if (unexpected.length > 0) {
       throw new BlockedError(

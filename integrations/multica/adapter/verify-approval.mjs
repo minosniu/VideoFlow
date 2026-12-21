@@ -27,7 +27,7 @@ if (!issueId || !commentId || !expectedCode || !taskId || !decisionType || !dige
 }
 
 const cli = process.env.MULTICA_CLI_PATH || 'multica';
-const raw = execFileSync(cli, ['issue', 'comment', 'list', issueId, '--compact', '--output', 'json'], {
+const raw = execFileSync(cli, ['issue', 'comment', 'list', issueId, '--full', '--compact', '--output', 'json'], {
   encoding: 'utf8',
 });
 const comments = JSON.parse(raw);
@@ -53,9 +53,17 @@ if (!authorized.includes(comment.author_id)) {
   console.error(`BLOCKED APPROVAL_UNAUTHORIZED_AUTHOR: ${comment.author_id}`);
   process.exit(28);
 }
-const text = String(comment.content || '').trim();
+const canonicalOpKey = `${taskId}:${decisionType}:${digest}`;
+if (opKey !== canonicalOpKey) {
+  console.error(`BLOCKED APPROVAL_OP_KEY_MISMATCH: expected ${canonicalOpKey}, got ${opKey}`);
+  process.exit(28);
+}
+const text = String(comment.content || '').replace(/&nbsp;/gi, ' ').trim();
 const escaped = expectedCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const exactApproveRe = new RegExp(`^(?:批准|同意|通过|approve|approved|confirm)\\s+${escaped}[。!！.]?$`, 'i');
+const exactApproveRe = new RegExp(
+  `^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)\\s*)|(?:@(?:Mika|VF Archivist|Planner|Auditor|程序猿)\\s+))*(?:批准|同意|通过|approve|approved|confirm)\\s*${escaped}[。!！.]?$`,
+  'i',
+);
 if (!exactApproveRe.test(text)) {
   console.error(`BLOCKED APPROVAL_EXACT_MATCH_REQUIRED: comment must be exact approval for ${expectedCode}`);
   process.exit(28);

@@ -2,6 +2,20 @@
 
 All notable changes to VideoFlow are documented in this file.
 
+## [0.5.4] - 2026-12-21
+
+### Added
+- **Deterministic Pipeline CLI (`src/pipeline/{spec,prepare,release}.ts`)**: Added `vf pipeline prepare --repo <ws> --project <id> --file <handoff.json> --json` and `vf pipeline release --repo <ws> --project <id> --candidate <C#> [--approval-comment <id>] --json` with structured JSON errors (`toErrorJson`).
+- **Direct Approval Mode & Hardened Matchers (`src/archive/{approval,approval-source}.ts`)**: Added `approval.mode: "issuer" | "direct"` (default `issuer`; env `VF_APPROVAL_MODE` may only tighten to `issuer`), `--full` comment reads (G7), immutable code links, single-use comment claims across both modes (G1), reserve/finalize ledger (G3), and strict mention-allowlist matchers rejecting refusal comments without space after name.
+- **Direct-mode Native Checkpoint Promotion (D1 / B7)**: `vf pipeline release` calls OpenMontage's native `lib.checkpoint.write_checkpoint` via `resolveOpenMontagePython`, passing `Path(pipeline_dir)`, `artifacts`, `metadata`, `pipeline_type`, and `review`.
+- **Archive Hardening (G4, G5)**: Added `pendingPaths` support and `videoflow/candidates/` tolerance in `archive.ts`, plus 64-char hex SHA-256 receipt digest verification in `receipts.ts` (ignoring non-hex placeholders such as `sha256:pending`).
+- **Acceptance & Regression Tests**: Added `test/v054-{approval,direct-mode,archive,pipeline,checkpoint,round3-repro}.test.ts` and `scripts/acceptance/v054-verify.sh` (21/21 passing against live OpenMontage `f8caaff`), plus managed release E2E coverage (G9).
+
+### Fixed
+- `auto` release ID skips reserved `V1` (allocates `V2`) when `allowRealV1` is not set; `pipeline release` verifies the returned `release.releaseId` instead of literal `"auto"`.
+- `pipeline prepare` reuses existing candidate codes on rerun and permits rerun only when `HEAD` matches `spec.baseSha` or this handoff's own archived `snapshotSha`.
+- `pipeline release` enforces managed change record, rework gate, and remix result checks before consuming approval; retries of the same `requestId` resume cleanly.
+
 ## [0.5.3] - 2026-12-21
 
 ### Added

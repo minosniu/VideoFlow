@@ -25,6 +25,45 @@ import { assertSnapshotReceiptProviders } from '../archive/providers.js';
 import { restoreCheck } from './restore.js';
 import { assertFullCoverage } from '../relations/coverage.js';
 
+export function assertRemixOwnershipMatchesAttempt(options: {
+  repoDir: string;
+  snapshotSha: string;
+  attemptId: string;
+  resultPath: string;
+  snapshotTree: string[];
+  env?: NodeJS.ProcessEnv;
+}): void {
+  const resultRec = JSON.parse(
+    showFileAt(options.repoDir, options.snapshotSha, options.resultPath, options.env),
+  ) as { attemptId?: string };
+  if (resultRec.attemptId && resultRec.attemptId !== options.attemptId) {
+    throw new BlockedError(
+      'REMIX_ATTEMPT_MISMATCH',
+      [resultRec.attemptId, options.attemptId],
+      `BLOCKED REMIX_ATTEMPT_MISMATCH: remix result ${options.resultPath} belongs to attempt ${resultRec.attemptId}, expected ${options.attemptId}`,
+    );
+  }
+  const planIdFromResult = options.resultPath.split('/')[2];
+  const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
+  if (!options.snapshotTree.includes(remixRecPath)) {
+    throw new BlockedError(
+      'REMIX_ATTEMPT_MISMATCH',
+      ['missing_plan', options.attemptId],
+      `BLOCKED REMIX_ATTEMPT_MISMATCH: remix plan ${remixRecPath} is missing for result ${options.resultPath}`,
+    );
+  }
+  const remixRec = JSON.parse(
+    showFileAt(options.repoDir, options.snapshotSha, remixRecPath, options.env),
+  ) as { attemptId?: string };
+  if (!remixRec.attemptId || remixRec.attemptId !== options.attemptId) {
+    throw new BlockedError(
+      'REMIX_ATTEMPT_MISMATCH',
+      [remixRec.attemptId ?? 'missing_attempt_id', options.attemptId],
+      `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId ?? 'missing'}, expected ${options.attemptId}`,
+    );
+  }
+}
+
 function resolveReleaseRemixRef(
   repoDir: string,
   snapshotSha: string,
@@ -33,6 +72,21 @@ function resolveReleaseRemixRef(
   env?: NodeJS.ProcessEnv,
 ): ReleaseRemixRef | undefined {
   const tree = listTree(repoDir, snapshotSha, env);
+  if (remixResultId) {
+    const matched = tree.find(
+      (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${remixResultId}.json`),
+    );
+    if (matched) {
+      assertRemixOwnershipMatchesAttempt({
+        repoDir,
+        snapshotSha,
+        attemptId,
+        resultPath: matched,
+        snapshotTree: tree,
+        ...(env ? { env } : {}),
+      });
+    }
+  }
   const remixFiles = tree.filter(
     (p) => p.startsWith('videoflow/remixes/') && !p.includes('/results/') && p.endsWith('.json'),
   );
@@ -63,6 +117,14 @@ function resolveReleaseRemixRef(
       );
     }
     const resultObj = JSON.parse(showFileAt(repoDir, snapshotSha, chosenPath, env)) as { resultId?: string };
+    assertRemixOwnershipMatchesAttempt({
+      repoDir,
+      snapshotSha,
+      attemptId,
+      resultPath: chosenPath,
+      snapshotTree: tree,
+      env,
+    });
     return {
       planId: rec.planId,
       planDigest: rec.planDigest,
@@ -160,11 +222,14 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       }
     }
 
-    // 2. Resolve releaseId (auto or explicit)
-    const releaseId =
+    // 2. Resolve releaseId (auto or explicit); auto skips reserved V1 unless allowRealV1 is set
+    let releaseId =
       options.releaseId === 'auto'
         ? allocateNextReleaseId(options.repoDir, options.env)
         : options.releaseId;
+    if (options.releaseId === 'auto' && releaseId === 'V1' && options.allowRealV1 !== true) {
+      releaseId = 'V2';
+    }
     assertReleaseId(releaseId);
     if (releaseId === 'V1' && options.allowRealV1 !== true) {
       throw new BlockedError(
@@ -266,6 +331,14 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
 
     const now = new Date().toISOString();
     // 5. Persist request BEFORE creating the tag
+    const remix = resolveReleaseRemixRef(
+      options.repoDir,
+      options.snapshotSha,
+      options.attemptId,
+      options.remixResultId,
+      options.env,
+    );
+
     writeReleaseRequest(options.homeDir, options.projectId, {
       projectId: options.projectId,
       requestId: options.requestId,
@@ -279,14 +352,6 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       createdAt: now,
       updatedAt: now,
     });
-
-    const remix = resolveReleaseRemixRef(
-      options.repoDir,
-      options.snapshotSha,
-      options.attemptId,
-      options.remixResultId,
-      options.env,
-    );
 
     const body = validateReleaseBody({
       format: 1,
@@ -311,6 +376,14 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       `${JSON.stringify(body, null, 2)}\n`,
       options.env,
     );
+
+    const relEnv = options.env ?? process.env;
+    const allowTestFault =
+      relEnv.NODE_ENV !== 'production' &&
+      (relEnv.NODE_ENV === 'test' || relEnv.VF_ENABLE_TEST_FAULTS === '1' || Boolean(process.env.NODE_TEST_CONTEXT));
+    if (allowTestFault && relEnv.VF_TEST_FAULT === 'after_tag_before_created') {
+      throw new Error('INJECTED_FAULT: crashed after tag creation before writing status=created');
+    }
 
     // 6. Mark request as created AFTER tag succeeds
     writeReleaseRequest(options.homeDir, options.projectId, {

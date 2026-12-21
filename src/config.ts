@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConfigError } from './errors.js';
-import type { OpenMontageConfig, VideoFlowConfig } from './types.js';
+import type { ApprovalConfig, ApprovalMode, OpenMontageConfig, VideoFlowConfig } from './types.js';
 
 export const DEFAULT_CONFIG: VideoFlowConfig = {};
 
@@ -29,9 +29,36 @@ export function parseConfig(value: unknown, source = 'config'): VideoFlowConfig 
     }
   }
 
+  let approval: ApprovalConfig | undefined;
+  if (value.approval !== undefined) {
+    if (!isRecord(value.approval)) {
+      throw new ConfigError(`${source} "approval" must be an object.`);
+    }
+    if (value.approval.mode !== undefined) {
+      if (value.approval.mode !== 'issuer' && value.approval.mode !== 'direct') {
+        throw new ConfigError(`${source} "approval.mode" must be "issuer" or "direct".`);
+      }
+      approval = { mode: value.approval.mode };
+    } else {
+      approval = {};
+    }
+  }
+
   return {
     ...(openmontage !== undefined ? { openmontage } : {}),
+    ...(approval !== undefined ? { approval } : {}),
   };
+}
+
+export function resolveApprovalMode(homeDir: string, env?: NodeJS.ProcessEnv): ApprovalMode {
+  const cfg = loadConfig(homeDir);
+  const configured: ApprovalMode = cfg.approval?.mode ?? 'issuer';
+  const envMode = (env ?? process.env).VF_APPROVAL_MODE?.trim();
+  // Environment may only tighten to 'issuer', never loosen 'issuer' to 'direct'
+  if (envMode === 'issuer') {
+    return 'issuer';
+  }
+  return configured;
 }
 
 export function loadConfig(homeDir: string): VideoFlowConfig {

@@ -87,7 +87,11 @@ function remixApplyRecordPath(homeDir: string, projectId: string, requestId: str
 }
 
 function maybeInjectFault(env: NodeJS.ProcessEnv | undefined, checkpoint: string): void {
-  const fault = env?.VF_TEST_FAULT ?? process.env.VF_TEST_FAULT;
+  const faultEnv = env ?? process.env;
+  const allowTestFault =
+    faultEnv.NODE_ENV !== 'production' &&
+    (faultEnv.NODE_ENV === 'test' || faultEnv.VF_ENABLE_TEST_FAULTS === '1' || Boolean(process.env.NODE_TEST_CONTEXT));
+  const fault = allowTestFault ? faultEnv.VF_TEST_FAULT : undefined;
   if (fault === `remix-apply:${checkpoint}`) {
     throw new BlockedError(
       'OP_INTERRUPTED',

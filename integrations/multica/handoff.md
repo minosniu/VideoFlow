@@ -92,3 +92,9 @@ Use this structured JSON index block for every Multica role handoff (Steps ①�
 ## v0.5.0 Handoff Fields
 
 Include when handing off remix tasks: `projectId`, `planId`, `planDigest`, `attemptId`, `baseSha`, `snapshotSha`, `generation`, `reworkTodo`, `protectedRefs`, `changeRecordPath`, and `next`.
+
+## v0.5.4 Handoff Notes
+
+- Routine handoff → archive → verify → candidate can run deterministically via `vf pipeline prepare --repo <ws> --project <id> --file <handoff.json> --json`; escalate to an agent only on non-zero exit codes (structured JSON `{ ok: false, step, code, exitCode, items, stage?, runId?, completed, next }`).
+- `vf remix code-alloc --plan-file <plan.json>` shares `stateDir: homeDir` with `vf pipeline prepare` so codes never collide (`C1 → C2 → C2 → C3`).
+- In `direct` mode, `vf remix confirm`, `vf remix checkpoint-verify`, `vf release create`, and `vf pipeline release` verify member comments directly via `MULTICA_CLI_PATH` (`--full`); `issuer` mode remains the default and requires `--credential-file`.
