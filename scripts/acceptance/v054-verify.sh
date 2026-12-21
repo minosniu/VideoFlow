@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+npm run build
+./node_modules/.bin/tsc -p tsconfig.test.json
+node --test \
+  dist-test/test/v053-full-cli-e2e.test.js \
+  dist-test/test/v054-approval.test.js \
+  dist-test/test/v054-direct-mode.test.js \
+  dist-test/test/v054-archive.test.js \
+  dist-test/test/v054-pipeline.test.js
