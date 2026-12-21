@@ -27,7 +27,7 @@ if (!issueId || !commentId || !expectedCode || !taskId || !decisionType || !dige
 }
 
 const cli = process.env.MULTICA_CLI_PATH || 'multica';
-const raw = execFileSync(cli, ['issue', 'comment', 'list', issueId, '--compact', '--output', 'json'], {
+const raw = execFileSync(cli, ['issue', 'comment', 'list', issueId, '--full', '--compact', '--output', 'json'], {
   encoding: 'utf8',
 });
 const comments = JSON.parse(raw);
