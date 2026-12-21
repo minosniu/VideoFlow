@@ -81,13 +81,21 @@ function writePublishCheckpointDirect(
     existingData.artifacts && typeof existingData.artifacts === 'object'
       ? existingData.artifacts
       : {};
+  const existingMeta =
+    existingData.metadata && typeof existingData.metadata === 'object'
+      ? existingData.metadata
+      : {};
+  const pipelineDir = path.dirname(repoDir);
+  const omProjectId = path.basename(repoDir);
   const pyScript = [
     'import sys, json',
+    'from pathlib import Path',
     `sys.path.insert(0, ${JSON.stringify(omDir)})`,
     'from lib.checkpoint import write_checkpoint',
     `artifacts = json.loads(${JSON.stringify(JSON.stringify(existingArtifacts))})`,
-    `meta = {"approved_by": ${JSON.stringify(authorId)}, "approval_comment_id": ${JSON.stringify(commentId)}}`,
-    `write_checkpoint(${JSON.stringify(repoDir)}, ${JSON.stringify(projectId)}, "publish", "completed", artifacts, human_approved=True, metadata=meta)`,
+    `meta = json.loads(${JSON.stringify(JSON.stringify(existingMeta))})`,
+    `meta.update({"approved_by": ${JSON.stringify(authorId)}, "approval_comment_id": ${JSON.stringify(commentId)}})`,
+    `write_checkpoint(Path(${JSON.stringify(pipelineDir)}), ${JSON.stringify(omProjectId)}, "publish", "completed", artifacts, human_approved=True, metadata=meta)`,
   ].join('\n');
   execFileSync(pyBin, ['-c', pyScript], { cwd: repoDir, env: env ?? process.env, stdio: 'pipe' });
   return true;
