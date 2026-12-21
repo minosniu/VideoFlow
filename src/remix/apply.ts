@@ -45,7 +45,7 @@ export interface RemixApplyResult {
   baseSha: string;
   snapshotSha?: string;
   patchedFiles: string[];
-  copiedAssets: Array<{ path: string; sha256: string; sourceSha: string }>;
+  copiedAssets: Array<{ path: string; sha256: string; sourceSha: string; sourcePath?: string }>;
   reworkTodo: string[];
   protectedRefs: string[];
   sourceLfsRetention: Array<{ sourceSha: string; sourcePath: string; blobId?: string }>;
@@ -384,7 +384,7 @@ export function applyRemix(options: {
     maybeInjectFault(env, 'after-refs');
 
     const patchedFiles: string[] = [];
-    const copiedAssets: Array<{ path: string; sha256: string; sourceSha: string }> = [];
+    const copiedAssets: Array<{ path: string; sha256: string; sourceSha: string; sourcePath: string }> = [];
 
     // 1. Copy & verify non-inherited source objects (including narration stems and C6 remaps)
     const copyAndVerify = (sourceSha: string, sourceRel: string, destRel: string): void => {
@@ -436,7 +436,7 @@ export function applyRemix(options: {
           `BLOCKED LFS_OID_MISMATCH: copied ${destRel} failed SHA-256 verification`,
         );
       }
-      copiedAssets.push({ path: destRel, sha256: actualSha256, sourceSha });
+      copiedAssets.push({ path: destRel, sha256: actualSha256, sourceSha, sourcePath: sourceRel });
       if (!patchedFiles.includes(destRel)) patchedFiles.push(destRel);
     };
 
@@ -763,23 +763,22 @@ export function applyRemix(options: {
       const importStage = validateStageRecord({
         format: 1,
         projectId: plan.projectId,
-        pipeline: 'videoflow',
+        pipeline: 'animated-explainer',
         stage: 'assets',
         attemptId,
         changeId,
         taskId: plan.planId,
         archiveTaskId: `remix-import-${plan.planId}`,
-        runId: requestId,
+        runId: `remix-import-${plan.planId}`,
         retryCount: 0,
         baseSha: plan.baseSha,
         events: copiedAssets.map((c, idx) => ({
-          eventId: `evt-import-${idx + 1}`,
+          eventId: `remix-import-${plan.planId}:${idx + 1}`,
           action: 'import',
           inputs: [],
-          outputs: [{ path: c.path, sha256: c.sha256 }],
-          evidence: [`${c.sourceSha}:${c.path}`],
+          path: c.path,
+          evidence: [`${c.sourceSha}:${c.sourcePath}`],
         })),
-        createdAt: new Date().toISOString(),
       });
       writeJsonAtomic(importRecordAbs, importStage);
       patchedFiles.push(importRecordRel);
