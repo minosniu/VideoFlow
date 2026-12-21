@@ -40,6 +40,10 @@ if (comment.deleted_at) {
   console.error(`BLOCKED APPROVAL_COMMENT_DELETED: ${commentId}`);
   process.exit(28);
 }
+if (typeof comment.revision === 'number' && comment.revision > 1) {
+  console.error(`BLOCKED APPROVAL_COMMENT_EDITED: ${commentId} revision=${comment.revision}`);
+  process.exit(28);
+}
 if (comment.author_type !== 'member') {
   console.error(`BLOCKED APPROVAL_NON_MEMBER_AUTHOR: ${String(comment.author_type)}`);
   process.exit(28);

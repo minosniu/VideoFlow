@@ -194,6 +194,7 @@ export interface ApprovalCredential {
   opKey: string;
   authorId: string;
   commentId: string;
+  commentRevision?: number;
   commentUpdatedAt?: string;
   issuedAt: string;
   expiresAt: string;
@@ -279,6 +280,13 @@ export function verifyApprovalCredential(options: {
       'APPROVAL_OP_KEY_MISMATCH',
       [cred.opKey, options.opKey],
       `BLOCKED APPROVAL_OP_KEY_MISMATCH: credential opKey does not match`,
+    );
+  }
+  if (typeof cred.commentRevision === 'number' && cred.commentRevision > 1) {
+    throw new BlockedError(
+      'APPROVAL_COMMENT_EDITED',
+      [cred.code, String(cred.commentRevision)],
+      `BLOCKED APPROVAL_COMMENT_EDITED: comment revision ${cred.commentRevision} indicates an edited approval`,
     );
   }
   if (cred.consumedAt || (options.ledgerDir && fs.existsSync(consumedLedgerFile(options.ledgerDir, cred.opKey)))) {
