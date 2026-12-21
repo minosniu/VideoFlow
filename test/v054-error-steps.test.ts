@@ -63,7 +63,7 @@ function runVf(args: string[], env: NodeJS.ProcessEnv) {
   return spawnSync(process.execPath, [CLI_BIN, ...args], { env, encoding: 'utf8' });
 }
 
-test('E8-1: prepare missing final video reports step=validate_spec', () => {
+test('E8-1: prepare missing final video reports step=candidate_create and completed includes restore_check', () => {
   const ctx = initRepo('missing-final');
   try {
     const spec = JSON.parse(fs.readFileSync(ctx.specPath, 'utf8')) as Record<string, unknown>;
@@ -73,8 +73,9 @@ test('E8-1: prepare missing final video reports step=validate_spec', () => {
     assert.notEqual(r.status, 0);
     const j = JSON.parse(r.stdout) as { code: string; step: string; completed: string[] };
     console.log('E8_1=' + JSON.stringify({ code: j.code, step: j.step, completed: j.completed }));
-    assert.equal(j.step, 'validate_spec');
-    assert.notEqual(j.step, 'pipeline');
+    assert.equal(j.code, 'FINAL_MISSING');
+    assert.equal(j.step, 'candidate_create');
+    assert.ok(j.completed.includes('restore_check'));
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }

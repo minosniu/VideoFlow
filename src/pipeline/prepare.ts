@@ -340,7 +340,10 @@ export function runPipelinePrepare(options: {
 
   const finalAbs = path.join(options.repoDir, spec.finalPath);
   if (!fs.existsSync(finalAbs)) {
-    throw new BlockedError('FINAL_MISSING', [spec.finalPath], `BLOCKED FINAL_MISSING: ${spec.finalPath}`);
+    throw attachPipelineContext(
+      new BlockedError('FINAL_MISSING', [spec.finalPath], `BLOCKED FINAL_MISSING: ${spec.finalPath}`),
+      { step: 'candidate_create', completed: [...completed] },
+    );
   }
   const finalSha256 = crypto.createHash('sha256').update(fs.readFileSync(finalAbs)).digest('hex');
 
