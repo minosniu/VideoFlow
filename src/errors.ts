@@ -221,13 +221,13 @@ export function toErrorJson(
   if (err instanceof LockedError) {
     return {
       ok: false,
-      step: context.step,
+      step: effective.step,
       code: 'LOCKED',
       exitCode: err.exitCode,
       message: err.message,
       items: [],
-      ...(context.stage ? { stage: context.stage } : {}),
-      ...(context.runId ? { runId: context.runId } : {}),
+      ...(effective.stage ? { stage: effective.stage } : {}),
+      ...(effective.runId ? { runId: effective.runId } : {}),
       completed,
       next: 'retry',
     };
@@ -235,26 +235,26 @@ export function toErrorJson(
   if (err instanceof VideoFlowError) {
     return {
       ok: false,
-      step: context.step,
+      step: effective.step,
       code: err.code,
       exitCode: err.exitCode,
       message: err.message,
       items: [],
-      ...(context.stage ? { stage: context.stage } : {}),
-      ...(context.runId ? { runId: context.runId } : {}),
+      ...(effective.stage ? { stage: effective.stage } : {}),
+      ...(effective.runId ? { runId: effective.runId } : {}),
       completed,
       next: 'escalate',
     };
   }
   return {
     ok: false,
-    step: context.step,
+    step: effective.step,
     code: 'INTERNAL',
     exitCode: EXIT_CODE.BLOCKED,
     message: err instanceof Error ? err.message : String(err),
     items: [],
-    ...(context.stage ? { stage: context.stage } : {}),
-    ...(context.runId ? { runId: context.runId } : {}),
+    ...(effective.stage ? { stage: effective.stage } : {}),
+    ...(effective.runId ? { runId: effective.runId } : {}),
     completed,
     next: 'escalate',
   };

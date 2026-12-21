@@ -51,10 +51,13 @@ export function runPipelinePrepare(options: {
   completed.push('validate_spec');
 
   if (spec.projectId !== options.projectId) {
-    throw new BlockedError(
-      'PROJECT_MISMATCH',
-      [spec.projectId, options.projectId],
-      `BLOCKED PROJECT_MISMATCH: handoff projectId ${spec.projectId} != ${options.projectId}`,
+    throw attachPipelineContext(
+      new BlockedError(
+        'PROJECT_MISMATCH',
+        [spec.projectId, options.projectId],
+        `BLOCKED PROJECT_MISMATCH: handoff projectId ${spec.projectId} != ${options.projectId}`,
+      ),
+      { step: 'validate_spec', completed: [...completed] },
     );
   }
 

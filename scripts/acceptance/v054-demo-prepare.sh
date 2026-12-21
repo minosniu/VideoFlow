@@ -13,6 +13,22 @@ REPO_DIR="${DEMO_ROOT}/proj-demo"
 VF_BIN="${VF_BIN:-$(pwd)/dist/cli.js}"
 : "${VF_AUTHORIZED_AUTHORS:?Set VF_AUTHORIZED_AUTHORS to Minos real Multica member ID}"
 AUTHORIZED_AUTHOR="${VF_AUTHORIZED_AUTHORS}"
+ISSUE_REF="${ISSUE_REF:-ISSUE-118}"
+mkdir -p "${HOME_DIR}/approval-codes"
+COUNTER_FILE="${HOME_DIR}/approval-codes/${ISSUE_REF}.json"
+if [[ ! -f "${COUNTER_FILE}" ]]; then
+  if [[ -n "${START_CODE_COUNTER:-}" ]]; then
+    printf '{"P":0,"C":%s}\n' "${START_CODE_COUNTER}" > "${COUNTER_FILE}"
+  else
+    PERSISTENT_COUNTER="${VIDEOFLOW_COUNTER_DIR:-${HOME}/.videoflow/approval-codes}/${ISSUE_REF}.json"
+    if [[ -f "${PERSISTENT_COUNTER}" ]]; then
+      cp "${PERSISTENT_COUNTER}" "${COUNTER_FILE}"
+    else
+      echo "ERROR: No approval-code counter found. Set START_CODE_COUNTER (e.g., 3 for C4 on ISSUE-118) or provide ${PERSISTENT_COUNTER} to avoid reusing codes." >&2
+      exit 1
+    fi
+  fi
+fi
 
 export OPENMONTAGE_DIR
 export VIDEOFLOW_HOME="${HOME_DIR}"

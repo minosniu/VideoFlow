@@ -203,7 +203,11 @@ export function runPipelineRelease(options: {
         { step: 'verify_gates', completed: [...completed] },
       );
     }
-    assertReworkGate({ repoDir: options.repoDir, changeId: cand.changeId, stage: 'release' });
+    try {
+      assertReworkGate({ repoDir: options.repoDir, changeId: cand.changeId, stage: 'release' });
+    } catch (err) {
+      throw attachPipelineContext(err, { step: 'verify_gates', completed: [...completed] });
+    }
     if (!matchedResultPath) {
       throw attachPipelineContext(
         new BlockedError(
