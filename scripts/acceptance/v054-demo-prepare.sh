@@ -143,7 +143,7 @@ git -C "${REPO_DIR}" add . >/dev/null
 git -C "${REPO_DIR}" commit -m "demo: init playable video project with plan-demo" >/dev/null
 BASE_SHA="$(git -C "${REPO_DIR}" rev-parse HEAD)"
 
-# Initialize real production task using vf remix task-init
+# Initialize real task via vf remix task-init (seq=0, engineering), then hand off to production (seq=1)
 node "${VF_BIN}" remix task-init \
   --repo "${REPO_DIR}" \
   --project proj-demo \
@@ -151,7 +151,17 @@ node "${VF_BIN}" remix task-init \
   --issue ISSUE-118 \
   --stage publish \
   --request req-demo-init \
+  --to engineering \
+  --at "${BASE_SHA}" >/dev/null
+
+node "${VF_BIN}" remix handoff \
+  --repo "${REPO_DIR}" \
+  --project proj-demo \
+  --task task-demo \
+  --from engineering \
   --to production \
+  --stage publish \
+  --seq 0 \
   --at "${BASE_SHA}" >/dev/null
 
 SPEC_PATH="${DEMO_ROOT}/handoff.json"
@@ -164,7 +174,7 @@ cat > "${SPEC_PATH}" <<JSON
   "attemptId": "att-demo",
   "changeId": "chg-demo",
   "authorizationId": "auth-001",
-  "seq": 0,
+  "seq": 1,
   "baseSha": "${BASE_SHA}",
   "finalPath": "exports/final.mp4",
   "result": {
