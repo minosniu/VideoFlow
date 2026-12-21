@@ -57,16 +57,61 @@ export function runPipelinePrepare(options: {
   verifyAuthorizationScope(options.repoDir, 'publish', spec.authorizationId);
   completed.push('verify_authorization');
 
-  // B5/G6: Reject stale handoff seq and perform production -> engineering handoff when needed
+  // B5/G6: Verify handoff identity via persisted handoff record (never allow merely by owner/seq/headSha)
+  const specDigest = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        projectId: spec.projectId,
+        issue: spec.issue,
+        taskId: spec.taskId,
+        attemptId: spec.attemptId,
+        changeId: spec.changeId,
+        authorizationId: spec.authorizationId,
+        seq: spec.seq,
+        baseSha: spec.baseSha,
+        finalPath: spec.finalPath,
+        result: spec.result ?? null,
+        stages: spec.stages,
+      }),
+    )
+    .digest('hex');
+  const handoffRecordPath = path.join(
+    options.homeDir,
+    'projects',
+    spec.projectId,
+    'prepare-handoffs',
+    `${spec.taskId}.json`,
+  );
+  const priorHandoff = fs.existsSync(handoffRecordPath)
+    ? (JSON.parse(fs.readFileSync(handoffRecordPath, 'utf8')) as {
+        digest?: string;
+        seq?: number;
+        baseSha?: string;
+        handedOff?: boolean;
+      })
+    : null;
+  const isSameHandoffRerun =
+    priorHandoff !== null &&
+    priorHandoff.handedOff === true &&
+    priorHandoff.digest === specDigest &&
+    priorHandoff.seq === spec.seq &&
+    priorHandoff.baseSha === spec.baseSha;
+
   const remixTask = readRemixTask(options.homeDir, spec.projectId, spec.taskId);
-  if (remixTask && typeof remixTask.handoffSeq === 'number' && spec.seq < remixTask.handoffSeq) {
+  if (
+    remixTask &&
+    typeof remixTask.handoffSeq === 'number' &&
+    spec.seq < remixTask.handoffSeq &&
+    !isSameHandoffRerun
+  ) {
     throw new BlockedError(
       'HANDOFF_STALE',
       [String(spec.seq), String(remixTask.handoffSeq)],
       `BLOCKED HANDOFF_STALE: handoff seq ${spec.seq} is older than task seq ${remixTask.handoffSeq}`,
     );
   }
-  if (remixTask && remixTask.owner === 'production') {
+  if (remixTask && remixTask.owner === 'production' && !isSameHandoffRerun) {
     handoffRemixTask({
       homeDir: options.homeDir,
       projectId: spec.projectId,
@@ -79,6 +124,23 @@ export function runPipelinePrepare(options: {
       executionEpoch: remixTask.executionEpoch,
       headSha: spec.baseSha,
     });
+    fs.mkdirSync(path.dirname(handoffRecordPath), { recursive: true });
+    fs.writeFileSync(
+      handoffRecordPath,
+      `${JSON.stringify(
+        {
+          format: 1,
+          digest: specDigest,
+          seq: spec.seq,
+          baseSha: spec.baseSha,
+          handedOff: true,
+          recordedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    );
     completed.push('handoff:production->engineering');
   }
   completed.push('verify_seq');
