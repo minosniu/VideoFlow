@@ -325,6 +325,38 @@ export function allocateApprovalShortCode(options: {
   const data = fs.existsSync(file)
     ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { P: number; C: number })
     : { P: 0, C: 0 };
+  // R4-7: Seed counter from legacy projects/*/approval-codes/<issueRef>.json without regressing
+  const projectsDir = path.join(options.stateDir, 'projects');
+  if (fs.existsSync(projectsDir)) {
+    for (const proj of fs.readdirSync(projectsDir)) {
+      const legacyFile = path.join(projectsDir, proj, 'approval-codes', `${options.issueRef}.json`);
+      if (!fs.existsSync(legacyFile)) continue;
+      try {
+        const legacy = JSON.parse(fs.readFileSync(legacyFile, 'utf8')) as {
+          P?: number;
+          C?: number;
+          next?: number;
+          codes?: Record<string, unknown>;
+        };
+        if (typeof legacy.P === 'number') data.P = Math.max(data.P ?? 0, legacy.P);
+        if (typeof legacy.C === 'number') data.C = Math.max(data.C ?? 0, legacy.C);
+        if (typeof legacy.next === 'number' && legacy.next > 1) {
+          data.C = Math.max(data.C ?? 0, legacy.next - 1);
+        }
+        if (legacy.codes && typeof legacy.codes === 'object') {
+          for (const key of Object.keys(legacy.codes)) {
+            const m = /^(P|C)(\d+)$/.exec(key);
+            if (m) {
+              const pfx = m[1] as 'P' | 'C';
+              data[pfx] = Math.max(data[pfx] ?? 0, Number(m[2]));
+            }
+          }
+        }
+      } catch {
+        // ignore unreadable legacy file
+      }
+    }
+  }
   data[options.prefix] = (data[options.prefix] ?? 0) + 1;
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
   const code = `${options.prefix}${data[options.prefix]}`;

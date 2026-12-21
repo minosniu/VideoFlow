@@ -137,7 +137,7 @@ export function runPipelinePrepare(options: {
     );
   }
 
-  // Item 6: Reject stale OR skipped-ahead seq when remix task exists
+  // Item 6: Reject stale OR skipped-ahead seq when remix task exists, or invalid seq when no task exists
   if (
     remixTask &&
     typeof remixTask.handoffSeq === 'number' &&
@@ -149,6 +149,16 @@ export function runPipelinePrepare(options: {
         'HANDOFF_STALE',
         [String(spec.seq), String(remixTask.handoffSeq)],
         `BLOCKED HANDOFF_STALE: handoff seq ${spec.seq} does not match task seq ${remixTask.handoffSeq}`,
+      ),
+      { step: 'handoff', completed: [...completed] },
+    );
+  }
+  if (!remixTask && spec.seq !== 1 && !isSameHandoffRerun) {
+    throw attachPipelineContext(
+      new BlockedError(
+        'HANDOFF_STALE',
+        [String(spec.seq), '1'],
+        `BLOCKED HANDOFF_STALE: handoff seq ${spec.seq} is invalid when no remix task exists (expected 1)`,
       ),
       { step: 'handoff', completed: [...completed] },
     );
@@ -237,16 +247,24 @@ export function runPipelinePrepare(options: {
     });
     if (recorded.snapshotSha) {
       currentBaseSha = recorded.snapshotSha;
-    } else {
+    } else if (!recorded.deduplicated) {
       const resultRel = `videoflow/remixes/${spec.result.planId}/results/${spec.result.resultId}.json`;
       if (fs.existsSync(path.join(options.repoDir, resultRel))) {
-        runGit(['add', '--', resultRel], { cwd: options.repoDir, env: options.env });
-        runGit(['commit', '--only', '-m', `vf: record remix result ${spec.result.resultId}`, '--', resultRel], {
+        const statusOut = runGit(['status', '--porcelain', '--', resultRel], {
           cwd: options.repoDir,
           env: options.env,
         });
+        if (statusOut.stdout.trim().length > 0) {
+          runGit(['add', '--', resultRel], { cwd: options.repoDir, env: options.env });
+          runGit(['commit', '--only', '-m', `vf: record remix result ${spec.result.resultId}`, '--', resultRel], {
+            cwd: options.repoDir,
+            env: options.env,
+          });
+        }
         currentBaseSha = headSha(options.repoDir, options.env);
       }
+    } else {
+      currentBaseSha = headSha(options.repoDir, options.env);
     }
     // Item 2: persist resultSnapshotSha so rerunning prepare recognizes its own result commit
     fs.mkdirSync(path.dirname(handoffRecordPath), { recursive: true });

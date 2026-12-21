@@ -211,7 +211,7 @@ test('R4-3: pipeline release rejects cross-attempt remix plan with REMIX_ATTEMPT
     taskId: 'task-r4-3',
     attemptId: 'att-r4-3',
     changeId: 'chg-r4-3',
-    authId: 'auth-r4-3',
+    authId: 'auth-001',
     runId: 'run-r4-3',
   });
   try {
@@ -254,6 +254,17 @@ test('R4-3: pipeline release rejects cross-attempt remix plan with REMIX_ATTEMPT
       JSON.stringify({ approval: { mode: 'direct', allowlist: ['member-1'] } }),
       'utf8',
     );
+    const stubMultica = path.join(ctx.root, 'stub-multica.sh');
+    const commentTs = new Date(Date.now() + 1000).toISOString();
+    fs.writeFileSync(
+      stubMultica,
+      `#!/usr/bin/env bash
+cat <<'EOF'
+[{"id":"cmt-r4-3","author_id":"member-1","author_type":"member","content":"批准 ${prepJson.candidate}","body":"批准 ${prepJson.candidate}","created_at":"${commentTs}"}]
+EOF
+`,
+      { mode: 0o755 },
+    );
     const rel = await runCli(
       [
         'pipeline',
@@ -266,10 +277,20 @@ test('R4-3: pipeline release rejects cross-attempt remix plan with REMIX_ATTEMPT
         prepJson.candidate,
         '--json',
       ],
-      { env: { ...process.env, VIDEOFLOW_HOME: ctx.homeDir, VF_APPROVAL_MODE: 'direct' } },
+      {
+        env: {
+          ...process.env,
+          VIDEOFLOW_HOME: ctx.homeDir,
+          VF_APPROVAL_MODE: 'direct',
+          VF_AUTHORIZED_AUTHORS: 'member-1',
+          MULTICA_CLI_PATH: stubMultica,
+        },
+      },
     );
     assert.notEqual(rel.exitCode, 0, 'expected cross-attempt release to fail');
     assert.match(rel.stderr + rel.stdout, /REMIX_ATTEMPT_MISMATCH/);
+    const tags = execFileSync('git', ['tag', '--list'], { cwd: ctx.repoDir, encoding: 'utf8' }).trim();
+    assert.equal(tags, '', `expected no release tag on REMIX_ATTEMPT_MISMATCH, got: ${tags}`);
   } finally {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }
