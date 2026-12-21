@@ -261,6 +261,7 @@ interface ParsedCli {
     approvalFile?: string;
     phase?: string;
     planFile?: string;
+    prefix?: string;
     approver?: string;
     supersedes?: string;
     mixPath?: string;
@@ -355,6 +356,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--approval-file': 'approvalFile',
       '--phase': 'phase',
       '--plan-file': 'planFile',
+      '--prefix': 'prefix',
       '--approver': 'approver',
       '--supersedes': 'supersedes',
       '--mix-path': 'mixPath',
@@ -888,27 +890,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(task) : `${task.taskId}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'op') {
-        const projectId = requireFlag(parsed.flags.project, '--project');
-        const taskId = requireFlag(parsed.flags.task, '--task');
-        const action = requireFlag(parsed.flags.action, '--action');
-        const objectRef = requireFlag(parsed.flags.target, '--target');
-        const phase = requireFlag(parsed.flags.phase, '--phase') as ExternalOpPhase;
-        const res = recordExternalOp({
-          homeDir,
-          projectId,
-          taskId,
-          action,
-          objectRef,
-          phase,
-          ...(parsed.flags.receipt ? { receipt: parsed.flags.receipt } : {}),
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(res) : `${res.op.opKey}\n`,
           stderr: '',
         };
       }
@@ -1486,15 +1467,22 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (parsed.subcommand === 'code-alloc') {
         const projectId = requireFlag(parsed.flags.project, '--project');
         const issueRef = requireFlag(parsed.flags.issue, '--issue');
-        const prefix = (parsed.flags.stage ?? 'P') === 'C' ? 'C' : 'P';
+        const rawPrefix = parsed.flags.prefix ?? parsed.flags.stage;
+        if (rawPrefix !== 'P' && rawPrefix !== 'C') {
+          throw new VideoFlowError(
+            `INVALID_PREFIX: --prefix must be P or C (got "${rawPrefix ?? ''}")`,
+            EXIT_CODE.VALIDATION,
+            'VALIDATION',
+          );
+        }
         const code = allocateApprovalShortCode({
           stateDir: path.join(homeDir, 'projects', projectId),
           issueRef,
-          prefix,
+          prefix: rawPrefix,
         });
         return {
           exitCode: 0,
-          stdout: parsed.flags.json ? printJson({ code, issueRef, prefix }) : `${code}\n`,
+          stdout: parsed.flags.json ? printJson({ code, issueRef, prefix: rawPrefix }) : `${code}\n`,
           stderr: '',
         };
       }

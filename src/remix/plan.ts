@@ -469,11 +469,34 @@ export function planRemix(options: {
         if (seg.sceneId && dur !== undefined) {
           const prevEnd = narrationDurations.get(seg.sceneId) ?? 0;
           const sceneDur = sceneDurations.get(seg.sceneId) ?? Number.POSITIVE_INFINITY;
-          const orderedSceneIds = Array.from(sceneDurations.keys());
-          const orderedSceneDurs = orderedSceneIds.map((id) => sceneDurations.get(id) ?? 0);
-          const { starts: orderedStarts } = computeTargetStarts(orderedSceneDurs);
-          const sceneIdx = orderedSceneIds.indexOf(seg.sceneId);
-          const sourceSceneStart = sceneIdx >= 0 ? (orderedStarts[sceneIdx] ?? 0) : (seg.startSeconds ?? 0);
+          let sourceSceneStart: number | undefined;
+          const srcCuts = (srcEd?.data.cuts ?? []) as Array<Record<string, unknown>>;
+          if (Array.isArray(srcCuts) && srcCuts.length > 0) {
+            let acc = 0;
+            for (const c of srcCuts) {
+              const sid = typeof c.scene_id === 'string' ? c.scene_id : undefined;
+              if (typeof c.start_seconds === 'number') {
+                if (sid === seg.sceneId) {
+                  sourceSceneStart = c.start_seconds;
+                  break;
+                }
+              } else if (typeof c.in_seconds === 'number' && typeof c.out_seconds === 'number') {
+                if (sid === seg.sceneId) {
+                  sourceSceneStart = acc;
+                  break;
+                }
+                acc += c.out_seconds - c.in_seconds;
+              }
+            }
+          }
+          if (sourceSceneStart === undefined) {
+            sourceSceneStart = seg.startSeconds ?? 0;
+            for (const other of resolvedSegs) {
+              if (other.sceneId === seg.sceneId && typeof other.startSeconds === 'number' && other.startSeconds < sourceSceneStart) {
+                sourceSceneStart = other.startSeconds;
+              }
+            }
+          }
           const segTimeline = computeSceneTimeline({
             sceneId: seg.sceneId,
             sceneDurationSeconds: sceneDur,
