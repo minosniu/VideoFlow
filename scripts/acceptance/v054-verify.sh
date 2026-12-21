@@ -8,4 +8,5 @@ node --test \
   dist-test/test/v054-approval.test.js \
   dist-test/test/v054-direct-mode.test.js \
   dist-test/test/v054-archive.test.js \
-  dist-test/test/v054-pipeline.test.js
+  dist-test/test/v054-pipeline.test.js \
+  dist-test/test/v054-checkpoint.test.js
