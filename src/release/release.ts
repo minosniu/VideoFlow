@@ -315,7 +315,11 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       options.env,
     );
 
-    if ((options.env ?? process.env).VF_TEST_FAULT === 'after_tag_before_created') {
+    const relEnv = options.env ?? process.env;
+    const allowTestFault =
+      relEnv.NODE_ENV !== 'production' &&
+      (relEnv.NODE_ENV === 'test' || relEnv.VF_ENABLE_TEST_FAULTS === '1' || Boolean(process.env.NODE_TEST_CONTEXT));
+    if (allowTestFault && relEnv.VF_TEST_FAULT === 'after_tag_before_created') {
       throw new Error('INJECTED_FAULT: crashed after tag creation before writing status=created');
     }
 

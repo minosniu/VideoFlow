@@ -11,7 +11,7 @@ import { verifyDirectApproval } from '../archive/approval-source.js';
 import { readChangeRecord } from '../archive/change.js';
 import { assertReworkGate } from '../archive/rework.js';
 import { resolveApprovalMode } from '../config.js';
-import { BlockedError } from '../errors.js';
+import { attachPipelineContext, BlockedError } from '../errors.js';
 import { runGit } from '../git/exec.js';
 import { listTree, showFileAt } from '../git/repo.js';
 import { resolveOpenMontagePython } from '../openmontage.js';
@@ -209,10 +209,13 @@ export function runPipelineRelease(options: {
       attemptId?: string;
     };
     if (resultRec.attemptId && resultRec.attemptId !== cand.attemptId) {
-      throw new BlockedError(
-        'REMIX_ATTEMPT_MISMATCH',
-        [resultRec.attemptId, cand.attemptId],
-        `BLOCKED REMIX_ATTEMPT_MISMATCH: remix result ${matchedResultPath} belongs to attempt ${resultRec.attemptId}, expected ${cand.attemptId}`,
+      throw attachPipelineContext(
+        new BlockedError(
+          'REMIX_ATTEMPT_MISMATCH',
+          [resultRec.attemptId, cand.attemptId],
+          `BLOCKED REMIX_ATTEMPT_MISMATCH: remix result ${matchedResultPath} belongs to attempt ${resultRec.attemptId}, expected ${cand.attemptId}`,
+        ),
+        { step: 'verify_remix', completed: [...completed] },
       );
     }
     const planIdFromResult = matchedResultPath.split('/')[2];
@@ -220,10 +223,13 @@ export function runPipelineRelease(options: {
     if (snapshotTree.includes(remixRecPath)) {
       const remixRec = JSON.parse(showFileAt(options.repoDir, cand.snapshotSha, remixRecPath, options.env)) as { attemptId?: string };
       if (remixRec.attemptId && remixRec.attemptId !== cand.attemptId) {
-        throw new BlockedError(
-          'REMIX_ATTEMPT_MISMATCH',
-          [remixRec.attemptId, cand.attemptId],
-          `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId}, expected ${cand.attemptId}`,
+        throw attachPipelineContext(
+          new BlockedError(
+            'REMIX_ATTEMPT_MISMATCH',
+            [remixRec.attemptId, cand.attemptId],
+            `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId}, expected ${cand.attemptId}`,
+          ),
+          { step: 'verify_remix', completed: [...completed] },
         );
       }
     }
@@ -307,7 +313,11 @@ export function runPipelineRelease(options: {
     remixResultId: cand.resultId,
     ...(options.env ? { env: options.env } : {}),
   });
-  if ((options.env ?? process.env).VF_TEST_FAULT === 'after_tag') {
+  const releaseEnv = options.env ?? process.env;
+  const allowTestFault =
+    releaseEnv.NODE_ENV !== 'production' &&
+    (releaseEnv.NODE_ENV === 'test' || releaseEnv.VF_ENABLE_TEST_FAULTS === '1' || Boolean(process.env.NODE_TEST_CONTEXT));
+  if (allowTestFault && releaseEnv.VF_TEST_FAULT === 'after_tag') {
     throw new Error('INJECTED_FAULT: crashed after tag creation before finalizing pre_tag ledger');
   }
   finalizeApprovalLedgerEntry({ ledgerDir: options.homeDir, opKey: preTagCred.opKey });
