@@ -11,4 +11,5 @@ node --test \
   dist-test/test/v054-pipeline.test.js \
   dist-test/test/v054-checkpoint.test.js \
   dist-test/test/v054-round3-repro.test.js \
-  dist-test/test/v054-b6-release-create.test.js
+  dist-test/test/v054-b6-release-create.test.js \
+  dist-test/test/v054-b6-b8-cli.test.js
