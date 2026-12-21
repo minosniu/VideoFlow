@@ -27,6 +27,9 @@ test('matchApprovalComment accepts valid approvals and rejects false positives',
   assert.equal(matchApprovalComment('批准 C2，C1 再改改', 'C1'), false);
   assert.equal(matchApprovalComment('可以批准 C1 吗？', 'C1'), false);
   assert.equal(matchApprovalComment('批准 C12', 'C1'), false);
+  assert.equal(matchApprovalComment('@Mika 不要 批准 C1', 'C1'), false);
+  assert.equal(matchApprovalComment('@Mika do not 批准 C1', 'C1'), false);
+  assert.equal(matchApprovalComment('@Mika 先别 批准C1', 'C1'), false);
   assert.equal(matchApprovalComment('', 'C1'), false);
 });
 
