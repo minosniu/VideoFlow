@@ -45,9 +45,27 @@ function setupReleaseCreateCase(c: (typeof CASES)[number], managed: boolean) {
   execFileSync('git', ['init', '-b', 'attempt/att-ok'], { cwd: repoDir });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  execFileSync('git', ['lfs', 'install', '--local'], { cwd: repoDir });
+  execFileSync('git', ['lfs', 'track', '*.mp4'], { cwd: repoDir });
   const finalBytes = Buffer.from(`bytes-${c.name}`);
   const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
   fs.writeFileSync(path.join(repoDir, 'exports', 'final.mp4'), finalBytes);
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'receipts', 'run-rc'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repoDir, 'videoflow', 'receipts', 'run-rc', 'r1.json'),
+    JSON.stringify({
+      format: 1,
+      projectId: 'proj-rc',
+      runId: 'run-rc',
+      opId: 'op-rc-1',
+      provider: 'local',
+      tool: 'ffmpeg',
+      status: 'succeeded',
+      inputs: [],
+      outputs: [{ path: 'exports/final.mp4', contentId: `sha256:${finalSha256}` }],
+    }),
+    'utf8',
+  );
   const ckptBefore = JSON.stringify({ stage: 'publish', status: 'completed', human_approved: true });
   fs.writeFileSync(path.join(repoDir, 'checkpoint_publish.json'), ckptBefore, 'utf8');
   fs.writeFileSync(
@@ -142,6 +160,20 @@ function setupReleaseCreateCase(c: (typeof CASES)[number], managed: boolean) {
     `#!/usr/bin/env bash\ncat <<'EOF'\n[{"id":"cmt-rc","author_id":"member-1","author_type":"member","content":"批准 C1","body":"批准 C1","created_at":"${ts}"}]\nEOF\n`,
     { mode: 0o755 },
   );
+  fs.mkdirSync(path.join(homeDir, 'consumed-credentials'), { recursive: true });
+  const ncKey = `task-rc:native_checkpoint:${snapshotSha}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (managed) {
+    fs.writeFileSync(
+      path.join(homeDir, 'consumed-credentials', `${ncKey}.json`),
+      JSON.stringify({
+        opKey: `task-rc:native_checkpoint:${snapshotSha}`,
+        decisionType: 'native_checkpoint',
+        state: 'consumed',
+        consumedAt: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+  }
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     VIDEOFLOW_HOME: homeDir,
@@ -206,7 +238,8 @@ for (const managed of [true, false]) {
 
         const ledgerDir = path.join(ctx.homeDir, 'consumed-credentials');
         const ledgerFiles = fs.existsSync(ledgerDir) ? fs.readdirSync(ledgerDir) : [];
-        assert.equal(ledgerFiles.length, 0, `${modeLabel}:${c.name} wrote ledger: ${ledgerFiles.join(',')}`);
+        const preTagFiles = ledgerFiles.filter((f) => f.includes('pre_tag'));
+        assert.equal(preTagFiles.length, 0, `${modeLabel}:${c.name} wrote pre_tag ledger: ${preTagFiles.join(',')}`);
 
         const ckptAfter = fs.readFileSync(path.join(ctx.repoDir, 'checkpoint_publish.json'), 'utf8');
         assert.equal(ckptAfter, ctx.ckptBefore, `${modeLabel}:${c.name} modified checkpoint`);
