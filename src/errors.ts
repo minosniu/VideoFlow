@@ -167,16 +167,30 @@ export interface StructuredErrorJson {
   next: ErrorNextAction;
 }
 
+export interface PipelineErrorContext {
+  step: string;
+  stage?: string;
+  runId?: string;
+  completed?: string[];
+}
+
+export function attachPipelineContext<T>(err: T, context: PipelineErrorContext): T {
+  if (err && typeof err === 'object') {
+    (err as { pipelineContext?: PipelineErrorContext }).pipelineContext = context;
+  }
+  return err;
+}
+
 export function toErrorJson(
   err: unknown,
-  context: {
-    step: string;
-    stage?: string;
-    runId?: string;
-    completed?: string[];
-  },
+  context: PipelineErrorContext,
 ): StructuredErrorJson {
-  const completed = context.completed ?? [];
+  const attached =
+    err && typeof err === 'object'
+      ? (err as { pipelineContext?: PipelineErrorContext }).pipelineContext
+      : undefined;
+  const effective = attached ?? context;
+  const completed = effective.completed ?? [];
   if (err instanceof BlockedError) {
     const next: ErrorNextAction =
       err.reasonCode === 'APPROVAL_ALREADY_CONSUMED' ||
@@ -193,13 +207,13 @@ export function toErrorJson(
             : 'escalate';
     return {
       ok: false,
-      step: context.step,
+      step: effective.step,
       code: err.reasonCode,
       exitCode: err.exitCode,
       message: err.message,
       items: err.items,
-      ...(context.stage ? { stage: context.stage } : {}),
-      ...(context.runId ? { runId: context.runId } : {}),
+      ...(effective.stage ? { stage: effective.stage } : {}),
+      ...(effective.runId ? { runId: effective.runId } : {}),
       completed,
       next,
     };

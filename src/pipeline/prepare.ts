@@ -7,7 +7,7 @@ import { archiveStage } from '../archive/archive.js';
 import { verifyAuthorizationScope } from '../archive/native.js';
 import { assertReworkGate } from '../archive/rework.js';
 import { unexpectedChanges } from '../archive/scan.js';
-import { BlockedError, toErrorJson, type StructuredErrorJson } from '../errors.js';
+import { attachPipelineContext, BlockedError, toErrorJson, type StructuredErrorJson } from '../errors.js';
 import { headSha } from '../git/index.js';
 import { runGit } from '../git/exec.js';
 import { assertFullCoverage } from '../relations/coverage.js';
@@ -167,22 +167,32 @@ export function runPipelinePrepare(options: {
       .slice(i + 1)
       .flatMap((later) => later.files.map((f) => f.path));
 
-    const archived = archiveStage({
-      repoDir: options.repoDir,
-      homeDir: options.homeDir,
-      projectId: spec.projectId,
-      attemptId: spec.attemptId,
-      changeId: spec.changeId,
-      taskId: `${spec.taskId}-${stageEntry.stage}`,
-      archiveTaskId: stageEntry.runId,
-      runId: stageEntry.runId,
-      stage: stageEntry.stage,
-      issueRef: spec.issue,
-      baseSha: currentBaseSha,
-      paths: stageEntry.files.map((f) => f.path),
-      pendingPaths,
-      ...(options.env ? { env: options.env } : {}),
-    });
+    let archived;
+    try {
+      archived = archiveStage({
+        repoDir: options.repoDir,
+        homeDir: options.homeDir,
+        projectId: spec.projectId,
+        attemptId: spec.attemptId,
+        changeId: spec.changeId,
+        taskId: `${spec.taskId}-${stageEntry.stage}`,
+        archiveTaskId: stageEntry.runId,
+        runId: stageEntry.runId,
+        stage: stageEntry.stage,
+        issueRef: spec.issue,
+        baseSha: currentBaseSha,
+        paths: stageEntry.files.map((f) => f.path),
+        pendingPaths,
+        ...(options.env ? { env: options.env } : {}),
+      });
+    } catch (err) {
+      throw attachPipelineContext(err, {
+        step: 'archive',
+        stage: stageEntry.stage,
+        runId: stageEntry.runId,
+        completed: [...completed],
+      });
+    }
     currentBaseSha = archived.snapshotSha;
     completed.push(`archive:${stageEntry.stage}`);
   }
