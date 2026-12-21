@@ -786,7 +786,10 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --remix-result is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
           if (!parsed.flags.credentialFile) {
-            throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+            const { resolveApprovalMode } = await import('./config.js');
+            if (resolveApprovalMode(homeDir, env) !== 'direct') {
+              throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+            }
           }
           if (!parsed.flags.candidate) {
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --candidate is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
@@ -873,7 +876,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           if (authors.length === 0) {
             throw new VideoFlowError('BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
-          pendingCredentialPath = path.resolve(parsed.flags.credentialFile);
+          pendingCredentialPath = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
           const protectedCredDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
           if (!protectedCredDir) {
             throw new VideoFlowError(
@@ -1395,16 +1398,43 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --approver is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
         }
         let confirmCredPath: string | undefined;
+        let confirmDirectCred: { opKey: string; commentId: string } | undefined;
         if (managed) {
-          if (!parsed.flags.credentialFile) {
-            throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
-          }
+          const { resolveApprovalMode } = await import('./config.js');
           const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
           if (authors.length === 0) {
             throw new VideoFlowError('BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
           const taskId = parsed.flags.task ?? plan.planId;
-          confirmCredPath = path.resolve(parsed.flags.credentialFile);
+          if (!parsed.flags.credentialFile && resolveApprovalMode(homeDir, env) === 'direct') {
+            const { findApprovalCodeForDigest, reserveApprovalLedgerEntry, finalizeApprovalLedgerEntry } = await import('./archive/approval.js');
+            const { verifyDirectApproval } = await import('./archive/approval-source.js');
+            const issueRef = parsed.flags.issue!;
+            const code =
+              parsed.flags.candidate ??
+              findApprovalCodeForDigest({ stateDir: homeDir, issueRef, taskId, digest: plan.planDigest, prefix: 'P' }) ??
+              'P1';
+            const cred = verifyDirectApproval({
+              homeDir,
+              issueRef,
+              taskId,
+              code,
+              decisionType: 'plan_confirm',
+              digest: plan.planDigest,
+              authorizedAuthors: authors,
+              ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
+              ...(env ? { env } : {}),
+            });
+            reserveApprovalLedgerEntry({ ledgerDir: homeDir, credential: cred, requestId: `${taskId}-confirm` });
+            confirmDirectCred = { opKey: cred.opKey, commentId: cred.commentId };
+          } else {
+          if (!parsed.flags.credentialFile) {
+            const { resolveApprovalMode } = await import('./config.js');
+            if (resolveApprovalMode(homeDir, env) !== 'direct') {
+              throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --credential-file is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
+            }
+          }
+          confirmCredPath = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
           const protectedConfirmDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
           if (!protectedConfirmDir) {
             throw new VideoFlowError(
@@ -1432,6 +1462,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             opKey: `${taskId}:plan_confirm:${plan.planDigest}`,
             ledgerDir: homeDir,
           });
+          }
         }
         const confirmation = confirmRemix({
           homeDir,
@@ -1442,6 +1473,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         });
         if (confirmCredPath) {
           consumeApprovalCredential({ credentialPath: confirmCredPath, ledgerDir: homeDir });
+        } else if (confirmDirectCred) {
+          const { finalizeApprovalLedgerEntry } = await import('./archive/approval.js');
+          finalizeApprovalLedgerEntry({ ledgerDir: homeDir, opKey: confirmDirectCred.opKey });
         }
         return {
           exitCode: 0,
