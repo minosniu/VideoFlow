@@ -273,7 +273,6 @@ export function runPipelineRelease(options: {
       commentId: verified.commentId,
     } as never,
     remixResultId: cand.resultId,
-    ...(options.releaseId === 'auto' ? { allowRealV1: true } : {}),
     ...(options.env ? { env: options.env } : {}),
   });
   finalizeApprovalLedgerEntry({ ledgerDir: options.homeDir, opKey: preTagCred.opKey });

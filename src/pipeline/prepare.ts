@@ -48,10 +48,13 @@ export function runPipelinePrepare(options: {
   }
 
   let currentBaseSha = headSha(options.repoDir, options.env);
-  const hasPriorStageArchive = spec.stages.some(
-    (s) => readTaskRecord(options.homeDir, spec.projectId, `${spec.taskId}-${s.stage}`) !== null,
+  const priorShas = new Set(
+    spec.stages
+      .map((s) => readTaskRecord(options.homeDir, spec.projectId, `${spec.taskId}-${s.stage}`)?.snapshotSha)
+      .filter((sha): sha is string => typeof sha === 'string' && sha.length > 0),
   );
-  if (spec.baseSha !== currentBaseSha && !hasPriorStageArchive) {
+  // Allow rerun ONLY when HEAD matches the original baseSha OR a snapshotSha produced by this handoff's own archives.
+  if (spec.baseSha !== currentBaseSha && !priorShas.has(currentBaseSha)) {
     throw new BlockedError(
       'BASE_DRIFT',
       [spec.baseSha, currentBaseSha],
