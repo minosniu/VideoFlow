@@ -460,3 +460,131 @@ test('B5 CLI happy path: missing receipt -> repair -> prepare succeeds -> rerun 
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('B5 managed E2E: VF_MANAGED_MODE=1 prepare -> member approval -> default pipeline release -> idempotent retry', async () => {
+  const omDir = process.env.OPENMONTAGE_DIR ?? '/Users/labuser/VideoFlowProjects/OpenMontage';
+  const hasLiveOm = fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py'));
+  if (!hasLiveOm) return;
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-b5-e2e-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'proj-b5-e2e');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'artifacts'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'authorizations'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'changes'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'receipts', 'run-b5-e2e'), { recursive: true });
+
+  try {
+    fs.writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify({ approval: { mode: 'direct' } }), 'utf8');
+    execFileSync('git', ['init', '-b', 'attempt/att-b5'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'install', '--local'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'track', '*.mp4'], { cwd: repoDir });
+
+    const finalRel = 'exports/final.mp4';
+    const finalBytes = Buffer.from('b5-e2e-mp4-bytes');
+    const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
+    fs.writeFileSync(path.join(repoDir, finalRel), finalBytes);
+    fs.writeFileSync(
+      path.join(repoDir, 'artifacts', 'publish_log.json'),
+      JSON.stringify({ version: '1.0', entries: [{ platform: 'local', status: 'exported', export_path: 'exports', timestamp: '2026-12-21T00:00:00Z' }] }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(repoDir, 'decision_log.json'), JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }), 'utf8');
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'authorizations', 'auth-001.json'),
+      JSON.stringify({
+        format: 1, authorizationId: 'auth-001', projectId: 'proj-b5-e2e', issueRef: 'ISSUE-118',
+        scope: ['release', 'publish'], authorizedBy: 'member-1', authorizedAt: new Date().toISOString(),
+        planVersion: '1', providers: ['local'], localRelease: true, externalPublish: false,
+        createdAt: new Date().toISOString(), budgetUsd: 100,
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'receipts', 'run-b5-e2e', 'r1.json'),
+      JSON.stringify({
+        format: 1, projectId: 'proj-b5-e2e', runId: 'run-b5-e2e', opId: 'op-1',
+        provider: 'local', tool: 'ffmpeg', status: 'succeeded', inputs: [],
+        outputs: [{ path: finalRel, contentId: `sha256:${finalSha256}` }],
+      }),
+      'utf8',
+    );
+    // Write native prerequisite checkpoints + awaiting_human publish checkpoint
+    const pyScript = [
+      'import sys, types',
+      'from pathlib import Path',
+      `sys.path.insert(0, ${JSON.stringify(omDir)})`,
+      'sys.modules.setdefault("pytest", types.ModuleType("pytest"))',
+      'from lib.checkpoint import CANONICAL_STAGE_ARTIFACTS, write_checkpoint',
+      'from tests.contracts.test_phase0_contracts import sample_artifact',
+      `pipeline_dir = Path(${JSON.stringify(root)})`,
+      'for st in ["research", "proposal", "script", "scene_plan", "assets", "edit", "compose"]:',
+      '    name = CANONICAL_STAGE_ARTIFACTS[st]',
+      '    art = sample_artifact(name)',
+      '    if name == "edit_decisions": art.setdefault("render_runtime", "remotion")',
+      '    write_checkpoint(pipeline_dir, "proj-b5-e2e", st, "completed", artifacts={name: art}, pipeline_type="animated-explainer", human_approved=True)',
+    ].join('\n');
+    execFileSync(path.join(omDir, '.venv', 'bin', 'python'), ['-c', pyScript], { cwd: repoDir, stdio: 'pipe' });
+    fs.writeFileSync(
+      path.join(repoDir, 'checkpoint_publish.json'),
+      JSON.stringify({
+        project_id: 'proj-b5-e2e', pipeline_type: 'animated-explainer', stage: 'publish', status: 'awaiting_human', human_approved: false,
+        artifacts: { publish_log: { version: '1.0', entries: [{ platform: 'local', status: 'exported', export_path: 'exports', timestamp: '2026-12-21T00:00:00Z' }] } },
+        timestamp: '2026-12-21T00:00:00Z',
+      }, null, 2),
+      'utf8',
+    );
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init b5 e2e'], { cwd: repoDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+
+    const specPath = path.join(root, 'handoff.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        format: 1, projectId: 'proj-b5-e2e', issue: 'ISSUE-118', taskId: 'task-b5-e2e',
+        attemptId: 'att-b5', changeId: 'chg-b5-e2e', authorizationId: 'auth-001',
+        seq: 1, baseSha, finalPath: finalRel,
+        stages: [{ stage: 'publish', runId: 'run-b5-e2e', files: [{ path: finalRel, sha256: finalSha256 }] }],
+      }),
+      'utf8',
+    );
+
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, OPENMONTAGE_DIR: omDir, VF_MANAGED_MODE: '1', VF_AUTHORIZED_AUTHORS: 'member-1' };
+
+    // 1. Run prepare
+    const prep = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5-e2e', '--file', specPath, '--json'], { env });
+    assert.equal(prep.exitCode, 0, prep.stderr);
+    const prepJson = JSON.parse(prep.stdout) as { ok: boolean; candidate: string; snapshotSha: string };
+    assert.equal(prepJson.ok, true);
+
+    // 2. Stub member approval comment for the generated candidate
+    const commentsFile = path.join(root, 'comments.json');
+    const stubCli = path.join(root, 'multica-stub.sh');
+    fs.writeFileSync(commentsFile, JSON.stringify([{ id: 'cmt-b5-e2e', author_id: 'member-1', author_type: 'member', content: `批准 ${prepJson.candidate}`, revision: 1, created_at: new Date().toISOString() }]), 'utf8');
+    fs.writeFileSync(stubCli, `#!/usr/bin/env bash\ncat "${commentsFile}"\n`, { mode: 0o755 });
+    const relEnv = { ...env, MULTICA_CLI_PATH: stubCli };
+
+    // 3. Run default-arg pipeline release
+    const rel1 = await runCli(['pipeline', 'release', '--repo', repoDir, '--project', 'proj-b5-e2e', '--candidate', prepJson.candidate, '--json'], { env: relEnv });
+    assert.equal(rel1.exitCode, 0, rel1.stderr);
+    const r1 = JSON.parse(rel1.stdout) as { ok: boolean; releaseId: string; tagObjectId: string; snapshotSha: string };
+    assert.equal(r1.ok, true);
+    assert.equal(r1.snapshotSha, prepJson.snapshotSha);
+
+    // 4. Retry returns same releaseId and tagObjectId with reused: true
+    const rel2 = await runCli(['pipeline', 'release', '--repo', repoDir, '--project', 'proj-b5-e2e', '--candidate', prepJson.candidate, '--json'], { env: relEnv });
+    assert.equal(rel2.exitCode, 0, rel2.stderr);
+    const r2 = JSON.parse(rel2.stdout) as { ok: boolean; releaseId: string; tagObjectId: string; reused: boolean };
+    assert.equal(r2.ok, true);
+    assert.equal(r2.releaseId, r1.releaseId);
+    assert.equal(r2.tagObjectId, r1.tagObjectId);
+    assert.equal(r2.reused, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
