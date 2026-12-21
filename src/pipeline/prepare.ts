@@ -1,0 +1,144 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { allocateApprovalShortCode } from '../archive/approval.js';
+import { archiveStage } from '../archive/archive.js';
+import { assertReworkGate } from '../archive/rework.js';
+import { BlockedError, toErrorJson, type StructuredErrorJson } from '../errors.js';
+import { headSha } from '../git/index.js';
+import { assertFullCoverage } from '../relations/coverage.js';
+import { loadAndValidateHandoffSpec, type HandoffSpec } from './spec.js';
+
+export interface PipelinePrepareResult {
+  ok: true;
+  status: 'awaiting_approval';
+  projectId: string;
+  issue: string;
+  taskId: string;
+  attemptId: string;
+  changeId: string;
+  candidate: string;
+  snapshotSha: string;
+  finalPath: string;
+  finalSha256: string;
+  coverageRatio: number;
+  replyWith: string;
+  completed: string[];
+}
+
+export function runPipelinePrepare(options: {
+  repoDir: string;
+  homeDir: string;
+  projectId: string;
+  specPath: string;
+  env?: NodeJS.ProcessEnv;
+}): PipelinePrepareResult {
+  const completed: string[] = [];
+  let spec: HandoffSpec;
+  spec = loadAndValidateHandoffSpec({ specPath: options.specPath, repoDir: options.repoDir });
+  completed.push('validate_spec');
+
+  if (spec.projectId !== options.projectId) {
+    throw new BlockedError(
+      'PROJECT_MISMATCH',
+      [spec.projectId, options.projectId],
+      `BLOCKED PROJECT_MISMATCH: handoff projectId ${spec.projectId} != ${options.projectId}`,
+    );
+  }
+
+  let currentBaseSha = headSha(options.repoDir, options.env);
+  for (let i = 0; i < spec.stages.length; i += 1) {
+    const stageEntry = spec.stages[i]!;
+    const pendingPaths = spec.stages
+      .slice(i + 1)
+      .flatMap((later) => later.files.map((f) => f.path));
+
+    const archived = archiveStage({
+      repoDir: options.repoDir,
+      homeDir: options.homeDir,
+      projectId: spec.projectId,
+      attemptId: spec.attemptId,
+      changeId: spec.changeId,
+      taskId: `${spec.taskId}:${stageEntry.stage}`,
+      archiveTaskId: stageEntry.runId,
+      runId: stageEntry.runId,
+      stage: stageEntry.stage,
+      issueRef: spec.issue,
+      baseSha: currentBaseSha,
+      paths: stageEntry.files.map((f) => f.path),
+      pendingPaths,
+      ...(options.env ? { env: options.env } : {}),
+    });
+    currentBaseSha = archived.snapshotSha;
+    completed.push(`archive:${stageEntry.stage}`);
+  }
+
+  assertReworkGate({ repoDir: options.repoDir, changeId: spec.changeId, stage: 'release' });
+  completed.push('rework_gate');
+
+  const coverage = assertFullCoverage(options.repoDir, currentBaseSha, options.env);
+  completed.push('coverage_gate');
+
+  const finalAbs = path.join(options.repoDir, spec.finalPath);
+  if (!fs.existsSync(finalAbs)) {
+    throw new BlockedError('FINAL_MISSING', [spec.finalPath], `BLOCKED FINAL_MISSING: ${spec.finalPath}`);
+  }
+  const finalSha256 = crypto.createHash('sha256').update(fs.readFileSync(finalAbs)).digest('hex');
+
+  const candidate = allocateApprovalShortCode({
+    stateDir: options.homeDir,
+    issueRef: spec.issue,
+    prefix: 'C',
+    taskId: spec.taskId,
+    digest: currentBaseSha,
+  });
+  const candDir = path.join(options.repoDir, 'videoflow', 'candidates');
+  fs.mkdirSync(candDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(candDir, `${candidate}.json`),
+    `${JSON.stringify(
+      {
+        format: 1,
+        candidate,
+        issue: spec.issue,
+        taskId: spec.taskId,
+        attemptId: spec.attemptId,
+        changeId: spec.changeId,
+        snapshotSha: currentBaseSha,
+        finalPath: spec.finalPath,
+        finalSha256,
+        resultId: spec.result?.resultId ?? `${spec.taskId}-result`,
+        invalidated: false,
+        createdAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  );
+  completed.push('candidate_create');
+
+  return {
+    ok: true,
+    status: 'awaiting_approval',
+    projectId: spec.projectId,
+    issue: spec.issue,
+    taskId: spec.taskId,
+    attemptId: spec.attemptId,
+    changeId: spec.changeId,
+    candidate,
+    snapshotSha: currentBaseSha,
+    finalPath: spec.finalPath,
+    finalSha256,
+    coverageRatio: coverage.ratio,
+    replyWith: `批准 ${candidate}`,
+    completed,
+  };
+}
+
+export function formatPrepareError(
+  err: unknown,
+  completed: string[] = [],
+): StructuredErrorJson {
+  return toErrorJson(err, { step: 'prepare', completed });
+}

@@ -151,3 +151,92 @@ export class NotImplementedError extends VideoFlowError {
     this.command = command;
   }
 }
+
+export type ErrorNextAction = 'retry' | 'fix_input' | 'await_approval' | 'escalate';
+
+export interface StructuredErrorJson {
+  ok: false;
+  step: string;
+  code: string;
+  exitCode: number;
+  message: string;
+  items: string[];
+  stage?: string;
+  runId?: string;
+  completed: string[];
+  next: ErrorNextAction;
+}
+
+export function toErrorJson(
+  err: unknown,
+  context: {
+    step: string;
+    stage?: string;
+    runId?: string;
+    completed?: string[];
+  },
+): StructuredErrorJson {
+  const completed = context.completed ?? [];
+  if (err instanceof BlockedError) {
+    const next: ErrorNextAction = err.reasonCode.includes('APPROVAL')
+      ? 'await_approval'
+      : err.reasonCode === 'RECEIPT_MISSING' ||
+          err.reasonCode === 'RECEIPT_DIGEST_MISMATCH' ||
+          err.reasonCode === 'COVERAGE_INCOMPLETE' ||
+          err.reasonCode === 'UNKNOWN_FILE'
+        ? 'fix_input'
+        : 'escalate';
+    return {
+      ok: false,
+      step: context.step,
+      code: err.reasonCode,
+      exitCode: err.exitCode,
+      message: err.message,
+      items: err.items,
+      ...(context.stage ? { stage: context.stage } : {}),
+      ...(context.runId ? { runId: context.runId } : {}),
+      completed,
+      next,
+    };
+  }
+  if (err instanceof LockedError) {
+    return {
+      ok: false,
+      step: context.step,
+      code: 'LOCKED',
+      exitCode: err.exitCode,
+      message: err.message,
+      items: [],
+      ...(context.stage ? { stage: context.stage } : {}),
+      ...(context.runId ? { runId: context.runId } : {}),
+      completed,
+      next: 'retry',
+    };
+  }
+  if (err instanceof VideoFlowError) {
+    return {
+      ok: false,
+      step: context.step,
+      code: err.code,
+      exitCode: err.exitCode,
+      message: err.message,
+      items: [],
+      ...(context.stage ? { stage: context.stage } : {}),
+      ...(context.runId ? { runId: context.runId } : {}),
+      completed,
+      next: 'escalate',
+    };
+  }
+  return {
+    ok: false,
+    step: context.step,
+    code: 'INTERNAL',
+    exitCode: EXIT_CODE.BLOCKED,
+    message: err instanceof Error ? err.message : String(err),
+    items: [],
+    ...(context.stage ? { stage: context.stage } : {}),
+    ...(context.runId ? { runId: context.runId } : {}),
+    completed,
+    next: 'escalate',
+  };
+}
