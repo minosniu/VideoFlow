@@ -32,6 +32,7 @@ import {
   readGeneration,
   recordExternalOp,
   releaseWriteLock,
+  takeoverWriteLock,
   type ExternalOpPhase,
 } from './state/index.js';
 import { readTaskStatus } from './archive/status.js';
@@ -45,13 +46,19 @@ import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
 import { listSnapshots, resolveParentSha } from './git/snapshots.js';
 import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
 import { switchWorkspace } from './workspaces/switch.js';
-import { consumeApprovalCredential, verifyApprovalCredential } from './archive/approval.js';
+import {
+  allocateApprovalShortCode,
+  consumeApprovalCredential,
+  verifyApprovalCredential,
+} from './archive/approval.js';
 import { readChangeRecord } from './archive/change.js';
 import { verifyNativeCheckpoint } from './archive/native.js';
 import { assertReworkGate } from './archive/rework.js';
 import {
   applyRemix,
   confirmRemix,
+  createCandidateRecord,
+  invalidateCandidate,
   planRemix,
   readCandidateRecord,
   recordRemixResult,
@@ -1441,6 +1448,62 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(res) : `${res.op.opKey}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'candidate-create') {
+        const res = createCandidateRecord({
+          repoDir: repo,
+          candidateId: requireFlag(parsed.flags.candidate, '--candidate'),
+          attemptId: requireFlag(parsed.flags.attempt, '--attempt'),
+          planDigest: requireFlag(parsed.flags.planFile, '--plan-file'),
+          resultId: requireFlag(parsed.flags.remixResult, '--remix-result'),
+          snapshotSha: requireFlag(parsed.flags.at, '--at'),
+          finalPath: requireFlag(parsed.flags.finalPath, '--final-path'),
+          finalSha256: requireFlag(parsed.flags.authorization, '--authorization'),
+          changeId: requireFlag(parsed.flags.change, '--change'),
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(res) : `${res.record.candidateId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'candidate-invalidate') {
+        const res = invalidateCandidate({
+          repoDir: repo,
+          candidateId: requireFlag(parsed.flags.candidate, '--candidate'),
+          reason: requireFlag(parsed.flags.reason, '--reason'),
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(res) : `${res.candidateId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'code-alloc') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const issueRef = requireFlag(parsed.flags.issue, '--issue');
+        const prefix = (parsed.flags.stage ?? 'P') === 'C' ? 'C' : 'P';
+        const code = allocateApprovalShortCode({
+          stateDir: path.join(homeDir, 'projects', projectId),
+          issueRef,
+          prefix,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson({ code, issueRef, prefix }) : `${code}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'lock-takeover') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const expectedToken = requireFlag(parsed.flags.receipt, '--receipt');
+        const newOwner = requireFlag(parsed.flags.to, '--to');
+        const lock = takeoverWriteLock(homeDir, projectId, expectedToken, newOwner);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(lock) : `${lock.token}\n`,
           stderr: '',
         };
       }
