@@ -175,7 +175,7 @@ export interface PipelineErrorContext {
 }
 
 export function attachPipelineContext<T>(err: T, context: PipelineErrorContext): T {
-  if (err && typeof err === 'object') {
+  if (err && typeof err === 'object' && !(err as { pipelineContext?: PipelineErrorContext }).pipelineContext) {
     (err as { pipelineContext?: PipelineErrorContext }).pipelineContext = context;
   }
   return err;

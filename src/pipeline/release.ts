@@ -235,17 +235,22 @@ export function runPipelineRelease(options: {
     }
   }
 
-  const verified = verifyDirectApproval({
-    homeDir: options.homeDir,
-    issueRef: cand.issue,
-    taskId: cand.taskId,
-    code: options.candidate,
-    decisionType: 'native_checkpoint',
-    digest: cand.snapshotSha,
+  let verified;
+  try {
+    verified = verifyDirectApproval({
+      homeDir: options.homeDir,
+      issueRef: cand.issue,
+      taskId: cand.taskId,
+      code: options.candidate,
+      decisionType: 'native_checkpoint',
+      digest: cand.snapshotSha,
     authorizedAuthors: authors,
     ...(options.commentId ? { commentId: options.commentId } : {}),
     ...(options.env ? { env: options.env } : {}),
-  });
+    });
+  } catch (err) {
+    throw attachPipelineContext(err, { step: 'verify_approval', completed: [...completed] });
+  }
   completed.push('verify_approval');
 
   const ckptCred: ApprovalCredential = {

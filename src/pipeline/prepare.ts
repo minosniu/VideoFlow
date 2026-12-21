@@ -295,10 +295,13 @@ export function runPipelinePrepare(options: {
       !allowedReceiptPrefixes.some((prefix) => rel.startsWith(prefix)),
   );
   if (dirty.length > 0) {
-    throw new BlockedError(
-      'WORKTREE_DIRTY',
-      dirty,
-      `BLOCKED WORKTREE_DIRTY: unexpected changes remain after prepare: ${dirty.join(', ')}`,
+    throw attachPipelineContext(
+      new BlockedError(
+        'WORKTREE_DIRTY',
+        dirty,
+        `BLOCKED WORKTREE_DIRTY: unexpected changes remain after prepare: ${dirty.join(', ')}`,
+      ),
+      { step: 'verify_worktree', completed: [...completed] },
     );
   }
   completed.push('clean_worktree');
