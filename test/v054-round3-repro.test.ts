@@ -114,21 +114,26 @@ function setupDirectProject(options?: {
       ],
     },
   };
-  for (const st of ['research', 'proposal', 'script', 'scene_plan', 'assets', 'edit', 'compose']) {
-    fs.writeFileSync(
-      path.join(repoDir, `checkpoint_${st}.json`),
-      JSON.stringify({
-        version: '1.0',
-        project_id: 'proj-r3',
-        pipeline_type: options?.pipelineType ?? 'animated-explainer',
-        stage: st,
-        status: 'completed',
-        human_approved: true,
-        artifacts: {},
-        timestamp: '2026-12-21T00:00:00Z',
-      }),
-      'utf8',
-    );
+  const pyBin = hasLiveOm
+    ? path.join(omDir, '.venv', 'bin', 'python')
+    : null;
+  if (pyBin && fs.existsSync(pyBin)) {
+    const pyScript = [
+      'import sys, types',
+      'from pathlib import Path',
+      `sys.path.insert(0, ${JSON.stringify(omDir)})`,
+      'sys.modules.setdefault("pytest", types.ModuleType("pytest"))',
+      'from lib.checkpoint import CANONICAL_STAGE_ARTIFACTS, write_checkpoint',
+      'from tests.contracts.test_phase0_contracts import sample_artifact',
+      `pipeline_dir = Path(${JSON.stringify(root)})`,
+      `pipeline_type = ${JSON.stringify(options?.pipelineType ?? 'animated-explainer')}`,
+      'for st in ["research", "proposal", "script", "scene_plan", "assets", "edit", "compose"]:',
+      '    name = CANONICAL_STAGE_ARTIFACTS[st]',
+      '    art = sample_artifact(name)',
+      '    if name == "edit_decisions": art.setdefault("render_runtime", "remotion")',
+      '    write_checkpoint(pipeline_dir, "proj-r3", st, "completed", artifacts={name: art}, pipeline_type=pipeline_type, human_approved=True)',
+    ].join('\n');
+    execFileSync(pyBin, ['-c', pyScript], { cwd: repoDir, stdio: 'pipe' });
   }
   fs.writeFileSync(
     path.join(repoDir, 'checkpoint_publish.json'),
