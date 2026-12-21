@@ -267,6 +267,37 @@ test('B5 CLI: rerun after production->engineering handoff increments seq must no
     // Second call with the SAME handoff.json (seq: 1) must NOT fail with HANDOFF_STALE
     const second = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'], { env });
     assert.doesNotMatch(second.stderr, /HANDOFF_STALE/, `Unexpected HANDOFF_STALE on rerun: ${second.stderr}`);
+
+    // Modified content with SAME seq (1) and baseSha must be rejected with HANDOFF_STALE
+    const tamperedSpecPath = path.join(root, 'handoff-tampered.json');
+    fs.writeFileSync(
+      tamperedSpecPath,
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-b5',
+        issue: 'ISSUE-118',
+        taskId: 'task-b5',
+        attemptId: 'att-b5',
+        changeId: 'chg-b5-different',
+        authorizationId: 'auth-b5',
+        seq: 1,
+        baseSha,
+        finalPath: 'exports/final.mp4',
+        stages: [{ stage: 'publish', runId: 'run-b5', files: [{ path: 'exports/final.mp4', sha256: '' }] }],
+      }),
+      'utf8',
+    );
+    const tampered = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', tamperedSpecPath, '--json'], { env });
+    assert.equal(tampered.exitCode, 28, tampered.stderr);
+    assert.match(tampered.stderr, /HANDOFF_STALE/);
+
+    // After task advances to handoffSeq: 3, replaying original handoff.json (seq: 1) must be rejected with HANDOFF_STALE
+    const taskFile = path.join(taskDir, 'task-b5.json');
+    const taskData = JSON.parse(fs.readFileSync(taskFile, 'utf8')) as Record<string, unknown>;
+    fs.writeFileSync(taskFile, JSON.stringify({ ...taskData, handoffSeq: 3 }), 'utf8');
+    const replayed = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'], { env });
+    assert.equal(replayed.exitCode, 28, replayed.stderr);
+    assert.match(replayed.stderr, /HANDOFF_STALE/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

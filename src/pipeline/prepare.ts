@@ -91,14 +91,15 @@ export function runPipelinePrepare(options: {
         handedOff?: boolean;
       })
     : null;
+  const remixTask = readRemixTask(options.homeDir, spec.projectId, spec.taskId);
   const isSameHandoffRerun =
     priorHandoff !== null &&
     priorHandoff.handedOff === true &&
     priorHandoff.digest === specDigest &&
     priorHandoff.seq === spec.seq &&
-    priorHandoff.baseSha === spec.baseSha;
-
-  const remixTask = readRemixTask(options.homeDir, spec.projectId, spec.taskId);
+    priorHandoff.baseSha === spec.baseSha &&
+    remixTask !== null &&
+    remixTask.handoffSeq === spec.seq + 1;
   if (
     remixTask &&
     typeof remixTask.handoffSeq === 'number' &&
