@@ -160,11 +160,14 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       }
     }
 
-    // 2. Resolve releaseId (auto or explicit)
-    const releaseId =
+    // 2. Resolve releaseId (auto or explicit); auto skips reserved V1 unless allowRealV1 is set
+    let releaseId =
       options.releaseId === 'auto'
         ? allocateNextReleaseId(options.repoDir, options.env)
         : options.releaseId;
+    if (options.releaseId === 'auto' && releaseId === 'V1' && options.allowRealV1 !== true) {
+      releaseId = 'V2';
+    }
     assertReleaseId(releaseId);
     if (releaseId === 'V1' && options.allowRealV1 !== true) {
       throw new BlockedError(
