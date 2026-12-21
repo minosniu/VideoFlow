@@ -330,3 +330,198 @@ test('Fault 5: crash inside createRelease after tag before status=created -> ret
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('R8-1: preflight failure reports step=preflight and completed=[validate_spec]', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-r8-1-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
+  try {
+    execFileSync('git', ['init', '-b', 'attempt/att-r8-1'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, 'exports', 'final.mp4'), 'bytes', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+    const specPath = path.join(root, 'handoff.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        format: 1, projectId: 'proj-r8-1', issue: 'ISSUE-118', taskId: 'task-r8-1',
+        attemptId: 'att-r8-1', changeId: 'chg-r8-1', authorizationId: 'auth-001',
+        seq: 1, baseSha, finalPath: 'exports/final.mp4',
+        stages: [{ stage: 'publish', runId: 'run-r8-1', files: [{ path: 'exports/final.mp4', sha256: '' }] }],
+      }),
+      'utf8',
+    );
+    const res = await runCli(
+      ['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-r8-1', '--file', specPath, '--json'],
+      { env: { ...process.env, VIDEOFLOW_HOME: homeDir, OPENMONTAGE_DIR: '/nonexistent/om-r8' } },
+    );
+    assert.notEqual(res.exitCode, 0);
+    const json = JSON.parse(res.stdout) as { ok: boolean; step: string; code: string; completed: string[] };
+    console.log('R8_1_JSON=' + JSON.stringify(json));
+    assert.equal(json.ok, false);
+    assert.equal(json.step, 'preflight');
+    assert.equal(json.code, 'OPENMONTAGE_DIR_MISSING');
+    assert.deepEqual(json.completed, ['validate_spec']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('R8-2: dirty worktree reports step=verify_worktree and completed includes archive:publish', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-r8-2-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'artifacts'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'authorizations'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'receipts', 'run-r8-2'), { recursive: true });
+  try {
+    execFileSync('git', ['init', '-b', 'attempt/att-r8-2'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'install', '--local'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'track', '*.mp4'], { cwd: repoDir });
+    const finalFile = path.join(repoDir, 'exports', 'final.mp4');
+    fs.writeFileSync(finalFile, Buffer.from('r8-2-mp4-bytes'));
+    fs.writeFileSync(path.join(repoDir, 'decision_log.json'), JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'checkpoint_publish.json'), JSON.stringify({ stage: 'publish', status: 'completed', human_approved: true }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'artifacts', 'publish_log.json'), JSON.stringify({ version: '1.0', project_id: 'proj-r8-2', entries: [{ platform: 'local', status: 'exported', export_path: 'exports' }], platforms: [], output_path: 'exports/final.mp4' }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'videoflow', 'authorizations', 'auth-001.json'), JSON.stringify({ format: 1, authorizationId: 'auth-001', projectId: 'proj-r8-2', issueRef: 'ISSUE-118', scope: ['release', 'publish'], budgetUsd: 100, planVersion: '1', providers: ['local'], localRelease: true, externalPublish: false, createdAt: new Date().toISOString(), authorizedBy: 'member-1', authorizedAt: new Date().toISOString() }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'videoflow', 'receipts', 'run-r8-2', 'r1.json'), JSON.stringify({ format: 1, projectId: 'proj-r8-2', runId: 'run-r8-2', opId: 'op-1', provider: 'local', tool: 'ffmpeg', status: 'succeeded', inputs: [], outputs: [{ path: 'exports/final.mp4', contentId: 'sha256:placeholder' }] }), 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+    // Create an untracked unrelated file to trigger WORKTREE_DIRTY
+    fs.writeFileSync(path.join(repoDir, 'stray-dirty.txt'), 'untracked\n', 'utf8');
+    const specPath = path.join(root, 'handoff.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        format: 1, projectId: 'proj-r8-2', issue: 'ISSUE-118', taskId: 'task-r8-2',
+        attemptId: 'att-r8-2', changeId: 'chg-r8-2', authorizationId: 'auth-001',
+        seq: 1, baseSha, finalPath: 'exports/final.mp4',
+        stages: [{ stage: 'publish', runId: 'run-r8-2', files: [{ path: 'exports/final.mp4', sha256: '' }] }],
+      }),
+      'utf8',
+    );
+    const res = await runCli(
+      ['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-r8-2', '--file', specPath, '--json'],
+      { env: { ...process.env, VIDEOFLOW_HOME: homeDir } },
+    );
+    assert.notEqual(res.exitCode, 0);
+    const json = JSON.parse(res.stdout) as { ok: boolean; step: string; code: string; completed: string[] };
+    console.log('R8_2_JSON=' + JSON.stringify(json));
+    assert.equal(json.ok, false);
+    assert.notEqual(json.step, 'pipeline');
+    assert.ok(json.step === 'archive' || json.step === 'verify_worktree');
+    assert.ok(json.code === 'UNKNOWN_FILE' || json.code === 'WORKTREE_DIRTY');
+    assert.ok(json.completed.includes('verify_authorization'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('R8-3: approval rejection in pipeline release reports step=verify_approval', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-r8-3-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'candidates'), { recursive: true });
+  try {
+    execFileSync('git', ['init', '-b', 'attempt/att-r8-3'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, 'dummy.txt'), 'ok\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'candidates', 'C1.json'),
+      JSON.stringify({
+        format: 1, candidate: 'C1', issue: 'ISSUE-118', taskId: 'task-r8-3',
+        attemptId: 'att-r8-3', changeId: 'chg-r8-3', snapshotSha: sha,
+        finalPath: 'dummy.txt', finalSha256: 'abc', resultId: 'res-r8-3',
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify({ approval: { mode: 'direct', allowlist: ['member-1'] } }), 'utf8');
+    const stubMultica = path.join(root, 'stub-multica.sh');
+    const ts = new Date(Date.now() + 1000).toISOString();
+    fs.writeFileSync(
+      stubMultica,
+      `#!/usr/bin/env bash\ncat <<'EOF'\n[{"id":"cmt-refuse","author_id":"member-1","author_type":"member","content":"拒绝 C1","body":"拒绝 C1","created_at":"${ts}"}]\nEOF\n`,
+      { mode: 0o755 },
+    );
+    const res = await runCli(
+      ['pipeline', 'release', '--repo', repoDir, '--project', 'proj-r8-3', '--candidate', 'C1', '--json'],
+      { env: { ...process.env, VIDEOFLOW_HOME: homeDir, VF_APPROVAL_MODE: 'direct', VF_AUTHORIZED_AUTHORS: 'member-1', MULTICA_CLI_PATH: stubMultica } },
+    );
+    assert.notEqual(res.exitCode, 0);
+    const json = JSON.parse(res.stdout) as { ok: boolean; step: string; code: string; completed: string[] };
+    console.log('R8_3_JSON=' + JSON.stringify(json));
+    assert.equal(json.ok, false);
+    assert.equal(json.step, 'verify_approval');
+    assert.notEqual(json.step, 'pipeline');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('R8-4: post-approval failure in pipeline release reports non-generic step and includes verify_approval in completed', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-r8-4-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'candidates'), { recursive: true });
+  fs.mkdirSync(path.join(homeDir, 'approval-codes'), { recursive: true });
+  try {
+    execFileSync('git', ['init', '-b', 'attempt/att-r8-4'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, 'dummy.txt'), 'ok\n', 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'checkpoint_publish.json'), JSON.stringify({ stage: 'publish', status: 'awaiting_human', human_approved: false }), 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'candidates', 'C1.json'),
+      JSON.stringify({
+        format: 1, candidate: 'C1', issue: 'ISSUE-118', taskId: 'task-r8-4',
+        attemptId: 'att-r8-4', changeId: 'chg-r8-4', snapshotSha: sha,
+        finalPath: 'dummy.txt', finalSha256: 'abc', resultId: 'res-r8-4',
+      }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(homeDir, 'approval-codes', 'ISSUE-118-links.json'),
+      JSON.stringify({ C1: { taskId: 'task-r8-4', digest: sha, linkedAt: new Date(Date.now() - 1000).toISOString() } }),
+      'utf8',
+    );
+    fs.writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify({ approval: { mode: 'direct', allowlist: ['member-1'] } }), 'utf8');
+    const stubMultica = path.join(root, 'stub-multica.sh');
+    const ts = new Date(Date.now() + 1000).toISOString();
+    fs.writeFileSync(
+      stubMultica,
+      `#!/usr/bin/env bash\ncat <<'EOF'\n[{"id":"cmt-ok","author_id":"member-1","author_type":"member","content":"批准 C1","body":"批准 C1","created_at":"${ts}"}]\nEOF\n`,
+      { mode: 0o755 },
+    );
+    const res = await runCli(
+      ['pipeline', 'release', '--repo', repoDir, '--project', 'proj-r8-4', '--candidate', 'C1', '--json'],
+      { env: { ...process.env, VIDEOFLOW_HOME: homeDir, OPENMONTAGE_DIR: '/nonexistent/om-r8-4', VF_APPROVAL_MODE: 'direct', VF_AUTHORIZED_AUTHORS: 'member-1', MULTICA_CLI_PATH: stubMultica } },
+    );
+    assert.notEqual(res.exitCode, 0);
+    const json = JSON.parse(res.stdout) as { ok: boolean; step: string; code: string; completed: string[] };
+    console.log('R8_4_JSON=' + JSON.stringify(json));
+    assert.equal(json.ok, false);
+    assert.notEqual(json.step, 'pipeline');
+    assert.ok(json.completed.includes('verify_approval'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

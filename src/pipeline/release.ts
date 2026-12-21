@@ -286,13 +286,18 @@ export function runPipelineRelease(options: {
   completed.push('reserve_ledger');
 
   // D1: only in direct mode, promote publish checkpoint after verified approval
-  const checkpointPromoted = writePublishCheckpointDirect(
-    options.repoDir,
-    options.projectId,
-    verified.commentId,
-    verified.authorId,
-    options.env,
-  );
+  let checkpointPromoted: boolean;
+  try {
+    checkpointPromoted = writePublishCheckpointDirect(
+      options.repoDir,
+      options.projectId,
+      verified.commentId,
+      verified.authorId,
+      options.env,
+    );
+  } catch (err) {
+    throw attachPipelineContext(err, { step: 'promote_checkpoint', completed: [...completed] });
+  }
   finalizeApprovalLedgerEntry({ ledgerDir: options.homeDir, opKey: ckptCred.opKey });
   completed.push('native_checkpoint');
 
