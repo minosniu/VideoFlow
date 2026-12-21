@@ -54,14 +54,14 @@ export function runPipelinePrepare(options: {
     );
   }
 
-  // Item 6: OpenMontage preflight when OPENMONTAGE_DIR is explicitly configured (must contain lib/checkpoint.py)
+  // Item 6: OpenMontage preflight (must be set and contain lib/checkpoint.py)
   const omDir = (options.env ?? process.env).OPENMONTAGE_DIR;
-  if (omDir && (!fs.existsSync(omDir) || !fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py')))) {
+  if (!omDir || !fs.existsSync(omDir) || !fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py'))) {
     throw attachPipelineContext(
       new BlockedError(
         'OPENMONTAGE_DIR_MISSING',
-        [omDir],
-        `BLOCKED OPENMONTAGE_DIR_MISSING: ${omDir} is missing or does not contain lib/checkpoint.py`,
+        [omDir ?? 'OPENMONTAGE_DIR'],
+        `BLOCKED OPENMONTAGE_DIR_MISSING: ${omDir ?? 'OPENMONTAGE_DIR'} is missing or does not contain lib/checkpoint.py`,
       ),
       { step: 'preflight', completed: [...completed] },
     );
@@ -313,7 +313,12 @@ export function runPipelinePrepare(options: {
   assertReworkGate({ repoDir: options.repoDir, changeId: spec.changeId, stage: 'release' });
   completed.push('rework_gate');
 
-  const coverage = assertFullCoverage(options.repoDir, currentBaseSha, options.env);
+  let coverage;
+  try {
+    coverage = assertFullCoverage(options.repoDir, currentBaseSha, options.env);
+  } catch (err) {
+    throw attachPipelineContext(err, { step: 'coverage_gate', completed: [...completed] });
+  }
   completed.push('coverage_gate');
 
   const restoreDest = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-prepare-restore-'));

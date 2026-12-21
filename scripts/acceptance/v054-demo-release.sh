@@ -42,6 +42,22 @@ VF_BIN="${VF_BIN:-$(pwd)/dist/cli.js}"
 HOME_DIR="${DEMO_ROOT}/home"
 REPO_DIR="${DEMO_ROOT}/proj-demo"
 
+CAND_FILE="${REPO_DIR}/videoflow/candidates/${SAVED_CANDIDATE}.json"
+if [[ ! -f "${CAND_FILE}" ]]; then
+  echo "ERROR: candidate file ${CAND_FILE} not found." >&2
+  exit 1
+fi
+ACTUAL_SNAP="$(node -e "console.log(JSON.parse(require('fs').readFileSync('${CAND_FILE}','utf8')).snapshotSha || '')")"
+ACTUAL_ISSUE="$(node -e "console.log(JSON.parse(require('fs').readFileSync('${CAND_FILE}','utf8')).issue || '')")"
+if [[ -n "${SAVED_SNAPSHOT_SHA:-}" && "${ACTUAL_SNAP}" != "${SAVED_SNAPSHOT_SHA}" ]]; then
+  echo "ERROR: candidate snapshotSha (${ACTUAL_SNAP}) does not match saved state (${SAVED_SNAPSHOT_SHA})." >&2
+  exit 1
+fi
+if [[ "${ACTUAL_ISSUE}" != "${SAVED_ISSUE}" ]]; then
+  echo "ERROR: candidate issue (${ACTUAL_ISSUE}) does not match saved state (${SAVED_ISSUE})." >&2
+  exit 1
+fi
+
 export OPENMONTAGE_DIR
 export VIDEOFLOW_HOME="${HOME_DIR}"
 export VF_MANAGED_MODE=1

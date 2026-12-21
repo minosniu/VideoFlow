@@ -11,7 +11,8 @@ DEMO_ROOT="${DEMO_ROOT:-$(mktemp -d /tmp/vf-v054-demo-XXXXXX)}"
 HOME_DIR="${DEMO_ROOT}/home"
 REPO_DIR="${DEMO_ROOT}/proj-demo"
 VF_BIN="${VF_BIN:-$(pwd)/dist/cli.js}"
-AUTHORIZED_AUTHOR="${VF_AUTHORIZED_AUTHORS:-minos}"
+: "${VF_AUTHORIZED_AUTHORS:?Set VF_AUTHORIZED_AUTHORS to Minos real Multica member ID}"
+AUTHORIZED_AUTHOR="${VF_AUTHORIZED_AUTHORS}"
 
 export OPENMONTAGE_DIR
 export VIDEOFLOW_HOME="${HOME_DIR}"

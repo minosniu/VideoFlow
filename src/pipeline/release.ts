@@ -188,18 +188,24 @@ export function runPipelineRelease(options: {
   );
   if (managed) {
     if (!readChangeRecord(options.repoDir, cand.changeId)) {
-      throw new BlockedError(
-        'CHANGE_NOT_FOUND',
-        [cand.changeId],
-        `BLOCKED CHANGE_NOT_FOUND: change record ${cand.changeId} not found for candidate ${options.candidate}`,
+      throw attachPipelineContext(
+        new BlockedError(
+          'CHANGE_NOT_FOUND',
+          [cand.changeId],
+          `BLOCKED CHANGE_NOT_FOUND: change record ${cand.changeId} not found for candidate ${options.candidate}`,
+        ),
+        { step: 'verify_gates', completed: [...completed] },
       );
     }
     assertReworkGate({ repoDir: options.repoDir, changeId: cand.changeId, stage: 'release' });
     if (!matchedResultPath) {
-      throw new BlockedError(
-        'REMIX_RESULT_NOT_FOUND',
-        [cand.resultId],
-        `BLOCKED REMIX_RESULT_NOT_FOUND: remix result ${cand.resultId} not found in snapshot ${cand.snapshotSha}`,
+      throw attachPipelineContext(
+        new BlockedError(
+          'REMIX_RESULT_NOT_FOUND',
+          [cand.resultId],
+          `BLOCKED REMIX_RESULT_NOT_FOUND: remix result ${cand.resultId} not found in snapshot ${cand.snapshotSha}`,
+        ),
+        { step: 'verify_remix', completed: [...completed] },
       );
     }
   }
@@ -284,28 +290,33 @@ export function runPipelineRelease(options: {
   finalizeApprovalLedgerEntry({ ledgerDir: options.homeDir, opKey: ckptCred.opKey });
   completed.push('native_checkpoint');
 
-  const release = createRelease({
-    repoDir: options.repoDir,
-    homeDir: options.homeDir,
-    projectId: options.projectId,
-    releaseId: options.releaseId,
-    requestId,
-    attemptId: cand.attemptId,
-    snapshotSha: cand.snapshotSha,
-    finalPath: cand.finalPath,
-    approvalRef: options.approvalRef,
-    approval: {
+  let release;
+  try {
+    release = createRelease({
+      repoDir: options.repoDir,
+      homeDir: options.homeDir,
       projectId: options.projectId,
-      approvalRef: options.approvalRef,
+      releaseId: options.releaseId,
+      requestId,
+      attemptId: cand.attemptId,
       snapshotSha: cand.snapshotSha,
-      finalSha256: cand.finalSha256,
-      approver: verified.authorId,
-      approvedAt: verified.issuedAt,
-      commentId: verified.commentId,
-    } as never,
-    remixResultId: cand.resultId,
-    ...(options.env ? { env: options.env } : {}),
-  });
+      finalPath: cand.finalPath,
+      approvalRef: options.approvalRef,
+      approval: {
+        projectId: options.projectId,
+        approvalRef: options.approvalRef,
+        snapshotSha: cand.snapshotSha,
+        finalSha256: cand.finalSha256,
+        approver: verified.authorId,
+        approvedAt: verified.issuedAt,
+        commentId: verified.commentId,
+      } as never,
+      remixResultId: cand.resultId,
+      ...(options.env ? { env: options.env } : {}),
+    });
+  } catch (err) {
+    throw attachPipelineContext(err, { step: 'release_create', completed: [...completed] });
+  }
   const releaseEnv = options.env ?? process.env;
   const allowTestFault =
     releaseEnv.NODE_ENV !== 'production' &&
