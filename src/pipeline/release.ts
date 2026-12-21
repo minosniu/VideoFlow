@@ -158,6 +158,13 @@ export function runPipelineRelease(options: {
       allowFail: true,
     });
     if (tagCheck.status === 0) {
+      // Ensure pre_tag ledger is finalized if a prior crash happened after tagging/recording
+      const preTagOpKey = approvalOpKey(cand.taskId, 'pre_tag', cand.snapshotSha);
+      try {
+        finalizeApprovalLedgerEntry({ ledgerDir: options.homeDir, opKey: preTagOpKey });
+      } catch {
+        // Ignore if no reservation exists (e.g. legacy issuer-mode release)
+      }
       verifyRelease({ repoDir: options.repoDir, releaseId: priorReq.releaseId, env: options.env });
       completed.push('release_verify');
       return {

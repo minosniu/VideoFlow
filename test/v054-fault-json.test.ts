@@ -235,6 +235,19 @@ test('Fault 4: crash after tagging (reserved pre_tag, tag exists) -> retry consu
     assert.equal(out2.releaseId, 'V2');
     assert.equal(out2.tagObjectId, tagBefore);
     assert.equal(out2.reused, true);
+    const afterR2 = JSON.parse(fs.readFileSync(preTagFile, 'utf8')) as { state: string; consumedAt: string };
+    assert.equal(afterR2.state, 'consumed');
+    assert.ok(afterR2.consumedAt);
+
+    // Second retry must keep consumedAt and tagObjectId unchanged
+    const r3 = await runCli(['pipeline', 'release', '--repo', repoDir, '--project', 'proj-f4', '--candidate', 'C1', '--json'], { env });
+    assert.equal(r3.exitCode, 0, r3.stderr);
+    const out3 = JSON.parse(r3.stdout) as { ok: boolean; releaseId: string; tagObjectId: string; reused: boolean };
+    assert.equal(out3.tagObjectId, tagBefore);
+    assert.equal(out3.reused, true);
+    const afterR3 = JSON.parse(fs.readFileSync(preTagFile, 'utf8')) as { state: string; consumedAt: string };
+    assert.equal(afterR3.state, 'consumed');
+    assert.equal(afterR3.consumedAt, afterR2.consumedAt);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
