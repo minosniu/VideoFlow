@@ -849,17 +849,23 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
               'BLOCKED',
             );
           }
-          const planIdFromResult = matchedResultPath.split('/')[2];
-          const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
+          const remixRecPath = `videoflow/remixes/${matchedResultPath.split('/')[2]}.json`;
           if (!snapshotTree.includes(remixRecPath)) {
             throw new VideoFlowError(
-              `BLOCKED REMIX_RECORD_MISSING: remix record ${remixRecPath} not found in snapshot ${snapshotSha}`,
+              `BLOCKED REMIX_ATTEMPT_MISMATCH: remix plan ${remixRecPath} is missing for result ${matchedResultPath}`,
               EXIT_CODE.BLOCKED,
-              'BLOCKED',
+              'REMIX_ATTEMPT_MISMATCH',
             );
           }
           const remixRec = JSON.parse(showFileAt(repo, snapshotSha, remixRecPath, env)) as { attemptId?: string; planDigest?: string };
-          if (!remixRec.attemptId || !remixRec.planDigest) {
+          if (!remixRec.attemptId || remixRec.attemptId !== parsed.flags.attempt) {
+            throw new VideoFlowError(
+              `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId ?? 'missing'}, expected ${parsed.flags.attempt}`,
+              EXIT_CODE.BLOCKED,
+              'REMIX_ATTEMPT_MISMATCH',
+            );
+          }
+          if (!remixRec.planDigest) {
             throw new VideoFlowError(
               `BLOCKED REMIX_RECORD_INVALID: remix record ${remixRecPath} is missing attemptId or planDigest`,
               EXIT_CODE.BLOCKED,
