@@ -1,5 +1,6 @@
 import { BlockedError } from '../errors.js';
-import { isLfsPath, isTextMediaPath, listTree } from '../git/index.js';
+import { gitStdout, isLfsPath, isTextMediaPath, listTree, parseLfsPointer, showFileAt } from '../git/index.js';
+import type { StageEvent } from '../contract/types.js';
 import { loadGraph, producerForPath } from './graph.js';
 import { listAssets, tracePath } from './query.js';
 
@@ -17,6 +18,28 @@ function isPersistent(rel: string): boolean {
     return false;
   }
   return isLfsPath(rel) || isTextMediaPath(rel) || rel.startsWith('exports/') || rel.startsWith('renders/');
+}
+
+function blobAt(repoDir: string, sha: string, rel: string, env?: NodeJS.ProcessEnv): string | null {
+  try {
+    return gitStdout(['rev-parse', '--verify', `${sha}:${rel}`], { cwd: repoDir, env });
+  } catch {
+    return null;
+  }
+}
+
+function eventMatchesSnapshot(repoDir: string, sha: string, rel: string, event: StageEvent, env?: NodeJS.ProcessEnv): boolean {
+  const blob = blobAt(repoDir, sha, rel, env);
+  if (blob === null) return false;
+  if (event.content?.storage === 'lfs') {
+    const pointer = parseLfsPointer(showFileAt(repoDir, sha, rel, env));
+    return pointer !== null && event.content.oid === `sha256:${pointer.oid}`;
+  }
+  if (event.content?.storage === 'git') return event.content.blobId === blob;
+  return event.evidence.some((item) => {
+    const match = /^([0-9a-f]{40}):(.+)$/.exec(item);
+    return match !== null && blobAt(repoDir, match[1]!, match[2]!, env) === blob;
+  });
 }
 
 export function measureCoverage(
@@ -38,7 +61,7 @@ export function measureCoverage(
         return null;
       }
     })();
-    if (producer !== undefined && producer.event.evidence.length > 0 && traced !== null) {
+    if (producer !== undefined && producer.event.evidence.length > 0 && traced !== null && eventMatchesSnapshot(repoDir, snapshotSha, rel, producer.event, env)) {
       covered.push(rel);
       stages[producer.stage] = (stages[producer.stage] ?? 0) + 1;
     } else {

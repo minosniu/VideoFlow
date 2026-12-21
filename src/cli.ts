@@ -71,6 +71,7 @@ import {
   type RemixPlan,
   type RemixResultEntry,
 } from './remix/index.js';
+import { importEvidence } from './remix/evidence-import.js';
 import { startLocalServer } from './service/server.js';
 import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
 import { diffSnapshots } from './relations/diff.js';
@@ -268,6 +269,7 @@ interface ParsedCli {
     approvalFile?: string;
     phase?: string;
     planDigest?: string;
+    plan?: string;
     planFile?: string;
     prefix?: string;
     approver?: string;
@@ -366,6 +368,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--approval-file': 'approvalFile',
       '--phase': 'phase',
       '--plan-digest': 'planDigest',
+      '--plan': 'plan',
       '--plan-file': 'planFile',
       '--prefix': 'prefix',
       '--approver': 'approver',
@@ -1738,8 +1741,27 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           stderr: '',
         };
       }
+      if (parsed.subcommand === 'evidence-import') {
+        const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const planId = requireFlag(parsed.flags.plan, '--plan');
+        const specFile = path.resolve(requireFlag(parsed.flags.file, '--file'));
+        const result = importEvidence({
+          repoDir: repo,
+          homeDir,
+          projectId,
+          planId,
+          specFile,
+          env,
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(result) : `${result.status} ${result.commitSha}\n`,
+          stderr: '',
+        };
+      }
       throw new VideoFlowError(
-        `Unknown remix subcommand "${parsed.subcommand ?? ''}". Use plan, confirm, apply, or result.`,
+        `Unknown remix subcommand "${parsed.subcommand ?? ''}". Use plan, confirm, apply, result, or evidence-import.`,
         EXIT_CODE.VALIDATION,
         'VALIDATION',
       );

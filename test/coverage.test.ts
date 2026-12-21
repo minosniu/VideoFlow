@@ -80,4 +80,129 @@ describe('R14 coverage', () => {
     assert.equal(released.exitCode, 28);
     assert.match(released.stderr, /COVERAGE_INCOMPLETE|RESTORE_MISSING/);
   });
+
+  it('rejects fake evidence and digest-mismatched records', async () => {
+    const { project, shas } = await buildSkyBlueChain();
+    // 1. Fake evidence with no content digest
+    writeBytes(project.repoDir, 'assets/audio/fake.wav', Buffer.from('fake-audio'));
+    git(project.repoDir, ['add', '--', 'assets/audio/fake.wav'], project.env);
+    git(project.repoDir, ['commit', '-m', 'add fake audio'], project.env);
+    const baseSha = git(project.repoDir, ['rev-parse', 'HEAD'], project.env);
+    const fakeStage = {
+      format: 1,
+      projectId: project.projectId,
+      pipeline: 'animated-explainer',
+      stage: 'evidence.import',
+      attemptId: 'att-fake',
+      changeId: 'chg-fake',
+      taskId: 'task-fake',
+      archiveTaskId: 'evidence-import-fake',
+      runId: 'evidence-import-fake',
+      retryCount: 0,
+      baseSha,
+      events: [
+        {
+          eventId: 'evidence-import-fake:1',
+          action: 'import',
+          inputs: [],
+          path: 'assets/audio/fake.wav',
+          evidence: ['x'],
+        },
+      ],
+    };
+    writeBytes(
+      project.repoDir,
+      'videoflow/stages/evidence-import-fake.json',
+      Buffer.from(JSON.stringify(fakeStage, null, 2)),
+    );
+    git(project.repoDir, ['add', '--', 'videoflow/stages/evidence-import-fake.json'], project.env);
+    git(project.repoDir, ['commit', '-m', 'add fake evidence'], project.env);
+    const fakeSha = git(project.repoDir, ['rev-parse', 'HEAD'], project.env);
+    const fakeCov = await vf(project, [
+      'assets',
+      '--repo',
+      project.repoDir,
+      '--at',
+      fakeSha,
+      '--coverage',
+      '--json',
+    ]);
+    assert.equal(fakeCov.exitCode, 28);
+    assert.equal(JSON.parse(fakeCov.stdout).missing.includes('assets/audio/fake.wav'), true);
+
+    // 2. Digest mismatch (git blobId)
+    const mismatchStage = {
+      ...fakeStage,
+      archiveTaskId: 'evidence-import-mismatch',
+      runId: 'evidence-import-mismatch',
+      events: [
+        {
+          eventId: 'evidence-import-mismatch:1',
+          action: 'import',
+          inputs: [],
+          path: 'assets/audio/fake.wav',
+          evidence: [`${baseSha}:assets/audio/fake.wav`],
+          content: {
+            storage: 'git',
+            blobId: '0'.repeat(40),
+            bytes: 10,
+          },
+        },
+      ],
+    };
+    writeBytes(
+      project.repoDir,
+      'videoflow/stages/evidence-import-mismatch.json',
+      Buffer.from(JSON.stringify(mismatchStage, null, 2)),
+    );
+    git(project.repoDir, ['add', '--', 'videoflow/stages/evidence-import-mismatch.json'], project.env);
+    git(project.repoDir, ['commit', '-m', 'add mismatch evidence'], project.env);
+    const mismatchSha = git(project.repoDir, ['rev-parse', 'HEAD'], project.env);
+    const mismatchCov = await vf(project, [
+      'assets',
+      '--repo',
+      project.repoDir,
+      '--at',
+      mismatchSha,
+      '--coverage',
+      '--json',
+    ]);
+    assert.equal(mismatchCov.exitCode, 28);
+    assert.equal(JSON.parse(mismatchCov.stdout).missing.includes('assets/audio/fake.wav'), true);
+
+    // 3. Valid commit:path evidence matching the blob passes
+    const validStage = {
+      ...fakeStage,
+      archiveTaskId: 'evidence-import-valid',
+      runId: 'evidence-import-valid',
+      events: [
+        {
+          eventId: 'evidence-import-valid:1',
+          action: 'import',
+          inputs: [],
+          path: 'assets/audio/fake.wav',
+          evidence: [`${baseSha}:assets/audio/fake.wav`],
+        },
+      ],
+    };
+    writeBytes(
+      project.repoDir,
+      'videoflow/stages/evidence-import-valid.json',
+      Buffer.from(JSON.stringify(validStage, null, 2)),
+    );
+    git(project.repoDir, ['add', '--', 'videoflow/stages/evidence-import-valid.json'], project.env);
+    git(project.repoDir, ['commit', '-m', 'add valid evidence'], project.env);
+    const validSha = git(project.repoDir, ['rev-parse', 'HEAD'], project.env);
+    const validCov = await vf(project, [
+      'assets',
+      '--repo',
+      project.repoDir,
+      '--at',
+      validSha,
+      '--coverage',
+      '--json',
+    ]);
+    assert.equal(validCov.exitCode, 0, validCov.stderr);
+    assert.equal(JSON.parse(validCov.stdout).ratio, 1);
+  });
 });

@@ -8,6 +8,7 @@ import { validateStageRecord } from '../contract/validate.js';
 import type { ChangeTodoItem } from '../contract/types.js';
 import { BlockedError } from '../errors.js';
 import { gitStdout, runGit } from '../git/exec.js';
+import { parseLfsPointer, showFileAt } from '../git/index.js';
 import { validateJsonAgainstSchema } from '../openmontage.js';
 import {
   acquireWriteLock,
@@ -772,13 +773,23 @@ export function applyRemix(options: {
         runId: `remix-import-${plan.planId}`,
         retryCount: 0,
         baseSha: plan.baseSha,
-        events: copiedAssets.map((c, idx) => ({
-          eventId: `remix-import-${plan.planId}:${idx + 1}`,
-          action: 'import',
-          inputs: [],
-          path: c.path,
-          evidence: [`${c.sourceSha}:${c.sourcePath}`],
-        })),
+        events: copiedAssets.map((c, idx) => {
+          const blob = gitStdout(['rev-parse', '--verify', `${c.sourceSha}:${c.sourcePath}`], { cwd: repoDir, env });
+          const rawText = showFileAt(repoDir, c.sourceSha, c.sourcePath, env);
+          const pointer = parseLfsPointer(rawText);
+          const content =
+            pointer !== null
+              ? { storage: 'lfs' as const, oid: `sha256:${pointer.oid.toLowerCase()}`, bytes: pointer.bytes }
+              : { storage: 'git' as const, blobId: blob, bytes: Buffer.byteLength(rawText, 'utf8') };
+          return {
+            eventId: `remix-import-${plan.planId}:${idx + 1}`,
+            action: 'import',
+            inputs: [],
+            path: c.path,
+            evidence: [`${c.sourceSha}:${c.sourcePath}`],
+            content,
+          };
+        }),
       });
       writeJsonAtomic(importRecordAbs, importStage);
       patchedFiles.push(importRecordRel);
