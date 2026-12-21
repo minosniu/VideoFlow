@@ -2,6 +2,16 @@
 
 All notable changes to VideoFlow are documented in this file.
 
+## [0.5.3] - 2026-12-21
+
+### Added
+- **Unified Attempt & ChangeRecord Flow (T1/T2)**: `vf remix apply --attempt <id>` validates and reuses registered attempts without overwriting existing attempt metadata. `applyRemix` writes standard `ChangeRecord` entries with `todo[]` via `beginChange`, guards legacy `reworkTodo`-only records with `LEGACY_CHANGE_TODO`, and adds `vf remix reopen` with downstream stage expansion (`edit → compose → publish`).
+- **Shared Timeline Helper (T3/L6)**: Added `src/remix/timeline.ts` (`computeSegmentOffset`, `computeTargetStarts`, `computeSceneTimeline`, `detectCrossSceneOverlaps`). `planRemix` computes `max(offset + measured)` using absolute time base against source `srcEd.cuts` (mapped by `scene_id` or 1:1 scene plan order; split cuts and unknown starts block with `SCENE_START_UNKNOWN`).
+- **Persistent Task/Handoff State & Lock Hardening (T4/L1/L2)**: Added `src/state/remix-task.ts` and CLI commands `vf remix task-init`, `op`, `status`, `handoff`, `accept`, `candidate-create`, `candidate-invalidate`, `code-alloc --prefix <P|C>`, `checkpoint-verify`, and `lock-takeover`. Write locks track parent/child writers with atomic `wx` token CAS takeover and `executionEpoch`.
+- **Approval Trust Boundary (T5/L3/L4)**: Added `integrations/multica/adapter/verify-approval.mjs` with exact-match approval verification, `member` author enforcement, deleted/edited comment (`revision > 1`) rejection, and Option A credential isolation (`VF_CREDENTIAL_DIR`, `VF_AUTHORIZED_AUTHORS`, consumed ledger under `$VIDEOFLOW_HOME/consumed-credentials/`).
+- **Release & Result Hardening (T6/T9)**: `vf remix result --project <id>` saves a dedicated snapshot under lock (`git commit --only`), recovers interrupted writes, and returns the original `snapshotSha` on retry. `remix apply` writes validated `StageRecord` import provenance events (`remix-import-<planId>.json`) for copied assets. Managed `release create` enforces `--candidate`, existing change record, cleared `todo[]`, approved native `publish` review, consumed `native_checkpoint` credential, valid `remix` record bound to `attemptId`, and strict idempotent retry checks.
+- **Docs & Local Acceptance (T7/T8)**: Updated `integrations/multica/{handoff,engineering,production,runbook}.md` and added `test/v053-*.test.ts` plus `scripts/acceptance/v053-verify.sh`.
+
 ## [Unreleased]
 
 ### Changed
