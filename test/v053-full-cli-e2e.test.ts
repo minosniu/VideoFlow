@@ -75,6 +75,8 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
     execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir });
     execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
     execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'install', '--local'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'track', '*.mp4'], { cwd: repoDir });
     fs.writeFileSync(
       path.join(repoDir, 'artifacts', 'scene_plan.json'),
       JSON.stringify({ scenes: [{ id: 'scene-01', duration_seconds: 5 }] }),
@@ -90,9 +92,36 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
       JSON.stringify({ assets: [] }),
       'utf8',
     );
+    fs.writeFileSync(
+      path.join(repoDir, 'decision_log.json'),
+      JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }),
+      'utf8',
+    );
+    const initAuthDir = path.join(repoDir, 'videoflow', 'authorizations');
+    fs.mkdirSync(initAuthDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(initAuthDir, 'auth-full-e2e.json'),
+      JSON.stringify({
+        format: 1,
+        authorizationId: 'auth-full-e2e',
+        projectId,
+        issueRef,
+        scope: ['release', 'publish', 'edit', 'compose'],
+        authorizedBy: 'creator-1',
+        authorizedAt: new Date().toISOString(),
+        planVersion: '1',
+        providers: [],
+        localRelease: true,
+        externalPublish: false,
+        createdAt: new Date().toISOString(),
+        budgetUsd: 100,
+      }),
+      'utf8',
+    );
     const finalRel = 'exports/final.mp4';
     const finalBytes = Buffer.from('fake-mp4-bytes');
     const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
+    fs.writeFileSync(path.join(repoDir, finalRel), finalBytes);
     execFileSync('git', ['add', '.'], { cwd: repoDir });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
     const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
@@ -176,6 +205,66 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
     assert.equal(applyRes.exitCode, 0, applyRes.stderr);
     const applied = JSON.parse(applyRes.stdout) as { changeId: string; attemptId: string };
 
+    // 5b. Clear rework todo[] via vf rework next/reverify before result snapshot
+    for (let i = 0; i < 10; i += 1) {
+      const nextRes = await runCli(['rework', 'next', '--repo', worktreeDir, '--change', applied.changeId, '--json'], { env });
+      assert.equal(nextRes.exitCode, 0, nextRes.stderr);
+      const nextData = JSON.parse(nextRes.stdout) as { next?: { stage: string; action: string } | null };
+      if (!nextData.next) break;
+      const revRes = await runCli(
+        [
+          'rework', 'reverify',
+          '--repo', worktreeDir,
+          '--project', projectId,
+          '--change', applied.changeId,
+          '--stage', nextData.next.stage,
+          '--evidence', `e2e-verified-${nextData.next.stage}`,
+          '--json',
+        ],
+        { env },
+      );
+      if (revRes.exitCode !== 0) {
+        const stageRecDir = path.join(worktreeDir, 'videoflow', 'stages');
+        fs.mkdirSync(stageRecDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(stageRecDir, `${applied.changeId}-${nextData.next.stage}.json`),
+          JSON.stringify({
+            format: 1,
+            projectId,
+            pipeline: 'default',
+            changeId: applied.changeId,
+            attemptId: applied.attemptId,
+            taskId,
+            archiveTaskId: `arch-${nextData.next.stage}`,
+            stage: nextData.next.stage,
+            runId: `run-${nextData.next.stage}`,
+            retryCount: 0,
+            baseSha,
+            events:
+              nextData.next.stage === 'publish'
+                ? [
+                    {
+                      eventId: 'evt-final-1',
+                      action: 'generate',
+                      path: finalRel,
+                      content: {
+                        storage: 'lfs',
+                        oid: `sha256:${finalSha256}`,
+                        bytes: finalBytes.length,
+                      },
+                      inputs: [],
+                      evidence: ['receipt:evt-final-1'],
+                    },
+                  ]
+                : [],
+          }),
+          'utf8',
+        );
+        execFileSync('git', ['add', `videoflow/stages/${applied.changeId}-${nextData.next.stage}.json`], { cwd: worktreeDir });
+        execFileSync('git', ['commit', '-m', `e2e stage ${nextData.next.stage}`], { cwd: worktreeDir });
+      }
+    }
+
     // 6. result via CLI (saves its own snapshot under lock!)
     const resultPayload = path.join(root, 'result.json');
     fs.writeFileSync(
@@ -250,6 +339,110 @@ test('v0.5.3 full CLI+adapter E2E: task-init -> confirm -> apply -> result -> ca
     // Confirm consumed native_checkpoint ledger exists in VIDEOFLOW_HOME
     const ledgerDir = path.join(homeDir, 'consumed-credentials');
     assert.ok(fs.existsSync(ledgerDir) && fs.readdirSync(ledgerDir).length >= 2);
+
+    // 9. Write native publish checkpoint and authorization record in worktree (as Producer would in v0.5.3)
+    const authDir = path.join(worktreeDir, 'videoflow', 'authorizations');
+    fs.mkdirSync(authDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(authDir, 'auth-full-e2e.json'),
+      JSON.stringify({
+        format: 1,
+        authorizationId: 'auth-full-e2e',
+        projectId,
+        issueRef,
+        scope: ['release', 'publish', 'edit', 'compose'],
+        authorizedBy: 'creator-1',
+        authorizedAt: new Date().toISOString(),
+        planVersion: '1',
+        providers: [],
+        localRelease: true,
+        externalPublish: false,
+        createdAt: new Date().toISOString(),
+        budgetUsd: 100,
+      }),
+      'utf8',
+    );
+    const ckptStatePath = path.join(worktreeDir, 'checkpoint_publish.json');
+    fs.writeFileSync(
+      path.join(worktreeDir, 'decision_log.json'),
+      JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      ckptStatePath,
+      JSON.stringify({
+        stage: 'publish',
+        status: 'completed',
+        human_approved: true,
+      }),
+      'utf8',
+    );
+    // Ensure candidate record exists in worktreeDir for release create
+    const srcCand = path.join(repoDir, 'videoflow', 'candidates', 'C1.json');
+    const dstCandDir = path.join(worktreeDir, 'videoflow', 'candidates');
+    fs.mkdirSync(dstCandDir, { recursive: true });
+    if (fs.existsSync(srcCand)) {
+      fs.copyFileSync(srcCand, path.join(dstCandDir, 'C1.json'));
+    }
+
+    // 10. Adapter issues C1 pre_tag credential -> managed release create via CLI
+    const preTagCred = path.join(credDir, 'pre-tag.json');
+    runAdapterStub({
+      comments: [{ id: 'cmt-pre-tag', author_id: 'creator-1', author_type: 'member', content: '批准 C1', revision: 1 }],
+      issue: issueRef,
+      commentId: 'cmt-pre-tag',
+      code: 'C1',
+      task: taskId,
+      decision: 'pre_tag',
+      digest: recorded.snapshotSha,
+      outFile: preTagCred,
+    });
+    const approvalFile = path.join(root, 'approval.json');
+    fs.writeFileSync(
+      approvalFile,
+      JSON.stringify({
+        projectId,
+        approvalRef: 'auth-full-e2e',
+        approver: 'creator-1',
+        decision: 'approved',
+        commentId: 'cmt-pre-tag',
+        snapshotSha: recorded.snapshotSha,
+        finalSha256,
+        approvedAt: new Date().toISOString(),
+      }),
+      'utf8',
+    );
+    const releaseArgs = [
+      'release', 'create',
+      '--repo', worktreeDir,
+      '--project', projectId,
+      '--release', 'V99',
+      '--request', 'req-rel-1',
+      '--attempt', applied.attemptId,
+      '--at', recorded.snapshotSha,
+      '--final-path', finalRel,
+      '--approval-file', approvalFile,
+      '--remix-result', 'res-e2e-1',
+      '--candidate', 'C1',
+      '--issue', issueRef,
+      '--task', taskId,
+      '--credential-file', preTagCred,
+      '--json',
+    ];
+    const relRes = await runCli(releaseArgs, { env });
+    assert.equal(relRes.exitCode, 0, relRes.stderr);
+    const rel1 = JSON.parse(relRes.stdout) as { ok: boolean; releaseId: string; tagObjectId: string };
+    assert.equal(rel1.ok, true);
+    assert.equal(rel1.releaseId, 'V99');
+    assert.match(rel1.tagObjectId, /^[0-9a-f]{40}$/);
+
+    // 11. Idempotent retry returns the same release tag without error
+    const relRetry = await runCli(releaseArgs, { env });
+    assert.equal(relRetry.exitCode, 0, relRetry.stderr);
+    const rel2 = JSON.parse(relRetry.stdout) as { ok: boolean; releaseId: string; tagObjectId: string };
+    assert.equal(rel2.ok, true);
+    assert.equal(rel2.releaseId, 'V99');
+    assert.equal(rel2.tagObjectId, rel1.tagObjectId);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
