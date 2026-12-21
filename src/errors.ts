@@ -178,14 +178,19 @@ export function toErrorJson(
 ): StructuredErrorJson {
   const completed = context.completed ?? [];
   if (err instanceof BlockedError) {
-    const next: ErrorNextAction = err.reasonCode.includes('APPROVAL')
-      ? 'await_approval'
-      : err.reasonCode === 'RECEIPT_MISSING' ||
-          err.reasonCode === 'RECEIPT_DIGEST_MISMATCH' ||
-          err.reasonCode === 'COVERAGE_INCOMPLETE' ||
-          err.reasonCode === 'UNKNOWN_FILE'
-        ? 'fix_input'
-        : 'escalate';
+    const next: ErrorNextAction =
+      err.reasonCode === 'APPROVAL_ALREADY_CONSUMED' ||
+      err.reasonCode === 'APPROVAL_COMMENT_REUSED' ||
+      err.reasonCode === 'APPROVAL_RESERVATION_CONFLICT'
+        ? 'escalate'
+        : err.reasonCode.includes('APPROVAL')
+          ? 'await_approval'
+          : err.reasonCode === 'RECEIPT_MISSING' ||
+              err.reasonCode === 'RECEIPT_DIGEST_MISMATCH' ||
+              err.reasonCode === 'COVERAGE_INCOMPLETE' ||
+              err.reasonCode === 'UNKNOWN_FILE'
+            ? 'fix_input'
+            : 'escalate';
     return {
       ok: false,
       step: context.step,

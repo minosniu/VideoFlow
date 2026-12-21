@@ -47,3 +47,33 @@ test('assertReceiptsCoverMedia detects RECEIPT_DIGEST_MISMATCH when media change
     fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test('assertReceiptsCoverMedia ignores non-hex placeholder digests like sha256:pending', () => {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-receipts-pending-'));
+  try {
+    const runId = 'edit-run-pending';
+    const mediaRel = 'exports/clip.mp4';
+    const mediaPath = path.join(repoDir, mediaRel);
+    fs.mkdirSync(path.dirname(mediaPath), { recursive: true });
+    fs.writeFileSync(mediaPath, Buffer.from('some-bytes'));
+    const recDir = path.join(repoDir, 'videoflow', 'receipts', runId);
+    fs.mkdirSync(recDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(recDir, 'r1.json'),
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-1',
+        runId,
+        opId: 'op-1',
+        tool: 'ffmpeg',
+        status: 'succeeded',
+        inputs: [],
+        outputs: [{ path: mediaRel, contentId: 'sha256:pending' }],
+      }),
+      'utf8',
+    );
+    assert.doesNotThrow(() => assertReceiptsCoverMedia(repoDir, runId, [mediaRel]));
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});

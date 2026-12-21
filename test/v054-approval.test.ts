@@ -19,6 +19,7 @@ test('matchApprovalComment accepts valid approvals and rejects false positives',
   assert.equal(matchApprovalComment('批准P1', 'P1'), true);
   assert.equal(matchApprovalComment('批准 P1', 'P1'), true);
   assert.equal(matchApprovalComment('@Mika 批准 C2', 'C2'), true);
+  assert.equal(matchApprovalComment('@VF Archivist 批准P1', 'P1'), true);
   assert.equal(matchApprovalComment('[@VF Archivist](mention://agent/123) 批准P1', 'P1'), true);
   assert.equal(matchApprovalComment('[@Mika](mention://agent/123)&nbsp;批准&nbsp;C1', 'C1'), true);
 

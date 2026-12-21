@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { allocateApprovalShortCode } from '../archive/approval.js';
+import { allocateApprovalShortCode, findApprovalCodeForDigest } from '../archive/approval.js';
 import { archiveStage } from '../archive/archive.js';
 import { assertReworkGate } from '../archive/rework.js';
 import { BlockedError, toErrorJson, type StructuredErrorJson } from '../errors.js';
@@ -59,7 +59,7 @@ export function runPipelinePrepare(options: {
       projectId: spec.projectId,
       attemptId: spec.attemptId,
       changeId: spec.changeId,
-      taskId: `${spec.taskId}:${stageEntry.stage}`,
+      taskId: `${spec.taskId}-${stageEntry.stage}`,
       archiveTaskId: stageEntry.runId,
       runId: stageEntry.runId,
       stage: stageEntry.stage,
@@ -85,13 +85,21 @@ export function runPipelinePrepare(options: {
   }
   const finalSha256 = crypto.createHash('sha256').update(fs.readFileSync(finalAbs)).digest('hex');
 
-  const candidate = allocateApprovalShortCode({
-    stateDir: options.homeDir,
-    issueRef: spec.issue,
-    prefix: 'C',
-    taskId: spec.taskId,
-    digest: currentBaseSha,
-  });
+  const candidate =
+    findApprovalCodeForDigest({
+      stateDir: options.homeDir,
+      issueRef: spec.issue,
+      taskId: spec.taskId,
+      digest: currentBaseSha,
+      prefix: 'C',
+    }) ??
+    allocateApprovalShortCode({
+      stateDir: options.homeDir,
+      issueRef: spec.issue,
+      prefix: 'C',
+      taskId: spec.taskId,
+      digest: currentBaseSha,
+    });
   const candDir = path.join(options.repoDir, 'videoflow', 'candidates');
   fs.mkdirSync(candDir, { recursive: true });
   fs.writeFileSync(

@@ -1786,8 +1786,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       }
       if (parsed.subcommand === 'release') {
         const candidate = requireFlag(parsed.flags.candidate, '--candidate');
-        const releaseId = parsed.flags.release ?? `V-${candidate}`;
-        const approvalRef = parsed.flags.authorization ?? `${candidate}-approval`;
+        const digits = candidate.replace(/[^0-9]/g, '');
+        const releaseId = parsed.flags.release ?? `V${digits || '1'}`;
+        const approvalRef = parsed.flags.authorization ?? 'auth-001';
         const result = runPipelineRelease({
           repoDir: repo,
           homeDir,

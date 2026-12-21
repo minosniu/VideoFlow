@@ -213,18 +213,11 @@ export function matchApprovalComment(content: string, code: string): boolean {
   if (!code || typeof content !== 'string') {
     return false;
   }
-  let normalized = content.replace(/&nbsp;/gi, ' ').trim();
-  // Strip optional leading Multica mention links: [@Name](mention://...)
-  while (true) {
-    const next = normalized
-      .replace(/^\[@[^\]]+\]\(mention:\/\/[^)]+\)\s*/i, '')
-      .replace(/^@\S+\s+/, '')
-      .trimStart();
-    if (next === normalized) break;
-    normalized = next;
-  }
+  const normalized = content.replace(/&nbsp;/gi, ' ').trim();
   const escapedCode = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const re = new RegExp(`^批准\\s*${escapedCode}$`);
+  // Allow optional leading mention tokens (including spaces like "@VF Archivist 批准P1")
+  // followed by exact "批准<code>" at the end of the comment.
+  const re = new RegExp(`^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)|@\\S+(?:\\s+\\S+){0,2})\\s+)*批准\\s*${escapedCode}$`, 'i');
   return re.test(normalized);
 }
 
@@ -294,6 +287,26 @@ export function readApprovalCodeLink(options: {
 }): ApprovalCodeLink | null {
   const links = readCodeLinks(options.stateDir, options.issueRef);
   return links[options.code] ?? null;
+}
+
+export function findApprovalCodeForDigest(options: {
+  stateDir: string;
+  issueRef: string;
+  taskId: string;
+  digest: string;
+  prefix?: 'P' | 'C';
+}): string | null {
+  const links = readCodeLinks(options.stateDir, options.issueRef);
+  for (const link of Object.values(links)) {
+    if (
+      link.taskId === options.taskId &&
+      link.digest === options.digest &&
+      (!options.prefix || link.code.startsWith(options.prefix))
+    ) {
+      return link.code;
+    }
+  }
+  return null;
 }
 
 export function allocateApprovalShortCode(options: {
@@ -597,6 +610,16 @@ export function consumeApprovalCredential(options: {
     consumedAt: new Date(nowMs).toISOString(),
   };
   if (options.ledgerDir) {
+    // G1: claim the comment in issuer mode as well so one comment cannot approve two snapshots
+    claimApprovalComment({
+      ledgerDir: options.ledgerDir,
+      commentId: cred.commentId,
+      issueRef: cred.issueRef,
+      taskId: cred.taskId,
+      code: cred.code,
+      digest: cred.digest,
+      ...(options.now ? { now: options.now } : {}),
+    });
     const ledgerPath = consumedLedgerFile(options.ledgerDir, cred.opKey);
     fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
     fs.writeFileSync(ledgerPath, `${JSON.stringify(consumed, null, 2)}\n`, 'utf8');

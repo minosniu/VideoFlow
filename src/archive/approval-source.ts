@@ -119,7 +119,13 @@ export function verifyDirectApproval(options: {
 
   const candidates = options.commentId
     ? comments.filter((c) => c.id === options.commentId)
-    : comments.filter((c) => !c.deleted_at && matchApprovalComment(c.content, options.code));
+    : comments.filter(
+        (c) =>
+          !c.deleted_at &&
+          c.author_type === 'member' &&
+          options.authorizedAuthors.includes(c.author_id) &&
+          matchApprovalComment(c.content, options.code),
+      );
 
   if (candidates.length === 0) {
     throw new BlockedError(

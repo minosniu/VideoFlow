@@ -81,6 +81,57 @@ test('verifyDirectApproval passes with --full and accepts approvals older than 6
   }
 });
 
+test('verifyDirectApproval ignores agent repeat of approval comment after member approval', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-shadow-'));
+  try {
+    linkApprovalCode({
+      stateDir: dir,
+      issueRef: 'ISSUE-118',
+      code: 'C3',
+      taskId: 'task-1',
+      digest: 'sha-cand-3',
+    });
+    const commentsFile = path.join(dir, 'comments.json');
+    fs.writeFileSync(
+      commentsFile,
+      JSON.stringify([
+        {
+          id: 'cmt-member',
+          author_id: 'member-1',
+          author_type: 'member',
+          content: '批准 C3',
+          revision: 1,
+          created_at: new Date().toISOString(),
+        },
+        {
+          id: 'cmt-agent-echo',
+          author_id: 'agent-1',
+          author_type: 'agent',
+          content: '批准 C3',
+          revision: 1,
+          created_at: new Date().toISOString(),
+        },
+      ]),
+      'utf8',
+    );
+    const cli = makeStubCli(dir, `cat "${commentsFile}"`);
+    const cred = verifyDirectApproval({
+      homeDir: dir,
+      issueRef: 'ISSUE-118',
+      taskId: 'task-1',
+      code: 'C3',
+      decisionType: 'native_checkpoint',
+      digest: 'sha-cand-3',
+      authorizedAuthors: ['member-1'],
+      env: { MULTICA_CLI_PATH: cli },
+    });
+    assert.equal(cred.commentId, 'cmt-member');
+    assert.equal(cred.authorId, 'member-1');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('verifyDirectApproval fails closed on bad JSON or missing CLI', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-direct-err-'));
   try {

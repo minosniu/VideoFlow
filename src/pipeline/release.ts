@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -7,9 +8,13 @@ import {
   type ApprovalCredential,
 } from '../archive/approval.js';
 import { verifyDirectApproval } from '../archive/approval-source.js';
+import { readChangeRecord } from '../archive/change.js';
+import { assertReworkGate } from '../archive/rework.js';
 import { resolveApprovalMode } from '../config.js';
 import { BlockedError } from '../errors.js';
+import { runGit } from '../git/exec.js';
 import { createRelease, verifyRelease } from '../release/release.js';
+import { readReleaseRequest } from '../state/index.js';
 
 export interface CandidateRecord {
   format: 1;
@@ -36,7 +41,12 @@ export interface PipelineReleaseResult {
   completed: string[];
 }
 
-function writePublishCheckpointDirect(repoDir: string, commentId: string, authorId: string): boolean {
+function writePublishCheckpointDirect(
+  repoDir: string,
+  commentId: string,
+  authorId: string,
+  env?: NodeJS.ProcessEnv,
+): boolean {
   const ckptPath = path.join(repoDir, 'checkpoint_publish.json');
   if (fs.existsSync(ckptPath)) {
     try {
@@ -50,6 +60,17 @@ function writePublishCheckpointDirect(repoDir: string, commentId: string, author
     } catch {
       // overwrite invalid file only after approval verification
     }
+  }
+  const omDir = (env ?? process.env).OPENMONTAGE_DIR;
+  if (omDir && fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py'))) {
+    const pyScript = [
+      'import sys, json',
+      `sys.path.insert(0, ${JSON.stringify(omDir)})`,
+      'from lib.checkpoint import write_checkpoint',
+      `write_checkpoint(${JSON.stringify(repoDir)}, "publish", status="completed", human_approved=True, metadata={"approved_by": ${JSON.stringify(authorId)}, "approval_comment_id": ${JSON.stringify(commentId)}})`,
+    ].join('\n');
+    execFileSync('python3', ['-c', pyScript], { cwd: repoDir, env: env ?? process.env, stdio: 'pipe' });
+    return true;
   }
   const existingData = fs.existsSync(ckptPath)
     ? (JSON.parse(fs.readFileSync(ckptPath, 'utf8')) as Record<string, unknown>)
@@ -107,6 +128,43 @@ export function runPipelineRelease(options: {
 
   const requestId = `${cand.taskId}-${options.candidate}-release`;
 
+  // B3: Idempotent rerun after a successful release returns existing tag without re-consuming approval
+  const priorReq = readReleaseRequest(options.homeDir, options.projectId, requestId);
+  if (priorReq?.status === 'created') {
+    const tagCheck = runGit(['rev-parse', '-q', '--verify', `refs/tags/${priorReq.releaseId}`], {
+      cwd: options.repoDir,
+      env: options.env,
+      allowFail: true,
+    });
+    if (tagCheck.status === 0) {
+      verifyRelease({ repoDir: options.repoDir, releaseId: priorReq.releaseId, env: options.env });
+      completed.push('release_verify');
+      return {
+        ok: true,
+        candidate: options.candidate,
+        releaseId: priorReq.releaseId,
+        tagObjectId: tagCheck.stdout.trim(),
+        snapshotSha: priorReq.snapshotSha,
+        checkpointPromoted: false,
+        reused: true,
+        completed,
+      };
+    }
+  }
+
+  // B4: Enforce managed release gates (change record + rework gate) before consuming approval
+  const managed = (options.env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
+  if (managed) {
+    if (!readChangeRecord(options.repoDir, cand.changeId)) {
+      throw new BlockedError(
+        'CHANGE_NOT_FOUND',
+        [cand.changeId],
+        `BLOCKED CHANGE_NOT_FOUND: change record ${cand.changeId} not found for candidate ${options.candidate}`,
+      );
+    }
+    assertReworkGate({ repoDir: options.repoDir, changeId: cand.changeId, stage: 'release' });
+  }
+
   const verified = verifyDirectApproval({
     homeDir: options.homeDir,
     issueRef: cand.issue,
@@ -140,6 +198,7 @@ export function runPipelineRelease(options: {
     options.repoDir,
     verified.commentId,
     verified.authorId,
+    options.env,
   );
   finalizeApprovalLedgerEntry({ ledgerDir: options.homeDir, opKey: ckptCred.opKey });
   completed.push('native_checkpoint');

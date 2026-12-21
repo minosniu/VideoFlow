@@ -20,6 +20,12 @@ test('toErrorJson emits structured JSON with next action', () => {
   assert.equal(json.next, 'fix_input');
 });
 
+test('toErrorJson suggests escalate for APPROVAL_ALREADY_CONSUMED', () => {
+  const err = new BlockedError('APPROVAL_ALREADY_CONSUMED', ['C1'], 'BLOCKED APPROVAL_ALREADY_CONSUMED: C1');
+  const json = toErrorJson(err, { step: 'release' });
+  assert.equal(json.next, 'escalate');
+});
+
 test('loadAndValidateHandoffSpec rejects unsafe paths containing $ or ~', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-spec-'));
   try {
