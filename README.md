@@ -31,8 +31,21 @@ vf assets --repo <project> --at <snapshotSha> [--stage <stage>] [--relation prod
 
 ## v0.5.4 Pipeline & Direct Approval Mode
 
-- `vf pipeline prepare --repo <ws> --project <id> --file <handoff.json> --json`: validates authorization, `handoffSeq` (with persisted spec-digest identity check requiring `handoffSeq === seq + 1` for idempotent reruns), runs `production → engineering` handoff, archives stages sequentially with `pendingPaths`, commits `spec.result` when supplied, checks clean worktree (scoping receipt exceptions to this handoff's `runId`s), verifies 100% coverage and `restoreCheck`, and creates/reuses a candidate code linked to `snapshotSha`.
-- `vf pipeline release --repo <ws> --project <id> --candidate <C#> [--approval-comment <id>] --json`: verifies approval in `direct` mode, reserves/finalizes `native_checkpoint` & `pre_tag` ledger entries, promotes OpenMontage's native `checkpoint_publish.json` via `lib.checkpoint.write_checkpoint` (D1, preserving `artifacts`, `metadata`, `pipeline_type`, and `review`), creates/verifies the release (default `auto` skips reserved `V1`), and is idempotent on retry.
+Deterministic end-to-end flow:
+
+```text
+preflight -> handoff -> staged archive -> verify (SHA-256 / LFS / coverage) -> release create -> release verify
+```
+
+| Stage | Command | Key checks / flags |
+| --- | --- | --- |
+| `preflight` | `vf pipeline prepare --repo <ws> --project <id> --file <handoff.json> --json` | Requires `OPENMONTAGE_DIR` (with `lib/checkpoint.py`), validates `handoff.json` (`seq >= 1`, `projectId`), verifies `authorization` (`publish` scope), and checks `baseSha` before handoff |
+| `handoff` | `vf remix task-init` / `vf remix handoff` (and inside `vf pipeline prepare`) | Initializes task (`seq=0`), enforces `seq` matching (`HANDOFF_STALE`), runs `production → engineering` handoff, persists spec-digest identity (`prepare-handoffs/<taskId>.json`) for idempotent reruns |
+| `staged archive` | Inside `vf pipeline prepare` | Archives each stage in `spec.stages` sequentially with `pendingPaths`, records `spec.result` when supplied, and skips duplicate commits on identical reruns |
+| `verify (SHA-256 / LFS / coverage)` | Inside `vf pipeline prepare` | Checks clean worktree (`WORKTREE_DIRTY`), rework gate, 100% receipt/media coverage (`COVERAGE_INCOMPLETE`), SHA-256 / Git LFS `restoreCheck`, and allocates/reuses candidate code (`C#`) linked to `snapshotSha` |
+| `release create` | `vf pipeline release --repo <ws> --project <id> --candidate <C#> [--release <V#|auto>] [--approval-comment <id>] --json` (or `vf release create`) | Runs shared cross-attempt ownership check (`REMIX_ATTEMPT_MISMATCH`) before writing requests or reserving approvals; verifies direct approval; reserves/finalizes `native_checkpoint` & `pre_tag` ledger entries; promotes OpenMontage `checkpoint_publish.json` (D1); creates annotated tag (`auto` skips reserved `V1`) |
+| `release verify` | Inside `vf pipeline release` (idempotent on retry) | Verifies the returned `releaseId` tag target, SHA-256, LFS objects, and metadata; retrying the same request returns `reused: true` without re-promoting the checkpoint or re-consuming approval |
+
 - `approval.mode` in `$VIDEOFLOW_HOME/config.json`: `"issuer"` (default) or `"direct"`. `VF_APPROVAL_MODE` may only tighten to `"issuer"`.
 - Direct mode is also supported in `vf remix confirm`, `vf remix checkpoint-verify`, and `vf release create` (with pre-tag verification and reservation).
 - Structured JSON errors (`--json`): `{ ok: false, step, code, exitCode, message, items, stage?, runId?, completed, next }`.
