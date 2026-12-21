@@ -620,6 +620,17 @@ test('B5 managed E2E: VF_MANAGED_MODE=1 prepare -> member approval -> default pi
       }),
       'utf8',
     );
+    fs.mkdirSync(path.join(repoDir, 'videoflow', 'remixes'), { recursive: true });
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'remixes', 'plan-b5-e2e.json'),
+      JSON.stringify({
+        format: 1,
+        planId: 'plan-b5-e2e',
+        attemptId: 'att-b5',
+        planDigest: 'sha256:b5e2e',
+      }),
+      'utf8',
+    );
     execFileSync('git', ['add', '.'], { cwd: repoDir });
     execFileSync('git', ['commit', '-m', 'init b5 e2e'], { cwd: repoDir });
     const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
