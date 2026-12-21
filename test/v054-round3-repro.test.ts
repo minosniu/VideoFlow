@@ -114,6 +114,22 @@ function setupDirectProject(options?: {
       ],
     },
   };
+  for (const st of ['research', 'proposal', 'script', 'scene_plan', 'assets', 'edit', 'compose']) {
+    fs.writeFileSync(
+      path.join(repoDir, `checkpoint_${st}.json`),
+      JSON.stringify({
+        version: '1.0',
+        project_id: 'proj-r3',
+        pipeline_type: options?.pipelineType ?? 'animated-explainer',
+        stage: st,
+        status: 'completed',
+        human_approved: true,
+        artifacts: {},
+        timestamp: '2026-12-21T00:00:00Z',
+      }),
+      'utf8',
+    );
+  }
   fs.writeFileSync(
     path.join(repoDir, 'checkpoint_publish.json'),
     JSON.stringify(
@@ -241,7 +257,8 @@ test(
         'utf8',
       );
       const env = { ...process.env, VIDEOFLOW_HOME: p.homeDir, OPENMONTAGE_DIR: omDir, VF_AUTHORIZED_AUTHORS: 'member-1', MULTICA_CLI_PATH: cli };
-      await runCli(['pipeline', 'release', '--repo', p.repoDir, '--project', 'proj-r3', '--candidate', 'C1', '--release', 'V9', '--json'], { env });
+      const res = await runCli(['pipeline', 'release', '--repo', p.repoDir, '--project', 'proj-r3', '--candidate', 'C1', '--release', 'V9', '--json'], { env });
+      assert.equal(res.exitCode, 0, res.stderr);
       const after = JSON.parse(fs.readFileSync(path.join(p.repoDir, 'checkpoint_publish.json'), 'utf8')) as {
         pipeline_type?: string;
         review?: unknown;
@@ -287,7 +304,8 @@ test('R3-4: rerunning vf pipeline prepare after commit fails with BASE_DRIFT', a
       ['pipeline', 'prepare', '--repo', p.repoDir, '--project', 'proj-r3', '--file', specPath, '--json'],
       { env },
     );
-    assert.equal(rerun.exitCode, 0, rerun.stderr);
+    assert.equal(rerun.exitCode, 28, rerun.stderr);
+    assert.match(rerun.stderr, /BASE_DRIFT/);
   } finally {
     fs.rmSync(p.root, { recursive: true, force: true });
   }
