@@ -9,6 +9,7 @@ import { assertReworkGate } from '../archive/rework.js';
 import { unexpectedChanges } from '../archive/scan.js';
 import { BlockedError, toErrorJson, type StructuredErrorJson } from '../errors.js';
 import { headSha } from '../git/index.js';
+import { runGit } from '../git/exec.js';
 import { assertFullCoverage } from '../relations/coverage.js';
 import { restoreCheck } from '../release/restore.js';
 import { recordRemixResult } from '../remix/result.js';
@@ -199,16 +200,30 @@ export function runPipelinePrepare(options: {
     });
     if (recorded.snapshotSha) {
       currentBaseSha = recorded.snapshotSha;
+    } else {
+      const resultRel = `videoflow/remixes/${spec.result.planId}/results/${spec.result.resultId}.json`;
+      if (fs.existsSync(path.join(options.repoDir, resultRel))) {
+        runGit(['add', '--', resultRel], { cwd: options.repoDir, env: options.env });
+        runGit(['commit', '--only', '-m', `vf: record remix result ${spec.result.resultId}`, '--', resultRel], {
+          cwd: options.repoDir,
+          env: options.env,
+        });
+        currentBaseSha = headSha(options.repoDir, options.env);
+      }
     }
     completed.push('remix_result');
   }
 
   // B5: Verify clean worktree apart from videoflow/candidates/, this handoff's receipts, and checkpoint/history metadata
   const allowedReceiptPrefixes = spec.stages.map((s) => `videoflow/receipts/${s.runId}/`);
+  const allowedResultRel = spec.result
+    ? `videoflow/remixes/${spec.result.planId}/results/${spec.result.resultId}.json`
+    : null;
   const dirty = unexpectedChanges(options.repoDir, new Set<string>(), options.env).filter(
     (rel) =>
       rel !== 'decision_log.json' &&
       rel !== 'project.json' &&
+      rel !== allowedResultRel &&
       !(rel.startsWith('checkpoint_') && rel.endsWith('.json')) &&
       !rel.startsWith('history/') &&
       !rel.startsWith('videoflow/candidates/') &&

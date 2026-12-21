@@ -538,6 +538,23 @@ test('B5 managed E2E: VF_MANAGED_MODE=1 prepare -> member approval -> default pi
       }, null, 2),
       'utf8',
     );
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'changes', 'chg-b5-e2e.json'),
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-b5-e2e',
+        changeId: 'chg-b5-e2e',
+        attemptId: 'att-b5',
+        requestId: 'req-chg-b5',
+        baseRef: 'attempt/att-b5',
+        summary: 'b5 managed e2e change',
+        touchedStages: ['publish'],
+        reusableStages: [],
+        todo: [],
+        createdAt: '2026-12-21T00:00:00Z',
+      }),
+      'utf8',
+    );
     execFileSync('git', ['add', '.'], { cwd: repoDir });
     execFileSync('git', ['commit', '-m', 'init b5 e2e'], { cwd: repoDir });
     const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
@@ -549,6 +566,7 @@ test('B5 managed E2E: VF_MANAGED_MODE=1 prepare -> member approval -> default pi
         format: 1, projectId: 'proj-b5-e2e', issue: 'ISSUE-118', taskId: 'task-b5-e2e',
         attemptId: 'att-b5', changeId: 'chg-b5-e2e', authorizationId: 'auth-001',
         seq: 1, baseSha, finalPath: finalRel,
+        result: { planId: 'plan-b5-e2e', resultId: 'res-b5-e2e', entries: [{ target: 'scene-01', kind: 'reuse' }] },
         stages: [{ stage: 'publish', runId: 'run-b5-e2e', files: [{ path: finalRel, sha256: finalSha256 }] }],
       }),
       'utf8',
