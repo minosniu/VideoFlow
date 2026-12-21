@@ -219,8 +219,22 @@ function eventsMatchIdentically(existing: StageEvent[], next: StageEvent[]): boo
     return (
       JSON.stringify(prev.content ?? null) === JSON.stringify(ev.content ?? null) &&
       JSON.stringify(prev.evidence) === JSON.stringify(ev.evidence) &&
+      JSON.stringify(prev.inputs ?? []) === JSON.stringify(ev.inputs ?? []) &&
       prev.action === ev.action
     );
+  });
+}
+
+function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, val) => {
+    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
+      const sorted: Record<string, unknown> = {};
+      for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+        sorted[k] = (val as Record<string, unknown>)[k];
+      }
+      return sorted;
+    }
+    return val;
   });
 }
 
@@ -296,10 +310,13 @@ export function importEvidence(options: EvidenceImportOptions): EvidenceImportRe
     const evidenceDirRel = `videoflow/evidence/${planId}`;
     const reproFileRel = `${evidenceDirRel}/reproduction.json`;
 
-    // Read existing stage record from HEAD (never from working tree)
+    // Read existing stage record and reproduction.json from HEAD (never from working tree)
     const existingHeadStageBytes = readGitBytesAt(repoDir, headSha, stageFileRel, env);
     const existingHeadStage =
       existingHeadStageBytes !== null ? (JSON.parse(existingHeadStageBytes.toString('utf8')) as StageRecord) : null;
+    const existingHeadReproBytes = readGitBytesAt(repoDir, headSha, reproFileRel, env);
+    const existingHeadRepro =
+      existingHeadReproBytes !== null ? (JSON.parse(existingHeadReproBytes.toString('utf8')) as unknown) : null;
 
     const graph = loadGraph(repoDir, headSha, env);
 
@@ -521,22 +538,42 @@ export function importEvidence(options: EvidenceImportOptions): EvidenceImportRe
       }
     }
 
-    // 5. If HEAD already has this exact stage record and all verified events match identically, return unchanged
-    if (
-      existingHeadStage !== null &&
-      existingHeadStage.stage === 'evidence.import' &&
-      existingHeadStage.archiveTaskId === archiveTaskId &&
-      eventsMatchIdentically(existingHeadStage.events, verifiedEvents)
-    ) {
-      return {
-        status: 'unchanged',
-        committed: false,
-        commitSha: headSha,
-        planId,
-        stageFile: stageFileRel,
-        evidenceDir: evidenceDirRel,
-        importedPaths: spec.items.map((item) => item.path),
-      };
+    const nextReproPayload =
+      reproRecords.length > 0
+        ? {
+            format: 1,
+            kind: 'reproduction',
+            projectId,
+            planId,
+            items: reproRecords,
+          }
+        : null;
+
+    // 5. If HEAD already has a record for this planId, return unchanged ONLY when
+    //    both all stage events (including inputs) and full reproduction.json match identically.
+    //    Otherwise refuse to overwrite.
+    if (existingHeadStage !== null) {
+      const stageExact =
+        existingHeadStage.stage === 'evidence.import' &&
+        existingHeadStage.archiveTaskId === archiveTaskId &&
+        eventsMatchIdentically(existingHeadStage.events, verifiedEvents);
+      const reproExact = stableJson(existingHeadRepro) === stableJson(nextReproPayload);
+      if (stageExact && reproExact) {
+        return {
+          status: 'unchanged',
+          committed: false,
+          commitSha: headSha,
+          planId,
+          stageFile: stageFileRel,
+          evidenceDir: evidenceDirRel,
+          importedPaths: spec.items.map((item) => item.path),
+        };
+      }
+      throw new BlockedError(
+        'EVIDENCE_ALREADY_EXISTS',
+        spec.items.map((item) => item.path),
+        `BLOCKED EVIDENCE_ALREADY_EXISTS: plan "${planId}" already has an evidence record in HEAD that does not match this spec.`,
+      );
     }
 
     // 6. Validate stage record BEFORE writing ANY file to disk

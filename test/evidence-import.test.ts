@@ -194,6 +194,72 @@ describe('vf remix evidence-import', () => {
     assert.notEqual(badRepeat.exitCode, 0);
     assert.match(badRepeat.stderr, /EVIDENCE_SCRIPT_MISMATCH/);
     assert.equal(git(repoDir, ['rev-parse', 'HEAD'], project.env), parsed.commitSha);
+
+    // Partial repeat (same planId with only the first item) MUST fail and leave HEAD unchanged
+    writeJson(specPath, { ...validSpec, items: [validSpec.items[0]!] });
+    const partialRepeat = await vf(project, [
+      'remix',
+      'evidence-import',
+      '--repo',
+      repoDir,
+      '--project',
+      project.projectId,
+      '--plan',
+      'rmx-test-001',
+      '--file',
+      specPath,
+    ]);
+    assert.notEqual(partialRepeat.exitCode, 0);
+    assert.match(partialRepeat.stderr, /EVIDENCE_ALREADY_EXISTS/);
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD'], project.env), parsed.commitSha);
+
+    // Changed metadata (runId) repeat MUST fail and leave HEAD unchanged
+    writeJson(specPath, {
+      ...validSpec,
+      items: [validSpec.items[0]!, { ...validSpec.items[1]!, runId: 'different-run-id' }],
+    });
+    const metaRepeat = await vf(project, [
+      'remix',
+      'evidence-import',
+      '--repo',
+      repoDir,
+      '--project',
+      project.projectId,
+      '--plan',
+      'rmx-test-001',
+      '--file',
+      specPath,
+    ]);
+    assert.notEqual(metaRepeat.exitCode, 0);
+    assert.match(metaRepeat.stderr, /EVIDENCE_ALREADY_EXISTS/);
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD'], project.env), parsed.commitSha);
+
+    // Changed script (self-consistent digest, different content) repeat MUST fail and leave HEAD unchanged
+    const altScriptContent = '#!/bin/sh\necho different-script\n';
+    const altScriptPath = path.join(repoDir, '..', 'v5-burn-alt.sh');
+    fs.writeFileSync(altScriptPath, altScriptContent, 'utf8');
+    writeJson(specPath, {
+      ...validSpec,
+      items: [
+        validSpec.items[0]!,
+        { ...validSpec.items[1]!, script: { path: altScriptPath, sha256: sha256(altScriptContent) } },
+      ],
+    });
+    const scriptRepeat = await vf(project, [
+      'remix',
+      'evidence-import',
+      '--repo',
+      repoDir,
+      '--project',
+      project.projectId,
+      '--plan',
+      'rmx-test-001',
+      '--file',
+      specPath,
+    ]);
+    assert.notEqual(scriptRepeat.exitCode, 0);
+    assert.match(scriptRepeat.stderr, /EVIDENCE_ALREADY_EXISTS/);
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD'], project.env), parsed.commitSha);
   });
 
   it('rejects all invalid cases without writing or committing', async () => {
