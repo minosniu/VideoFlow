@@ -1,5 +1,5 @@
 import { isLfsPath } from '../git/lfs.js';
-import { listTags, readTag, showFileAt } from '../git/repo.js';
+import { listTags, showFileAt } from '../git/repo.js';
 import { isShallowRepo, readCommitParents } from '../git/snapshots.js';
 import { verifyRelease } from '../release/release.js';
 import type { ReleaseBody, ReleaseRemixRef } from '../contract/types.js';
@@ -48,13 +48,12 @@ function compareEdges(a: ReleaseGraphEdge, b: ReleaseGraphEdge): number {
   return compareReleaseIds(a.to, b.to);
 }
 
-function hasRawRemixField(rawTagBody: string): boolean {
-  try {
-    const parsed = JSON.parse(rawTagBody) as Record<string, unknown>;
-    return parsed !== null && typeof parsed === 'object' && 'remix' in parsed && parsed.remix !== undefined;
-  } catch {
-    return false;
-  }
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
 }
 
 function isValidRemixRecordPath(recordPath: string, planId: string): boolean {
@@ -78,7 +77,7 @@ interface RawRemixRecord {
   planId?: string;
   planDigest?: string;
   attemptId?: string;
-  selections?: RawSelection[];
+  selections?: unknown;
 }
 
 interface RawResultEntry {
@@ -93,8 +92,12 @@ interface RawResultRecord {
   planId?: string;
   resultId?: string;
   attemptId?: string;
-  entries?: RawResultEntry[];
+  entries?: unknown;
 }
+
+type SelectionSlot =
+  | { conflict: false; selection: RawSelection }
+  | { conflict: true; releaseIds: string[] };
 
 function collectAncestors(sha: string, parentsMap: Map<string, string[]>): Set<string> {
   const visited = new Set<string>();
@@ -140,7 +143,7 @@ function buildSolidEdges(
     const startParents = parentsMap.get(node.snapshotSha) ?? [];
     if (startParents.length === 0) continue;
 
-    // BFS/DFS from parents, stopping when hitting a commit that carries at least one release
+    // Walk from parents, stopping when hitting a commit that carries at least one release
     const visited = new Set<string>();
     const candidateShas = new Set<string>();
     const stack: string[] = [...startParents];
@@ -151,7 +154,6 @@ function buildSolidEdges(
       visited.add(cur);
       if (cur !== node.snapshotSha && shaToReleases.has(cur)) {
         candidateShas.add(cur);
-        // Do not walk past this release on this branch
         continue;
       }
       const parents = parentsMap.get(cur) ?? [];
@@ -181,6 +183,29 @@ function buildSolidEdges(
   return edges.sort(compareEdges);
 }
 
+function registerSelection(
+  map: Map<string, SelectionSlot>,
+  key: string,
+  selection: RawSelection,
+): void {
+  const existing = map.get(key);
+  if (!existing) {
+    map.set(key, { conflict: false, selection });
+    return;
+  }
+  if (existing.conflict) {
+    if (selection.sourceReleaseId && !existing.releaseIds.includes(selection.sourceReleaseId)) {
+      existing.releaseIds.push(selection.sourceReleaseId);
+    }
+    return;
+  }
+  const prevId = existing.selection.sourceReleaseId;
+  const nextId = selection.sourceReleaseId;
+  if (prevId && nextId && prevId !== nextId) {
+    map.set(key, { conflict: true, releaseIds: [prevId, nextId] });
+  }
+}
+
 function resolveSourceRelease(options: {
   node: ReleaseGraphNode;
   entry: RawResultEntry;
@@ -191,8 +216,8 @@ function resolveSourceRelease(options: {
 }): string | undefined {
   const { node, entry, selection, shaToReleases, validReleaseById, diagnostics } = options;
   const sourceSha = entry.sourceSha!;
-  const entryRelId = entry.sourceReleaseId;
-  const selRelId = selection.sourceReleaseId;
+  const entryRelId = isNonEmptyString(entry.sourceReleaseId) ? entry.sourceReleaseId : undefined;
+  const selRelId = isNonEmptyString(selection.sourceReleaseId) ? selection.sourceReleaseId : undefined;
 
   if (entryRelId && selRelId && entryRelId !== selRelId) {
     diagnostics.push({
@@ -279,7 +304,11 @@ function buildDashedEdges(options: {
 
     let remixRecord: RawRemixRecord;
     try {
-      remixRecord = JSON.parse(showFileAt(repoDir, node.snapshotSha, recordPath, env)) as RawRemixRecord;
+      const parsed: unknown = JSON.parse(showFileAt(repoDir, node.snapshotSha, recordPath, env));
+      if (!isPlainObject(parsed)) {
+        throw new Error('not an object');
+      }
+      remixRecord = parsed as RawRemixRecord;
     } catch {
       diagnostics.push({
         releaseId: node.releaseId,
@@ -291,7 +320,11 @@ function buildDashedEdges(options: {
 
     let resultRecord: RawResultRecord;
     try {
-      resultRecord = JSON.parse(showFileAt(repoDir, node.snapshotSha, resultPath, env)) as RawResultRecord;
+      const parsed: unknown = JSON.parse(showFileAt(repoDir, node.snapshotSha, resultPath, env));
+      if (!isPlainObject(parsed)) {
+        throw new Error('not an object');
+      }
+      resultRecord = parsed as RawResultRecord;
     } catch {
       diagnostics.push({
         releaseId: node.releaseId,
@@ -327,39 +360,109 @@ function buildDashedEdges(options: {
       continue;
     }
 
-    const selectionMap = new Map<string, RawSelection>();
-    for (const sel of remixRecord.selections ?? []) {
-      if (!sel.sourceSha || !sel.target || !sel.sourcePath) continue;
+    if (!Array.isArray(remixRecord.selections)) {
+      diagnostics.push({
+        releaseId: node.releaseId,
+        code: 'REMIX_RECORD_INVALID',
+        message: `${node.releaseId}: remix record ${recordPath} selections is not an array`,
+      });
+      continue;
+    }
+
+    if (!Array.isArray(resultRecord.entries)) {
+      diagnostics.push({
+        releaseId: node.releaseId,
+        code: 'REMIX_RESULT_INVALID',
+        message: `${node.releaseId}: remix result ${resultPath} entries is not an array`,
+      });
+      continue;
+    }
+
+    const selectionMap = new Map<string, SelectionSlot>();
+    for (let i = 0; i < remixRecord.selections.length; i += 1) {
+      const rawSel = remixRecord.selections[i];
+      if (!isPlainObject(rawSel)) {
+        diagnostics.push({
+          releaseId: node.releaseId,
+          code: 'REMIX_SELECTION_INVALID',
+          message: `${node.releaseId}: remix selection[${i}] is not an object`,
+        });
+        continue;
+      }
+      if (!isNonEmptyString(rawSel.sourceSha) || !isNonEmptyString(rawSel.target) || !isNonEmptyString(rawSel.sourcePath)) {
+        diagnostics.push({
+          releaseId: node.releaseId,
+          code: 'REMIX_SELECTION_INVALID',
+          message: `${node.releaseId}: remix selection[${i}] is missing valid string sourceSha/target/sourcePath`,
+        });
+        continue;
+      }
+      const sel: RawSelection = {
+        ...(isNonEmptyString(rawSel.kind) ? { kind: rawSel.kind } : {}),
+        target: rawSel.target,
+        sourceSha: rawSel.sourceSha,
+        sourcePath: rawSel.sourcePath,
+        ...(isNonEmptyString(rawSel.sourceReleaseId) ? { sourceReleaseId: rawSel.sourceReleaseId } : {}),
+      };
+      if (Array.isArray(rawSel.narrationSegments)) {
+        const validSegs: Array<{ path?: string; id?: string }> = [];
+        for (const rawSeg of rawSel.narrationSegments) {
+          if (!isPlainObject(rawSeg)) continue;
+          const seg: { path?: string; id?: string } = {};
+          if (isNonEmptyString(rawSeg.id)) seg.id = rawSeg.id;
+          if (isNonEmptyString(rawSeg.path)) seg.path = rawSeg.path;
+          if (seg.path) validSegs.push(seg);
+        }
+        sel.narrationSegments = validSegs;
+      }
+
       const selKey = `${sel.sourceSha}\0${sel.target}\0${sel.sourcePath}`;
-      selectionMap.set(selKey, sel);
+      registerSelection(selectionMap, selKey, sel);
       if (Array.isArray(sel.narrationSegments)) {
         for (const seg of sel.narrationSegments) {
           if (seg.id && seg.path) {
-            selectionMap.set(`${sel.sourceSha}\0${seg.id}\0${seg.path}`, sel);
+            registerSelection(selectionMap, `${sel.sourceSha}\0${seg.id}\0${seg.path}`, sel);
           }
           if (seg.path) {
-            selectionMap.set(`${sel.sourceSha}\0${sel.target}\0${seg.path}`, sel);
+            registerSelection(selectionMap, `${sel.sourceSha}\0${sel.target}\0${seg.path}`, sel);
           }
         }
       }
     }
 
-    for (const entry of resultRecord.entries ?? []) {
-      if (entry.kind !== 'reuse' && entry.kind !== 'inherit') {
+    for (let i = 0; i < resultRecord.entries.length; i += 1) {
+      const rawEntry = resultRecord.entries[i];
+      if (!isPlainObject(rawEntry)) {
+        diagnostics.push({
+          releaseId: node.releaseId,
+          code: 'REMIX_ENTRY_INVALID',
+          message: `${node.releaseId}: remix entry[${i}] is not an object`,
+        });
         continue;
       }
-      if (!entry.sourceSha || !entry.target || !entry.sourcePath) {
+      if (rawEntry.kind !== 'reuse' && rawEntry.kind !== 'inherit') {
+        continue;
+      }
+      if (!isNonEmptyString(rawEntry.sourceSha) || !isNonEmptyString(rawEntry.target) || !isNonEmptyString(rawEntry.sourcePath)) {
         diagnostics.push({
           releaseId: node.releaseId,
           code: 'REMIX_ENTRY_INCOMPLETE',
-          message: `${node.releaseId}: remix entry for target ${entry.target ?? '(unknown)'} is missing sourceSha/target/sourcePath`,
+          message: `${node.releaseId}: remix entry[${i}] for target ${typeof rawEntry.target === 'string' ? rawEntry.target : '(unknown)'} is missing valid string sourceSha/target/sourcePath`,
         });
         continue;
       }
 
+      const entry: RawResultEntry = {
+        kind: rawEntry.kind,
+        target: rawEntry.target,
+        sourceSha: rawEntry.sourceSha,
+        sourcePath: rawEntry.sourcePath,
+        ...(isNonEmptyString(rawEntry.sourceReleaseId) ? { sourceReleaseId: rawEntry.sourceReleaseId } : {}),
+      };
+
       const key = `${entry.sourceSha}\0${entry.target}\0${entry.sourcePath}`;
-      const selection = selectionMap.get(key);
-      if (!selection) {
+      const slot = selectionMap.get(key);
+      if (!slot) {
         diagnostics.push({
           releaseId: node.releaseId,
           code: 'REMIX_ENTRY_UNMATCHED',
@@ -367,10 +470,19 @@ function buildDashedEdges(options: {
         });
         continue;
       }
+      if (slot.conflict) {
+        diagnostics.push({
+          releaseId: node.releaseId,
+          code: 'REMIX_SELECTION_CONFLICT',
+          message: `${node.releaseId}: multiple selections match (${entry.target}, ${entry.sourcePath}) with conflicting sourceReleaseId (${slot.releaseIds.join(' vs ')})`,
+        });
+        continue;
+      }
+      const selection = slot.selection;
 
       // Check media: narration selection counts as media if any segment is LFS media
       const isMedia =
-        isLfsPath(entry.sourcePath) ||
+        isLfsPath(entry.sourcePath!) ||
         (Array.isArray(selection.narrationSegments) &&
           selection.narrationSegments.some((s) => typeof s.path === 'string' && isLfsPath(s.path)));
       if (!isMedia) {
@@ -450,21 +562,12 @@ export function buildReleaseGraph(options: {
       continue;
     }
 
-    // Check if raw tag body had a malformed remix ref that validateReleaseBody dropped
-    let remix = body.remix;
-    if (!remix) {
-      const rawTag = readTag(options.repoDir, tag, options.env);
-      if (rawTag && hasRawRemixField(rawTag.body)) {
-        remix = undefined;
-      }
-    }
-
     const node: ReleaseGraphNode = {
       releaseId: tag,
       number: releaseNumber(tag),
       snapshotSha,
       attemptId: body.attemptId,
-      ...(remix ? { remix } : {}),
+      ...(body.remix ? { remix: body.remix } : {}),
     };
     nodes.push(node);
     validReleaseById.set(tag, node);

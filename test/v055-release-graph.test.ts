@@ -16,7 +16,7 @@ function sha256(text: string): string {
 
 function makeTempRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v055-test-'));
-  execFileSync('git', ['init', '-q'], { cwd: dir });
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
   execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
   return dir;
@@ -358,6 +358,82 @@ test('Edge cases: empty project, mislabelled/foreign tags, shared SHA, and CLI c
       encoding: 'utf8',
     });
     assert.equal(before.stdout, after.stdout);
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test('Malformed selections/entries and conflicting selections do not crash or draw false lines', () => {
+  const repoDir = makeTempRepo();
+  try {
+    writeFile(repoDir, 'assets/a.mp4', 'a');
+    const v1 = commitAll(repoDir, 'V1');
+    tagRelease(repoDir, 'V1', v1);
+
+    writeFile(repoDir, 'assets/b.mp4', 'b');
+    const v2 = commitAll(repoDir, 'V2');
+    tagRelease(repoDir, 'V2', v2);
+
+    // V3: non-array selections
+    const p3 = 'plan-v3';
+    const r3 = 'res-v3';
+    const d3 = sha256('d3');
+    writeFile(repoDir, `videoflow/remixes/${p3}.json`, JSON.stringify({ format: 1, planId: p3, planDigest: d3, attemptId: 'att-v3', selections: 'bad' }));
+    writeFile(repoDir, `videoflow/remixes/${p3}/results/${r3}.json`, JSON.stringify({ format: 1, planId: p3, resultId: r3, attemptId: 'att-v3', entries: [] }));
+    const v3 = commitAll(repoDir, 'V3');
+    tagRelease(repoDir, 'V3', v3, {
+      attemptId: 'att-v3',
+      remix: { planId: p3, planDigest: d3, resultId: r3, recordPath: `videoflow/remixes/${p3}.json`, resultPath: `videoflow/remixes/${p3}/results/${r3}.json` },
+    });
+
+    // V4: null element, non-string sourcePath, and two selections with conflicting sourceReleaseId
+    const p4 = 'plan-v4';
+    const r4 = 'res-v4';
+    const d4 = sha256('d4');
+    writeFile(
+      repoDir,
+      `videoflow/remixes/${p4}.json`,
+      JSON.stringify({
+        format: 1,
+        planId: p4,
+        planDigest: d4,
+        attemptId: 'att-v4',
+        selections: [
+          null,
+          { kind: 'shotClip', target: 'bad', sourceSha: v1, sourcePath: 123 },
+          { kind: 'shotClip', target: 'dup', sourceReleaseId: 'V1', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+          { kind: 'shotClip', target: 'dup', sourceReleaseId: 'V2', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+        ],
+      }),
+    );
+    writeFile(
+      repoDir,
+      `videoflow/remixes/${p4}/results/${r4}.json`,
+      JSON.stringify({
+        format: 1,
+        planId: p4,
+        resultId: r4,
+        attemptId: 'att-v4',
+        entries: [
+          null,
+          { target: 'bad', kind: 'reuse', sourceSha: v1, sourcePath: 123 },
+          { target: 'dup', kind: 'reuse', sourceReleaseId: 'V1', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+        ],
+      }),
+    );
+    const v4 = commitAll(repoDir, 'V4');
+    tagRelease(repoDir, 'V4', v4, {
+      attemptId: 'att-v4',
+      remix: { planId: p4, planDigest: d4, resultId: r4, recordPath: `videoflow/remixes/${p4}.json`, resultPath: `videoflow/remixes/${p4}/results/${r4}.json` },
+    });
+
+    const graph = buildReleaseGraph({ repoDir, projectId: PROJECT_ID });
+    assert.deepEqual(graph.nodes.map((n) => n.releaseId), ['V1', 'V2', 'V3', 'V4']);
+    assert.deepEqual(graph.dashedEdges, []);
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_RECORD_INVALID' && d.releaseId === 'V3'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_SELECTION_INVALID' && d.releaseId === 'V4'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_ENTRY_INVALID' && d.releaseId === 'V4'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_SELECTION_CONFLICT' && d.releaseId === 'V4'));
   } finally {
     fs.rmSync(repoDir, { recursive: true, force: true });
   }

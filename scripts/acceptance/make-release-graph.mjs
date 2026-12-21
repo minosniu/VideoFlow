@@ -14,6 +14,9 @@ const repoDir =
     ? path.resolve(process.argv[outIdx + 1])
     : fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v055-graph-'));
 
+if (outIdx >= 0 && fs.existsSync(repoDir)) {
+  fs.rmSync(repoDir, { recursive: true, force: true });
+}
 fs.mkdirSync(repoDir, { recursive: true });
 
 function git(args) {

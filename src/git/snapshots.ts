@@ -76,7 +76,11 @@ export function readCommitParents(
   const parentsMap = new Map<string, string[]>();
   const unique = [...new Set(shas.filter(Boolean))];
   if (unique.length === 0) return parentsMap;
-  const res = runGit(['rev-list', '--parents', '--topo-order', ...unique], { cwd: repoDir, env });
+  const res = runGit(['rev-list', '--parents', '--topo-order', ...unique], {
+    cwd: repoDir,
+    env,
+    maxBuffer: 64 * 1024 * 1024,
+  });
   for (const line of res.stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
