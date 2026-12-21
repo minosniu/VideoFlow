@@ -4,6 +4,8 @@ VideoFlow is a deterministic Git archive, provenance, and query tool for OpenMon
 
 It does not launch agents. OpenMontage produces native artifacts. VideoFlow stores each stage as a snapshot, keeps attempt branches, and records a release only after verification.
 
+**[快速启动](docs/v0.5.4/quickstart.md)** · 在 Multica 创建一条 Issue，用单个智能体验收 OpenMontage 素材管理与 Remix。内含可直接复制的 Issue 模板和审批步骤。
+
 ## Terms
 
 - Snapshot: one saved project state, addressed by full SHA
