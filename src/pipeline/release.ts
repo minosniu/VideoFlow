@@ -15,7 +15,7 @@ import { attachPipelineContext, BlockedError } from '../errors.js';
 import { runGit } from '../git/exec.js';
 import { listTree, showFileAt } from '../git/repo.js';
 import { resolveOpenMontagePython } from '../openmontage.js';
-import { createRelease, verifyRelease } from '../release/release.js';
+import { assertRemixOwnershipMatchesAttempt, createRelease, verifyRelease } from '../release/release.js';
 import { readReleaseRequest } from '../state/index.js';
 
 export interface CandidateRecord {
@@ -204,34 +204,17 @@ export function runPipelineRelease(options: {
     }
   }
   if (matchedResultPath) {
-    // Item 3: Reject cross-attempt remix result OR remix plan before approval/checkpoint/tag (managed and direct/default)
-    const resultRec = JSON.parse(showFileAt(options.repoDir, cand.snapshotSha, matchedResultPath, options.env)) as {
-      attemptId?: string;
-    };
-    if (resultRec.attemptId && resultRec.attemptId !== cand.attemptId) {
-      throw attachPipelineContext(
-        new BlockedError(
-          'REMIX_ATTEMPT_MISMATCH',
-          [resultRec.attemptId, cand.attemptId],
-          `BLOCKED REMIX_ATTEMPT_MISMATCH: remix result ${matchedResultPath} belongs to attempt ${resultRec.attemptId}, expected ${cand.attemptId}`,
-        ),
-        { step: 'verify_remix', completed: [...completed] },
-      );
-    }
-    const planIdFromResult = matchedResultPath.split('/')[2];
-    const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
-    if (snapshotTree.includes(remixRecPath)) {
-      const remixRec = JSON.parse(showFileAt(options.repoDir, cand.snapshotSha, remixRecPath, options.env)) as { attemptId?: string };
-      if (remixRec.attemptId && remixRec.attemptId !== cand.attemptId) {
-        throw attachPipelineContext(
-          new BlockedError(
-            'REMIX_ATTEMPT_MISMATCH',
-            [remixRec.attemptId, cand.attemptId],
-            `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId}, expected ${cand.attemptId}`,
-          ),
-          { step: 'verify_remix', completed: [...completed] },
-        );
-      }
+    try {
+      assertRemixOwnershipMatchesAttempt({
+        repoDir: options.repoDir,
+        snapshotSha: cand.snapshotSha,
+        attemptId: cand.attemptId,
+        resultPath: matchedResultPath,
+        snapshotTree,
+        ...(options.env ? { env: options.env } : {}),
+      });
+    } catch (err) {
+      throw attachPipelineContext(err, { step: 'verify_remix', completed: [...completed] });
     }
   }
 

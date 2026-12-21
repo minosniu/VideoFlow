@@ -54,21 +54,25 @@ export function runPipelinePrepare(options: {
     );
   }
 
-  // Item 6: OpenMontage preflight when OPENMONTAGE_DIR is explicitly configured
+  // Item 6: OpenMontage preflight when OPENMONTAGE_DIR is explicitly configured (must contain lib/checkpoint.py)
   const omDir = (options.env ?? process.env).OPENMONTAGE_DIR;
-  if (omDir && !fs.existsSync(omDir)) {
+  if (omDir && (!fs.existsSync(omDir) || !fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py')))) {
     throw attachPipelineContext(
       new BlockedError(
         'OPENMONTAGE_DIR_MISSING',
         [omDir],
-        `BLOCKED OPENMONTAGE_DIR_MISSING: ${omDir} does not exist`,
+        `BLOCKED OPENMONTAGE_DIR_MISSING: ${omDir} is missing or does not contain lib/checkpoint.py`,
       ),
       { step: 'preflight', completed: [...completed] },
     );
   }
 
   // B5: Verify authorization record exists and covers publish scope before archiving
-  verifyAuthorizationScope(options.repoDir, 'publish', spec.authorizationId);
+  try {
+    verifyAuthorizationScope(options.repoDir, 'publish', spec.authorizationId);
+  } catch (err) {
+    throw attachPipelineContext(err, { step: 'verify_authorization', completed: [...completed] });
+  }
   completed.push('verify_authorization');
 
   // B5/G6: Verify handoff identity via persisted handoff record (never allow merely by owner/seq/headSha)

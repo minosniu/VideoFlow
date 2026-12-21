@@ -25,6 +25,45 @@ import { assertSnapshotReceiptProviders } from '../archive/providers.js';
 import { restoreCheck } from './restore.js';
 import { assertFullCoverage } from '../relations/coverage.js';
 
+export function assertRemixOwnershipMatchesAttempt(options: {
+  repoDir: string;
+  snapshotSha: string;
+  attemptId: string;
+  resultPath: string;
+  snapshotTree: string[];
+  env?: NodeJS.ProcessEnv;
+}): void {
+  const resultRec = JSON.parse(
+    showFileAt(options.repoDir, options.snapshotSha, options.resultPath, options.env),
+  ) as { attemptId?: string };
+  if (resultRec.attemptId && resultRec.attemptId !== options.attemptId) {
+    throw new BlockedError(
+      'REMIX_ATTEMPT_MISMATCH',
+      [resultRec.attemptId, options.attemptId],
+      `BLOCKED REMIX_ATTEMPT_MISMATCH: remix result ${options.resultPath} belongs to attempt ${resultRec.attemptId}, expected ${options.attemptId}`,
+    );
+  }
+  const planIdFromResult = options.resultPath.split('/')[2];
+  const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
+  if (!options.snapshotTree.includes(remixRecPath)) {
+    throw new BlockedError(
+      'REMIX_ATTEMPT_MISMATCH',
+      ['missing_plan', options.attemptId],
+      `BLOCKED REMIX_ATTEMPT_MISMATCH: remix plan ${remixRecPath} is missing for result ${options.resultPath}`,
+    );
+  }
+  const remixRec = JSON.parse(
+    showFileAt(options.repoDir, options.snapshotSha, remixRecPath, options.env),
+  ) as { attemptId?: string };
+  if (!remixRec.attemptId || remixRec.attemptId !== options.attemptId) {
+    throw new BlockedError(
+      'REMIX_ATTEMPT_MISMATCH',
+      [remixRec.attemptId ?? 'missing_attempt_id', options.attemptId],
+      `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId ?? 'missing'}, expected ${options.attemptId}`,
+    );
+  }
+}
+
 function resolveReleaseRemixRef(
   repoDir: string,
   snapshotSha: string,
@@ -63,6 +102,14 @@ function resolveReleaseRemixRef(
       );
     }
     const resultObj = JSON.parse(showFileAt(repoDir, snapshotSha, chosenPath, env)) as { resultId?: string };
+    assertRemixOwnershipMatchesAttempt({
+      repoDir,
+      snapshotSha,
+      attemptId,
+      resultPath: chosenPath,
+      snapshotTree: tree,
+      env,
+    });
     return {
       planId: rec.planId,
       planDigest: rec.planDigest,

@@ -2,29 +2,51 @@
 set -euo pipefail
 
 # Step 2 of v0.5.4 acceptance demo: RELEASE ONLY.
-# Reads DEMO_ROOT and CANDIDATE from saved prepare state (demo-state.env) or environment.
-# Requires a REAL approval comment via MULTICA_CLI_PATH from an authorized author in VF_AUTHORIZED_AUTHORS.
-# Does NOT stub or fabricate approvals.
+# Requires DEMO_ROOT containing demo-state.env written by v054-demo-prepare.sh.
+# Refuses to run if CANDIDATE or VF_AUTHORIZED_AUTHORS differs from saved state.
+# Requires a REAL approval comment via MULTICA_CLI_PATH (no stubs).
 
-DEMO_ROOT="${DEMO_ROOT:-/tmp/vf-v054-demo-IFV4pf}"
-if [[ -f "${DEMO_ROOT}/demo-state.env" ]]; then
-  # shellcheck disable=SC1090
-  source "${DEMO_ROOT}/demo-state.env"
+: "${DEMO_ROOT:?Set DEMO_ROOT to the directory printed by v054-demo-prepare.sh}"
+STATE_FILE="${DEMO_ROOT}/demo-state.env"
+if [[ ! -f "${STATE_FILE}" ]]; then
+  echo "ERROR: ${STATE_FILE} not found; run v054-demo-prepare.sh first." >&2
+  exit 1
 fi
-CANDIDATE="${CANDIDATE:-C1}"
+
+CALLER_CANDIDATE="${CANDIDATE:-}"
+CALLER_AUTHORS="${VF_AUTHORIZED_AUTHORS:-}"
+# shellcheck disable=SC1090
+source "${STATE_FILE}"
+
+: "${SAVED_DEMO_ROOT:?demo-state.env missing SAVED_DEMO_ROOT}"
+: "${SAVED_CANDIDATE:?demo-state.env missing SAVED_CANDIDATE}"
+: "${SAVED_ISSUE:?demo-state.env missing SAVED_ISSUE}"
+: "${SAVED_AUTHORIZED_AUTHOR:?demo-state.env missing SAVED_AUTHORIZED_AUTHOR}"
+: "${MULTICA_CLI_PATH:?Set MULTICA_CLI_PATH to the real multica CLI executable}"
+
+if [[ "${DEMO_ROOT}" != "${SAVED_DEMO_ROOT}" ]]; then
+  echo "ERROR: DEMO_ROOT (${DEMO_ROOT}) does not match saved state (${SAVED_DEMO_ROOT})." >&2
+  exit 1
+fi
+if [[ -n "${CALLER_CANDIDATE}" && "${CALLER_CANDIDATE}" != "${SAVED_CANDIDATE}" ]]; then
+  echo "ERROR: CANDIDATE (${CALLER_CANDIDATE}) does not match saved state (${SAVED_CANDIDATE})." >&2
+  exit 1
+fi
+if [[ -n "${CALLER_AUTHORS}" && "${CALLER_AUTHORS}" != "${SAVED_AUTHORIZED_AUTHOR}" ]]; then
+  echo "ERROR: VF_AUTHORIZED_AUTHORS (${CALLER_AUTHORS}) does not match saved state (${SAVED_AUTHORIZED_AUTHOR})." >&2
+  exit 1
+fi
+
 OPENMONTAGE_DIR="${OPENMONTAGE_DIR:-/Users/labuser/VideoFlowProjects/OpenMontage}"
 VF_BIN="${VF_BIN:-$(pwd)/dist/cli.js}"
 HOME_DIR="${DEMO_ROOT}/home"
 REPO_DIR="${DEMO_ROOT}/proj-demo"
 
-: "${VF_AUTHORIZED_AUTHORS:?Set VF_AUTHORIZED_AUTHORS to Minos member ID}"
-: "${MULTICA_CLI_PATH:?Set MULTICA_CLI_PATH to the real multica CLI executable}"
-
 export OPENMONTAGE_DIR
 export VIDEOFLOW_HOME="${HOME_DIR}"
 export VF_MANAGED_MODE=1
-export VF_AUTHORIZED_AUTHORS
+export VF_AUTHORIZED_AUTHORS="${SAVED_AUTHORIZED_AUTHOR}"
 export MULTICA_CLI_PATH
 
-echo "=== pipeline release (DEMO_ROOT=${DEMO_ROOT}, CANDIDATE=${CANDIDATE}) ==="
-node "${VF_BIN}" pipeline release --repo "${REPO_DIR}" --project proj-demo --candidate "${CANDIDATE}" --json
+echo "=== pipeline release (DEMO_ROOT=${DEMO_ROOT}, ISSUE=${SAVED_ISSUE}, CANDIDATE=${SAVED_CANDIDATE}) ==="
+node "${VF_BIN}" pipeline release --repo "${REPO_DIR}" --project proj-demo --candidate "${SAVED_CANDIDATE}" --json
