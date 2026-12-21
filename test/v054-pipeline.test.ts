@@ -102,3 +102,86 @@ test('B5 CLI: vf pipeline prepare rejects fake authorizationId with AUTHORIZATIO
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('B5 CLI: vf pipeline prepare with valid authorization rejects stale seq with HANDOFF_STALE', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-b5-seq-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'authorizations'), { recursive: true });
+  try {
+    execFileSync('git', ['init', '-b', 'attempt/att-b5'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, 'exports', 'final.mp4'), 'bytes', 'utf8');
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'authorizations', 'auth-b5.json'),
+      JSON.stringify({
+        format: 1,
+        authorizationId: 'auth-b5',
+        projectId: 'proj-b5',
+        issueRef: 'ISSUE-118',
+        scope: ['release', 'publish'],
+        authorizedBy: 'member-1',
+        authorizedAt: new Date().toISOString(),
+        planVersion: '1',
+        providers: [],
+        localRelease: true,
+        externalPublish: false,
+        createdAt: new Date().toISOString(),
+        budgetUsd: 100,
+      }),
+      'utf8',
+    );
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+
+    // Seed remix task at handoffSeq: 2
+    const taskDir = path.join(homeDir, 'projects', 'proj-b5', 'remix-tasks');
+    fs.mkdirSync(taskDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(taskDir, 'task-b5.json'),
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-b5',
+        taskId: 'task-b5',
+        issueRef: 'ISSUE-118',
+        owner: 'engineering',
+        stage: 'publish',
+        handoffSeq: 2,
+        executionEpoch: 1,
+        ops: [],
+      }),
+      'utf8',
+    );
+
+    const specPath = path.join(root, 'handoff.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-b5',
+        issue: 'ISSUE-118',
+        taskId: 'task-b5',
+        attemptId: 'att-b5',
+        changeId: 'chg-b5',
+        authorizationId: 'auth-b5',
+        seq: 1,
+        baseSha,
+        finalPath: 'exports/final.mp4',
+        stages: [{ stage: 'publish', runId: 'run-b5', files: [{ path: 'exports/final.mp4', sha256: '' }] }],
+      }),
+      'utf8',
+    );
+    const res = await runCli(
+      ['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'],
+      { env: { ...process.env, VIDEOFLOW_HOME: homeDir } },
+    );
+    assert.equal(res.exitCode, 28, res.stderr);
+    assert.match(res.stderr, /HANDOFF_STALE/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
