@@ -789,6 +789,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             decisionType: 'pre_tag',
             digest: snapshotSha,
             opKey: `${taskId}:pre_tag:${snapshotSha}`,
+            ledgerDir: homeDir,
           });
         }
         const approval = parsed.flags.approvalFile
@@ -815,7 +816,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           env,
         });
         if (pendingCredentialPath) {
-          consumeApprovalCredential({ credentialPath: pendingCredentialPath });
+          consumeApprovalCredential({ credentialPath: pendingCredentialPath, ledgerDir: homeDir });
         }
         return {
           exitCode: 0,
@@ -1342,6 +1343,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             decisionType: 'plan_confirm',
             digest: plan.planDigest,
             opKey: `${taskId}:plan_confirm:${plan.planDigest}`,
+            ledgerDir: homeDir,
           });
         }
         const confirmation = confirmRemix({
@@ -1352,7 +1354,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           ...(parsed.flags.supersedes ? { supersedes: parsed.flags.supersedes } : {}),
         });
         if (confirmCredPath) {
-          consumeApprovalCredential({ credentialPath: confirmCredPath });
+          consumeApprovalCredential({ credentialPath: confirmCredPath, ledgerDir: homeDir });
         }
         return {
           exitCode: 0,

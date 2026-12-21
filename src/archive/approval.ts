@@ -215,6 +215,11 @@ export function allocateApprovalShortCode(options: {
   return `${options.prefix}${data[options.prefix]}`;
 }
 
+function consumedLedgerFile(ledgerDir: string, opKey: string): string {
+  const safe = opKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return path.join(ledgerDir, 'consumed-credentials', `${safe}.json`);
+}
+
 export function verifyApprovalCredential(options: {
   credentialPath: string;
   authorizedAuthors: string[];
@@ -223,6 +228,7 @@ export function verifyApprovalCredential(options: {
   decisionType: ApprovalDecisionType;
   digest: string;
   opKey: string;
+  ledgerDir?: string;
   now?: Date;
 }): ApprovalCredential {
   if (!fs.existsSync(options.credentialPath)) {
@@ -275,7 +281,7 @@ export function verifyApprovalCredential(options: {
       `BLOCKED APPROVAL_OP_KEY_MISMATCH: credential opKey does not match`,
     );
   }
-  if (cred.consumedAt) {
+  if (cred.consumedAt || (options.ledgerDir && fs.existsSync(consumedLedgerFile(options.ledgerDir, cred.opKey)))) {
     throw new BlockedError(
       'APPROVAL_ALREADY_CONSUMED',
       [cred.code, cred.opKey],
@@ -295,6 +301,7 @@ export function verifyApprovalCredential(options: {
 
 export function consumeApprovalCredential(options: {
   credentialPath: string;
+  ledgerDir?: string;
   now?: Date;
 }): ApprovalCredential {
   const cred = JSON.parse(fs.readFileSync(options.credentialPath, 'utf8')) as ApprovalCredential;
@@ -303,7 +310,13 @@ export function consumeApprovalCredential(options: {
     ...cred,
     consumedAt: new Date(nowMs).toISOString(),
   };
-  fs.writeFileSync(options.credentialPath, `${JSON.stringify(consumed, null, 2)}\n`, 'utf8');
+  if (options.ledgerDir) {
+    const ledgerPath = consumedLedgerFile(options.ledgerDir, cred.opKey);
+    fs.mkdirSync(path.dirname(ledgerPath), { recursive: true });
+    fs.writeFileSync(ledgerPath, `${JSON.stringify(consumed, null, 2)}\n`, 'utf8');
+  } else {
+    fs.writeFileSync(options.credentialPath, `${JSON.stringify(consumed, null, 2)}\n`, 'utf8');
+  }
   return consumed;
 }
 
@@ -315,8 +328,13 @@ export function verifyAndConsumeApprovalCredential(options: {
   decisionType: ApprovalDecisionType;
   digest: string;
   opKey: string;
+  ledgerDir?: string;
   now?: Date;
 }): ApprovalCredential {
   verifyApprovalCredential(options);
-  return consumeApprovalCredential({ credentialPath: options.credentialPath, ...(options.now ? { now: options.now } : {}) });
+  return consumeApprovalCredential({
+    credentialPath: options.credentialPath,
+    ...(options.ledgerDir ? { ledgerDir: options.ledgerDir } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  });
 }
