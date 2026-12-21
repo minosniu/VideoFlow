@@ -170,3 +170,73 @@ test('Fault 3: two-stage prepare --json reports step=archive, stage/runId of fai
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('Fault 4: crash after tagging (reserved pre_tag, tag exists) -> retry consumes pre_tag and reuses tag once', async () => {
+  const omDir = process.env.OPENMONTAGE_DIR ?? '/Users/labuser/VideoFlowProjects/OpenMontage';
+  const hasLiveOm = fs.existsSync(path.join(omDir, 'lib', 'checkpoint.py'));
+  if (!hasLiveOm) return;
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-flt4-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'proj-f4');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'artifacts'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'authorizations'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'candidates'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'stages'), { recursive: true });
+  try {
+    fs.writeFileSync(path.join(homeDir, 'config.json'), JSON.stringify({ approval: { mode: 'direct' } }), 'utf8');
+    execFileSync('git', ['init', '-b', 'attempt/att-f4'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'install', '--local'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'track', '*.mp4'], { cwd: repoDir });
+
+    const finalRel = 'exports/final.mp4';
+    const finalBytes = Buffer.from('f4-mp4-bytes');
+    const finalSha256 = (await import('node:crypto')).createHash('sha256').update(finalBytes).digest('hex');
+    fs.writeFileSync(path.join(repoDir, finalRel), finalBytes);
+    fs.writeFileSync(path.join(repoDir, 'decision_log.json'), JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'videoflow', 'authorizations', 'auth-001.json'), JSON.stringify({ format: 1, authorizationId: 'auth-001', projectId: 'proj-f4', issueRef: 'ISSUE-118', scope: ['release', 'publish'], authorizedBy: 'member-1', authorizedAt: new Date().toISOString(), planVersion: '1', providers: ['local'], localRelease: true, externalPublish: false, createdAt: new Date().toISOString(), budgetUsd: 100 }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'videoflow', 'stages', 'run-f4.json'), JSON.stringify({ format: 1, projectId: 'proj-f4', pipeline: 'default', changeId: 'chg-f4', attemptId: 'att-f4', taskId: 'task-f4', archiveTaskId: 'arch-f4', stage: 'publish', runId: 'run-f4', retryCount: 0, baseSha: '0'.repeat(40), events: [{ eventId: 'evt-f4-1', action: 'generate', path: finalRel, content: { storage: 'lfs', oid: `sha256:${finalSha256}`, bytes: finalBytes.length }, inputs: [], evidence: ['receipt:evt-f4-1'] }] }), 'utf8');
+    fs.writeFileSync(path.join(repoDir, 'checkpoint_publish.json'), JSON.stringify({ project_id: 'proj-f4', pipeline_type: 'animated-explainer', stage: 'publish', status: 'completed', human_approved: true, artifacts: { publish_log: { version: '1.0', entries: [{ platform: 'local', status: 'exported', export_path: 'exports', timestamp: '2026-12-21T00:00:00Z' }] } }, timestamp: '2026-12-21T00:00:00Z' }), 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init f4'], { cwd: repoDir });
+    const snapshotSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+
+    fs.writeFileSync(path.join(repoDir, 'videoflow', 'candidates', 'C1.json'), JSON.stringify({ format: 1, candidate: 'C1', issue: 'ISSUE-118', taskId: 'task-f4', attemptId: 'att-f4', changeId: 'chg-f4', snapshotSha, finalPath: finalRel, finalSha256, resultId: 'res-f4', invalidated: false }), 'utf8');
+    const linksDir = path.join(homeDir, 'approval-codes');
+    fs.mkdirSync(linksDir, { recursive: true });
+    fs.writeFileSync(path.join(linksDir, 'ISSUE-118-links.json'), JSON.stringify({ C1: { format: 1, code: 'C1', issueRef: 'ISSUE-118', taskId: 'task-f4', digest: snapshotSha, createdAt: new Date(Date.now() - 5000).toISOString() } }), 'utf8');
+
+    const commentsFile = path.join(root, 'comments.json');
+    const stubCli = path.join(root, 'multica-stub.sh');
+    fs.writeFileSync(commentsFile, JSON.stringify([{ id: 'cmt-f4', author_id: 'member-1', author_type: 'member', content: '批准 C1', revision: 1, created_at: new Date().toISOString() }]), 'utf8');
+    fs.writeFileSync(stubCli, `#!/usr/bin/env bash\ncat "${commentsFile}"\n`, { mode: 0o755 });
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir, OPENMONTAGE_DIR: omDir, VF_AUTHORIZED_AUTHORS: 'member-1', MULTICA_CLI_PATH: stubCli };
+
+    // First run creates release tag V2 and consumes pre_tag
+    const r1 = await runCli(['pipeline', 'release', '--repo', repoDir, '--project', 'proj-f4', '--candidate', 'C1', '--json'], { env });
+    assert.equal(r1.exitCode, 0, r1.stderr);
+    const out1 = JSON.parse(r1.stdout) as { ok: boolean; releaseId: string; tagObjectId: string };
+    const preTagKey = `task-f4:pre_tag:${snapshotSha}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const preTagFile = path.join(homeDir, 'consumed-credentials', `${preTagKey}.json`);
+    assert.equal(JSON.parse(fs.readFileSync(preTagFile, 'utf8')).state, 'consumed');
+
+    // Simulate crash window: pre_tag still 'reserved' while tag already exists
+    const reservedEntry = { ...JSON.parse(fs.readFileSync(preTagFile, 'utf8')), state: 'reserved', requestId: 'task-f4-C1-release' };
+    delete reservedEntry.consumedAt;
+    fs.writeFileSync(preTagFile, JSON.stringify(reservedEntry), 'utf8');
+
+    // Retry must succeed, reuse original tagObjectId, and finalize pre_tag to consumed
+    const r2 = await runCli(['pipeline', 'release', '--repo', repoDir, '--project', 'proj-f4', '--candidate', 'C1', '--json'], { env });
+    assert.equal(r2.exitCode, 0, r2.stderr);
+    const out2 = JSON.parse(r2.stdout) as { ok: boolean; releaseId: string; tagObjectId: string; reused: boolean };
+    assert.equal(out2.releaseId, out1.releaseId);
+    assert.equal(out2.tagObjectId, out1.tagObjectId);
+    assert.equal(out2.reused, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
