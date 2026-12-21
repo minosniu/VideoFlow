@@ -754,6 +754,27 @@ export function applyRemix(options: {
       patchedFiles.push(attemptRecordRel);
     }
 
+    // 5b. Record import provenance events for copied assets so sibling remixes pass coverage
+    if (copiedAssets.length > 0) {
+      const importRecordRel = `videoflow/stages/remix-import-${plan.planId}.json`;
+      const importRecordAbs = path.join(repoDir, importRecordRel);
+      fileBackups.set(importRecordAbs, fs.existsSync(importRecordAbs) ? fs.readFileSync(importRecordAbs) : null);
+      writeJsonAtomic(importRecordAbs, {
+        format: 1,
+        projectId: plan.projectId,
+        attemptId,
+        changeId,
+        stage: 'assets',
+        events: copiedAssets.map((c) => ({
+          action: 'import',
+          outputs: [{ path: c.path, sha256: c.sha256 }],
+          evidence: [`${c.sourceSha}:${c.path}`],
+        })),
+        createdAt: new Date().toISOString(),
+      });
+      patchedFiles.push(importRecordRel);
+    }
+
     // 6. Write linked standard ChangeRecord via beginChange (T2)
     const changeRecordRel = `videoflow/changes/${changeId}.json`;
     const changeRecordAbs = changeFilePath(repoDir, changeId);
