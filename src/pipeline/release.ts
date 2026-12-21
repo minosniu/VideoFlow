@@ -86,6 +86,11 @@ function writePublishCheckpointDirect(
     existingData.metadata && typeof existingData.metadata === 'object'
       ? existingData.metadata
       : {};
+  const pipelineType =
+    typeof existingData.pipeline_type === 'string' && existingData.pipeline_type.length > 0
+      ? existingData.pipeline_type
+      : undefined;
+  const existingReview = existingData.review;
   const pipelineDir = path.dirname(repoDir);
   const omProjectId = path.basename(repoDir);
   const pyScript = [
@@ -96,7 +101,9 @@ function writePublishCheckpointDirect(
     `artifacts = json.loads(${JSON.stringify(JSON.stringify(existingArtifacts))})`,
     `meta = json.loads(${JSON.stringify(JSON.stringify(existingMeta))})`,
     `meta.update({"approved_by": ${JSON.stringify(authorId)}, "approval_comment_id": ${JSON.stringify(commentId)}})`,
-    `write_checkpoint(Path(${JSON.stringify(pipelineDir)}), ${JSON.stringify(omProjectId)}, "publish", "completed", artifacts, human_approved=True, metadata=meta)`,
+    pipelineType
+      ? `write_checkpoint(Path(${JSON.stringify(pipelineDir)}), ${JSON.stringify(omProjectId)}, "publish", "completed", artifacts, pipeline_type=${JSON.stringify(pipelineType)}, human_approved=True, metadata=meta${existingReview !== undefined ? `, review=json.loads(${JSON.stringify(JSON.stringify(existingReview))})` : ''})`
+      : `write_checkpoint(Path(${JSON.stringify(pipelineDir)}), ${JSON.stringify(omProjectId)}, "publish", "completed", artifacts, human_approved=True, metadata=meta${existingReview !== undefined ? `, review=json.loads(${JSON.stringify(JSON.stringify(existingReview))})` : ''})`,
   ].join('\n');
   execFileSync(pyBin, ['-c', pyScript], { cwd: repoDir, env: env ?? process.env, stdio: 'pipe' });
   return true;
@@ -266,18 +273,19 @@ export function runPipelineRelease(options: {
       commentId: verified.commentId,
     } as never,
     remixResultId: cand.resultId,
+    ...(options.releaseId === 'auto' ? { allowRealV1: true } : {}),
     ...(options.env ? { env: options.env } : {}),
   });
   finalizeApprovalLedgerEntry({ ledgerDir: options.homeDir, opKey: preTagCred.opKey });
   completed.push('release_create');
 
-  verifyRelease({ repoDir: options.repoDir, releaseId: options.releaseId, env: options.env });
+  verifyRelease({ repoDir: options.repoDir, releaseId: release.releaseId, env: options.env });
   completed.push('release_verify');
 
   return {
     ok: true,
     candidate: options.candidate,
-    releaseId: options.releaseId,
+    releaseId: release.releaseId,
     tagObjectId: release.tagObjectId,
     snapshotSha: cand.snapshotSha,
     checkpointPromoted,

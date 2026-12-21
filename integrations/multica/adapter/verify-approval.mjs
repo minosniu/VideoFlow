@@ -61,7 +61,7 @@ if (opKey !== canonicalOpKey) {
 const text = String(comment.content || '').replace(/&nbsp;/gi, ' ').trim();
 const escaped = expectedCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const exactApproveRe = new RegExp(
-  `^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)|@VF Archivist|@[^\\s]+)\\s+)*(?:批准|同意|通过|approve|approved|confirm)\\s*${escaped}[。!！.]?$`,
+  `^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)\\s*)|(?:@(?:Mika|VF Archivist|Planner|Auditor|程序猿)\\s+))*(?:批准|同意|通过|approve|approved|confirm)\\s*${escaped}[。!！.]?$`,
   'i',
 );
 if (!exactApproveRe.test(text)) {

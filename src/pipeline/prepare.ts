@@ -7,6 +7,7 @@ import { assertReworkGate } from '../archive/rework.js';
 import { BlockedError, toErrorJson, type StructuredErrorJson } from '../errors.js';
 import { headSha } from '../git/index.js';
 import { assertFullCoverage } from '../relations/coverage.js';
+import { readTaskRecord } from '../state/index.js';
 import { loadAndValidateHandoffSpec, type HandoffSpec } from './spec.js';
 
 export interface PipelinePrepareResult {
@@ -47,7 +48,10 @@ export function runPipelinePrepare(options: {
   }
 
   let currentBaseSha = headSha(options.repoDir, options.env);
-  if (spec.baseSha !== currentBaseSha) {
+  const hasPriorStageArchive = spec.stages.some(
+    (s) => readTaskRecord(options.homeDir, spec.projectId, `${spec.taskId}-${s.stage}`) !== null,
+  );
+  if (spec.baseSha !== currentBaseSha && !hasPriorStageArchive) {
     throw new BlockedError(
       'BASE_DRIFT',
       [spec.baseSha, currentBaseSha],

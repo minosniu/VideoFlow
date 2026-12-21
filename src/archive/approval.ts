@@ -215,10 +215,10 @@ export function matchApprovalComment(content: string, code: string): boolean {
   }
   const normalized = content.replace(/&nbsp;/gi, ' ').trim();
   const escapedCode = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Strip ONLY Multica mention links, known multi-word agent names ("@VF Archivist"),
-  // or single-token "@name". Never allow arbitrary words between @mention and "批准".
+  // Accept ONLY Multica mention links (optional trailing space) or an explicit list of known
+  // plain agent names (required trailing space), never arbitrary "@text" prefixes.
   const re = new RegExp(
-    `^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)|@VF Archivist|@[^\\s]+)\\s+)*批准\\s*${escapedCode}$`,
+    `^(?:(?:\\[@[^\\]]+\\]\\(mention:\\/\\/[^)]+\\)\\s*)|(?:@(?:Mika|VF Archivist|Planner|Auditor|程序猿)\\s+))*批准\\s*${escapedCode}$`,
     'i',
   );
   return re.test(normalized);
