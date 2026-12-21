@@ -88,6 +88,44 @@ git -C "${REPO_DIR}" config user.name "VideoFlow Demo"
 git -C "${REPO_DIR}" lfs install --local >/dev/null
 git -C "${REPO_DIR}" lfs track "*.mp4" >/dev/null
 
+cat > "${REPO_DIR}/videoflow/authorizations/auth-001.json" <<JSON
+{
+  "format": 1,
+  "authorizationId": "auth-001",
+  "projectId": "proj-demo",
+  "issueRef": "${ISSUE_REF}",
+  "scope": ["release", "publish"],
+  "authorizedBy": "${AUTHORIZED_AUTHOR}",
+  "authorizedAt": "2026-12-21T00:00:00Z",
+  "planVersion": "1",
+  "providers": ["local"],
+  "localRelease": true,
+  "externalPublish": false,
+  "createdAt": "2026-12-21T00:00:00Z",
+  "budgetUsd": 100
+}
+JSON
+
+cat > "${DEMO_ROOT}/receipt-begin.json" <<JSON
+{
+  "format": 1,
+  "projectId": "proj-demo",
+  "runId": "run-demo",
+  "opId": "op-demo-1",
+  "provider": "local",
+  "tool": "ffmpeg",
+  "status": "started",
+  "cost": { "status": "known", "amountMillionths": 0, "currency": "USD" },
+  "inputs": [],
+  "outputs": []
+}
+JSON
+
+node "${VF_BIN}" receipt begin \
+  --repo "${REPO_DIR}" \
+  --project proj-demo \
+  --file "${DEMO_ROOT}/receipt-begin.json" >/dev/null
+
 ffmpeg -y -f lavfi -i testsrc=duration=2:size=320x240:rate=24 \
   -f lavfi -i sine=frequency=440:duration=2 \
   -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest \
@@ -97,6 +135,26 @@ echo "=== ffprobe ==="
 ffprobe -v error -show_entries format=duration,size,format_name -show_entries stream=codec_name,codec_type,width,height -of json "${REPO_DIR}/exports/final.mp4"
 
 FINAL_SHA="$(shasum -a 256 "${REPO_DIR}/exports/final.mp4" | awk '{print $1}')"
+
+cat > "${DEMO_ROOT}/receipt-end.json" <<JSON
+{
+  "format": 1,
+  "projectId": "proj-demo",
+  "runId": "run-demo",
+  "opId": "op-demo-1",
+  "provider": "local",
+  "tool": "ffmpeg",
+  "status": "succeeded",
+  "cost": { "status": "known", "amountMillionths": 0, "currency": "USD" },
+  "inputs": [],
+  "outputs": [{ "path": "exports/final.mp4", "contentId": "sha256:${FINAL_SHA}" }]
+}
+JSON
+
+node "${VF_BIN}" receipt end \
+  --repo "${REPO_DIR}" \
+  --project proj-demo \
+  --file "${DEMO_ROOT}/receipt-end.json" >/dev/null
 
 cat > "${REPO_DIR}/artifacts/publish_log.json" <<'JSON'
 {
@@ -137,24 +195,6 @@ cat > "${REPO_DIR}/checkpoint_publish.json" <<'JSON'
 }
 JSON
 
-cat > "${REPO_DIR}/videoflow/authorizations/auth-001.json" <<JSON
-{
-  "format": 1,
-  "authorizationId": "auth-001",
-  "projectId": "proj-demo",
-  "issueRef": "${ISSUE_REF}",
-  "scope": ["release", "publish"],
-  "authorizedBy": "${AUTHORIZED_AUTHOR}",
-  "authorizedAt": "2026-12-21T00:00:00Z",
-  "planVersion": "1",
-  "providers": ["local"],
-  "localRelease": true,
-  "externalPublish": false,
-  "createdAt": "2026-12-21T00:00:00Z",
-  "budgetUsd": 100
-}
-JSON
-
 cat > "${REPO_DIR}/videoflow/changes/chg-demo.json" <<'JSON'
 {
   "format": 1,
@@ -177,20 +217,6 @@ cat > "${REPO_DIR}/videoflow/remixes/plan-demo.json" <<'JSON'
   "planId": "plan-demo",
   "attemptId": "att-demo",
   "planDigest": "sha256:demo"
-}
-JSON
-
-cat > "${REPO_DIR}/videoflow/receipts/run-demo/r1.json" <<JSON
-{
-  "format": 1,
-  "projectId": "proj-demo",
-  "runId": "run-demo",
-  "opId": "op-demo-1",
-  "provider": "local",
-  "tool": "ffmpeg",
-  "status": "succeeded",
-  "inputs": [],
-  "outputs": [{ "path": "exports/final.mp4", "contentId": "sha256:${FINAL_SHA}" }]
 }
 JSON
 

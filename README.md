@@ -31,8 +31,21 @@ vf assets --repo <project> --at <snapshotSha> [--stage <stage>] [--relation prod
 
 ## v0.5.4 Pipeline & Direct Approval Mode
 
-- `vf pipeline prepare --repo <ws> --project <id> --file <handoff.json> --json`: validates authorization, `handoffSeq` (with persisted spec-digest identity check requiring `handoffSeq === seq + 1` for idempotent reruns), runs `production → engineering` handoff, archives stages sequentially with `pendingPaths`, commits `spec.result` when supplied, checks clean worktree (scoping receipt exceptions to this handoff's `runId`s), verifies 100% coverage and `restoreCheck`, and creates/reuses a candidate code linked to `snapshotSha`.
-- `vf pipeline release --repo <ws> --project <id> --candidate <C#> [--approval-comment <id>] --json`: verifies approval in `direct` mode, reserves/finalizes `native_checkpoint` & `pre_tag` ledger entries, promotes OpenMontage's native `checkpoint_publish.json` via `lib.checkpoint.write_checkpoint` (D1, preserving `artifacts`, `metadata`, `pipeline_type`, and `review`), creates/verifies the release (default `auto` skips reserved `V1`), and is idempotent on retry.
+Deterministic end-to-end flow:
+
+```text
+preflight -> handoff -> staged archive -> verify (SHA-256 / LFS / coverage) -> release create -> release verify
+```
+
+| Stage | Command | Key checks / flags |
+| --- | --- | --- |
+| `preflight` | `vf pipeline prepare --repo <ws> --project <id> --file <handoff.json> --json` (standalone: `vf preflight`) | Requires `OPENMONTAGE_DIR` (with `lib/checkpoint.py`), validates `handoff.json` (`seq >= 1`, `projectId`), verifies `authorization` (`publish` scope), and checks `baseSha` before handoff |
+| `handoff` | `vf remix task-init` / `vf remix handoff` (and inside `vf pipeline prepare`) | `task-init` initializes `seq=0`; hand off to `production` via `vf remix handoff` before calling `prepare` (`seq >= 1`). `prepare` enforces `seq` matching (`HANDOFF_STALE`), runs `production → engineering` handoff, and persists spec-digest identity (`prepare-handoffs/<taskId>.json`) for idempotent reruns |
+| `staged archive` | Inside `vf pipeline prepare` | Archives each stage in `spec.stages` sequentially with `pendingPaths`, records `spec.result` when supplied, and skips duplicate commits on identical reruns |
+| `verify (SHA-256 / LFS / coverage)` | Inside `vf pipeline prepare` (standalone media check: `vf restore-check`) | Checks clean worktree (`WORKTREE_DIRTY`), rework gate, 100% receipt/media coverage (`COVERAGE_INCOMPLETE`), SHA-256 / Git LFS `restoreCheck`, and allocates/reuses candidate code (`C#`) linked to `snapshotSha` |
+| `release create` | `vf pipeline release --repo <ws> --project <id> --candidate <C#> [--release <V#\|auto>] [--approval-comment <id>] --json` | Requires `approval.mode: "direct"`, `VF_AUTHORIZED_AUTHORS`, and `MULTICA_CLI_PATH`. Runs shared cross-attempt ownership check (`REMIX_ATTEMPT_MISMATCH`) before writing requests or reserving approvals; verifies direct approval; reserves/finalizes `native_checkpoint` & `pre_tag` ledger entries; promotes OpenMontage `checkpoint_publish.json` (D1); creates annotated tag (`auto` skips reserved `V1`). Note: lower-level `vf release create` uses different flags, does **not** promote checkpoints, and only enforces managed verification when `VF_MANAGED_MODE=1` |
+| `release verify` | Inside `vf pipeline release` (standalone: `vf release verify --repo <ws> --release <V#>`) | Checks that the release tag exists, its release record is valid, and it points to `snapshotSha` (does **not** re-hash SHA-256 or LFS objects; use `vf restore-check` for media verification). Retrying the same request returns `reused: true` without re-promoting the checkpoint or re-consuming approval |
+
 - `approval.mode` in `$VIDEOFLOW_HOME/config.json`: `"issuer"` (default) or `"direct"`. `VF_APPROVAL_MODE` may only tighten to `"issuer"`.
 - Direct mode is also supported in `vf remix confirm`, `vf remix checkpoint-verify`, and `vf release create` (with pre-tag verification and reservation).
 - Structured JSON errors (`--json`): `{ ok: false, step, code, exitCode, message, items, stage?, runId?, completed, next }`.
