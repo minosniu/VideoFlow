@@ -1585,14 +1585,26 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             'VALIDATION',
           );
         }
+        let linkTaskId: string | undefined;
+        let linkDigest: string | undefined;
+        if (parsed.flags.planFile) {
+          const planData = readJsonFile(path.resolve(parsed.flags.planFile)) as { planDigest?: string };
+          if (typeof planData.planDigest === 'string' && planData.planDigest.length > 0) {
+            linkDigest = planData.planDigest;
+            linkTaskId = parsed.flags.task ?? projectId;
+          }
+        }
         const code = allocateApprovalShortCode({
-          stateDir: path.join(homeDir, 'projects', projectId),
+          stateDir: homeDir,
           issueRef,
           prefix: rawPrefix,
+          ...(linkTaskId && linkDigest ? { taskId: linkTaskId, digest: linkDigest } : {}),
         });
         return {
           exitCode: 0,
-          stdout: parsed.flags.json ? printJson({ code, issueRef, prefix: rawPrefix }) : `${code}\n`,
+          stdout: parsed.flags.json
+            ? printJson({ code, issueRef, prefix: rawPrefix, ...(linkDigest ? { digest: linkDigest } : {}) })
+            : `${code}\n`,
           stderr: '',
         };
       }
