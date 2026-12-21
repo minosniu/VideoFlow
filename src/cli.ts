@@ -26,10 +26,13 @@ import {
 } from './archive/receipts.js';
 import {
   acquireWriteLock,
+  createOrGetRemixTask,
   getRemixTaskStatus,
   handoffRemixTask,
   readGeneration,
+  recordExternalOp,
   releaseWriteLock,
+  type ExternalOpPhase,
 } from './state/index.js';
 import { readTaskStatus } from './archive/status.js';
 import { redactValue, validateReceipt } from './contract/index.js';
@@ -187,6 +190,8 @@ Usage:
   vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--approver <name>] [--supersedes <planId>] [--json]
   vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--attempt <id>] [--change <id>] [--json]
   vf remix reopen --repo <project> --attempt <id> --from <snapshotSha> --reason <text> --stages <s1,s2> [--change <id>] [--project <id>] [--json]
+  vf remix task-init --project <id> --issue <ISSUE> --request <commentId> --task <id> --to <owner> --stage <step> --at <sha> [--attempt <id>] [--plan <id>] [--change <id>] [--json]
+  vf remix op --project <id> --task <id> --action <action> --target <objectRef> --phase <intent|executed|receipted|reconciled|unknown> [--receipt <text>] [--json]
   vf remix status --project <id> --issue <ISSUE> --task <id> [--json]
   vf remix handoff --project <id> --task <id> --from <owner> --to <nextOwner> --stage <nextStep> --seq <n> --at <sha> [--json]
   vf remix accept --project <id> --task <id> --to <owner> --stage <step> --seq <n> --at <sha> [--json]
@@ -215,8 +220,10 @@ interface ParsedCli {
     at?: string;
     path?: string;
     project?: string;
+    action?: string;
     attempt?: string;
     change?: string;
+    target?: string;
     task?: string;
     archiveTask?: string;
     run?: string;
@@ -245,6 +252,7 @@ interface ParsedCli {
     expectedGeneration?: string;
     requirementFile?: string;
     approvalFile?: string;
+    phase?: string;
     planFile?: string;
     approver?: string;
     supersedes?: string;
@@ -255,6 +263,7 @@ interface ParsedCli {
     evidence?: string;
     scene?: string;
     history?: boolean;
+    receipt?: string;
     reason?: string;
     seq?: string;
     stages?: string;
@@ -305,8 +314,10 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--at': 'at',
       '--path': 'path',
       '--project': 'project',
+      '--action': 'action',
       '--attempt': 'attempt',
       '--change': 'change',
+      '--target': 'target',
       '--task': 'task',
       '--archive-task': 'archiveTask',
       '--run': 'run',
@@ -335,6 +346,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--expected-generation': 'expectedGeneration',
       '--requirement-file': 'requirementFile',
       '--approval-file': 'approvalFile',
+      '--phase': 'phase',
       '--plan-file': 'planFile',
       '--approver': 'approver',
       '--supersedes': 'supersedes',
@@ -344,6 +356,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--remix-result': 'remixResult',
       '--evidence': 'evidence',
       '--scene': 'scene',
+      '--receipt': 'receipt',
       '--reason': 'reason',
       '--seq': 'seq',
       '--stages': 'stages',
@@ -841,6 +854,56 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           stderr: '',
         };
       }
+      if (parsed.subcommand === 'task-init') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const issueRef = requireFlag(parsed.flags.issue, '--issue');
+        const requestCommentId = requireFlag(parsed.flags.request, '--request');
+        const taskId = requireFlag(parsed.flags.task, '--task');
+        const owner = requireFlag(parsed.flags.to, '--to');
+        const step = requireFlag(parsed.flags.stage, '--stage');
+        const headSha = requireFlag(parsed.flags.at, '--at');
+        const generation = readGeneration(homeDir, projectId);
+        const task = createOrGetRemixTask({
+          homeDir,
+          projectId,
+          issueRef,
+          requestCommentId,
+          taskId,
+          owner,
+          step,
+          generation,
+          headSha,
+          ...(parsed.flags.attempt ? { attemptId: parsed.flags.attempt } : {}),
+          ...(parsed.flags.planFile ? { planId: parsed.flags.planFile } : {}),
+          ...(parsed.flags.change ? { changeId: parsed.flags.change } : {}),
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(task) : `${task.taskId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'op') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const taskId = requireFlag(parsed.flags.task, '--task');
+        const action = requireFlag(parsed.flags.action, '--action');
+        const objectRef = requireFlag(parsed.flags.target, '--target');
+        const phase = requireFlag(parsed.flags.phase, '--phase') as ExternalOpPhase;
+        const res = recordExternalOp({
+          homeDir,
+          projectId,
+          taskId,
+          action,
+          objectRef,
+          phase,
+          ...(parsed.flags.receipt ? { receipt: parsed.flags.receipt } : {}),
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(res) : `${res.op.opKey}\n`,
+          stderr: '',
+        };
+      }
       if (parsed.subcommand === 'status') {
         const attempt = getAttemptStatus(homeDir, projectId, attemptId);
         return {
@@ -1328,6 +1391,56 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson(reopened) : `${reopened.changeRecordPath}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'task-init') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const issueRef = requireFlag(parsed.flags.issue, '--issue');
+        const requestCommentId = requireFlag(parsed.flags.request, '--request');
+        const taskId = requireFlag(parsed.flags.task, '--task');
+        const owner = requireFlag(parsed.flags.to, '--to');
+        const step = requireFlag(parsed.flags.stage, '--stage');
+        const headSha = requireFlag(parsed.flags.at, '--at');
+        const generation = readGeneration(homeDir, projectId);
+        const task = createOrGetRemixTask({
+          homeDir,
+          projectId,
+          issueRef,
+          requestCommentId,
+          taskId,
+          owner,
+          step,
+          generation,
+          headSha,
+          ...(parsed.flags.attempt ? { attemptId: parsed.flags.attempt } : {}),
+          ...(parsed.flags.planFile ? { planId: parsed.flags.planFile } : {}),
+          ...(parsed.flags.change ? { changeId: parsed.flags.change } : {}),
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(task) : `${task.taskId}\n`,
+          stderr: '',
+        };
+      }
+      if (parsed.subcommand === 'op') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const taskId = requireFlag(parsed.flags.task, '--task');
+        const action = requireFlag(parsed.flags.action, '--action');
+        const objectRef = requireFlag(parsed.flags.target, '--target');
+        const phase = requireFlag(parsed.flags.phase, '--phase') as ExternalOpPhase;
+        const res = recordExternalOp({
+          homeDir,
+          projectId,
+          taskId,
+          action,
+          objectRef,
+          phase,
+          ...(parsed.flags.receipt ? { receipt: parsed.flags.receipt } : {}),
+        });
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json ? printJson(res) : `${res.op.opKey}\n`,
           stderr: '',
         };
       }
