@@ -208,7 +208,7 @@ Usage:
   vf remix status --repo <project> --project <id> --issue <ISSUE> --task <id> [--json]
   vf remix handoff --repo <project> --project <id> --task <id> --from <owner> --to <nextOwner> --stage <nextStep> --seq <n> --at <sha> [--json]
   vf remix accept --repo <project> --project <id> --task <id> --to <owner> --stage <step> --seq <n> --at <sha> [--json]
-  vf remix result --repo <project> --file <result.json> [--json]
+  vf remix result --repo <project> --project <id> --file <result.json> [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
   vf contract check --repo <project> [--json]
   vf contract check --fixture <dir> [--json]
@@ -837,15 +837,27 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           }
           const planIdFromResult = matchedResultPath.split('/')[2];
           const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
-          if (snapshotTree.includes(remixRecPath)) {
-            const remixRec = JSON.parse(showFileAt(repo, snapshotSha, remixRecPath, env)) as { attemptId?: string };
-            if (remixRec.attemptId && remixRec.attemptId !== parsed.flags.attempt) {
-              throw new VideoFlowError(
-                `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId}, expected ${parsed.flags.attempt}`,
-                EXIT_CODE.BLOCKED,
-                'BLOCKED',
-              );
-            }
+          if (!snapshotTree.includes(remixRecPath)) {
+            throw new VideoFlowError(
+              `BLOCKED REMIX_RECORD_MISSING: remix record ${remixRecPath} not found in snapshot ${snapshotSha}`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+          const remixRec = JSON.parse(showFileAt(repo, snapshotSha, remixRecPath, env)) as { attemptId?: string; planDigest?: string };
+          if (!remixRec.attemptId || !remixRec.planDigest) {
+            throw new VideoFlowError(
+              `BLOCKED REMIX_RECORD_INVALID: remix record ${remixRecPath} is missing attemptId or planDigest`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+          if (remixRec.attemptId !== parsed.flags.attempt) {
+            throw new VideoFlowError(
+              `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId}, expected ${parsed.flags.attempt}`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
           }
           const issueRef = parsed.flags.issue ?? requireFlag(parsed.flags.project, '--project');
           const taskId = parsed.flags.task ?? requireFlag(parsed.flags.request, '--request');

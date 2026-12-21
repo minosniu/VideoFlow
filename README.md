@@ -114,6 +114,7 @@ ffprobe -v error -show_entries format=duration -of csv=p=0 exports/publish-v5/vi
 ```sh
 vf remix result \
   --repo "$REPO" \
+  --project "$PROJECT_ID" \
   --file result.json \
   [--mix-path edit/mix-v5.wav] \
   --json
