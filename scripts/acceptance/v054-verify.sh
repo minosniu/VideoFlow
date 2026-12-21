@@ -16,4 +16,5 @@ node --test \
   dist-test/test/v054-fault-json.test.js \
   dist-test/test/v054-round4-repro.test.js \
   dist-test/test/v054-cross-attempt-matrix.test.js \
-  dist-test/test/v054-release-create-matrix.test.js
+  dist-test/test/v054-release-create-matrix.test.js \
+  dist-test/test/v054-error-steps.test.js
