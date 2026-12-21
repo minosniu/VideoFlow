@@ -13,7 +13,7 @@ import { assertReworkGate } from '../archive/rework.js';
 import { resolveApprovalMode } from '../config.js';
 import { BlockedError } from '../errors.js';
 import { runGit } from '../git/exec.js';
-import { listTree } from '../git/repo.js';
+import { listTree, showFileAt } from '../git/repo.js';
 import { resolveOpenMontagePython } from '../openmontage.js';
 import { createRelease, verifyRelease } from '../release/release.js';
 import { readReleaseRequest } from '../state/index.js';
@@ -192,15 +192,28 @@ export function runPipelineRelease(options: {
     }
     assertReworkGate({ repoDir: options.repoDir, changeId: cand.changeId, stage: 'release' });
     const snapshotTree = listTree(options.repoDir, cand.snapshotSha, options.env);
-    const hasResult = snapshotTree.some(
+    const matchedResultPath = snapshotTree.find(
       (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${cand.resultId}.json`),
     );
-    if (!hasResult) {
+    if (!matchedResultPath) {
       throw new BlockedError(
         'REMIX_RESULT_NOT_FOUND',
         [cand.resultId],
         `BLOCKED REMIX_RESULT_NOT_FOUND: remix result ${cand.resultId} not found in snapshot ${cand.snapshotSha}`,
       );
+    }
+    // Item 3: Reject cross-attempt remix plans just like release create
+    const planIdFromResult = matchedResultPath.split('/')[2];
+    const remixRecPath = `videoflow/remixes/${planIdFromResult}.json`;
+    if (snapshotTree.includes(remixRecPath)) {
+      const remixRec = JSON.parse(showFileAt(options.repoDir, cand.snapshotSha, remixRecPath, options.env)) as { attemptId?: string };
+      if (remixRec.attemptId && remixRec.attemptId !== cand.attemptId) {
+        throw new BlockedError(
+          'REMIX_ATTEMPT_MISMATCH',
+          [remixRec.attemptId, cand.attemptId],
+          `BLOCKED REMIX_ATTEMPT_MISMATCH: remix record ${remixRecPath} belongs to attempt ${remixRec.attemptId}, expected ${cand.attemptId}`,
+        );
+      }
     }
   }
 

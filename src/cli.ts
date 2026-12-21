@@ -213,6 +213,8 @@ Usage:
   vf remix handoff --repo <project> --project <id> --task <id> --from <owner> --to <nextOwner> --stage <nextStep> --seq <n> --at <sha> [--json]
   vf remix accept --repo <project> --project <id> --task <id> --to <owner> --stage <step> --seq <n> --at <sha> [--json]
   vf remix result --repo <project> --project <id> --file <result.json> [--json]
+  vf pipeline prepare --repo <project> --project <id> --file <handoff.json> [--json]
+  vf pipeline release --repo <project> --project <id> --candidate <C#> [--approval-comment <id>] [--release <id|auto>] [--json]
   vf serve --repo <project> [--project <id>] [--port <n>]
   vf contract check --repo <project> [--json]
   vf contract check --fixture <dir> [--json]

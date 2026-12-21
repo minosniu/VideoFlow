@@ -54,6 +54,19 @@ export function runPipelinePrepare(options: {
     );
   }
 
+  // Item 6: OpenMontage preflight when OPENMONTAGE_DIR is explicitly configured
+  const omDir = (options.env ?? process.env).OPENMONTAGE_DIR;
+  if (omDir && !fs.existsSync(omDir)) {
+    throw attachPipelineContext(
+      new BlockedError(
+        'OPENMONTAGE_DIR_MISSING',
+        [omDir],
+        `BLOCKED OPENMONTAGE_DIR_MISSING: ${omDir} does not exist`,
+      ),
+      { step: 'preflight', completed: [...completed] },
+    );
+  }
+
   // B5: Verify authorization record exists and covers publish scope before archiving
   verifyAuthorizationScope(options.repoDir, 'publish', spec.authorizationId);
   completed.push('verify_authorization');
@@ -89,6 +102,7 @@ export function runPipelinePrepare(options: {
         digest?: string;
         seq?: number;
         baseSha?: string;
+        resultSnapshotSha?: string;
         handedOff?: boolean;
       })
     : null;
@@ -101,16 +115,42 @@ export function runPipelinePrepare(options: {
     priorHandoff.baseSha === spec.baseSha &&
     remixTask !== null &&
     remixTask.handoffSeq === spec.seq + 1;
+
+  // Item 5: Check baseSha BEFORE handoff so wrong baseSha never moves task ownership
+  let currentBaseSha = headSha(options.repoDir, options.env);
+  const priorShas = new Set(
+    spec.stages
+      .map((s) => readTaskRecord(options.homeDir, spec.projectId, `${spec.taskId}-${s.stage}`)?.snapshotSha)
+      .filter((sha): sha is string => typeof sha === 'string' && sha.length > 0),
+  );
+  if (priorHandoff?.resultSnapshotSha) {
+    priorShas.add(priorHandoff.resultSnapshotSha);
+  }
+  if (spec.baseSha !== currentBaseSha && !priorShas.has(currentBaseSha)) {
+    throw attachPipelineContext(
+      new BlockedError(
+        'BASE_DRIFT',
+        [spec.baseSha, currentBaseSha],
+        `BLOCKED BASE_DRIFT: handoff baseSha ${spec.baseSha} does not match HEAD ${currentBaseSha}`,
+      ),
+      { step: 'preflight', completed: [...completed] },
+    );
+  }
+
+  // Item 6: Reject stale OR skipped-ahead seq when remix task exists
   if (
     remixTask &&
     typeof remixTask.handoffSeq === 'number' &&
-    spec.seq < remixTask.handoffSeq &&
+    spec.seq !== remixTask.handoffSeq &&
     !isSameHandoffRerun
   ) {
-    throw new BlockedError(
-      'HANDOFF_STALE',
-      [String(spec.seq), String(remixTask.handoffSeq)],
-      `BLOCKED HANDOFF_STALE: handoff seq ${spec.seq} is older than task seq ${remixTask.handoffSeq}`,
+    throw attachPipelineContext(
+      new BlockedError(
+        'HANDOFF_STALE',
+        [String(spec.seq), String(remixTask.handoffSeq)],
+        `BLOCKED HANDOFF_STALE: handoff seq ${spec.seq} does not match task seq ${remixTask.handoffSeq}`,
+      ),
+      { step: 'handoff', completed: [...completed] },
     );
   }
   if (remixTask && remixTask.owner === 'production' && !isSameHandoffRerun) {
@@ -147,20 +187,7 @@ export function runPipelinePrepare(options: {
   }
   completed.push('verify_seq');
 
-  let currentBaseSha = headSha(options.repoDir, options.env);
-  const priorShas = new Set(
-    spec.stages
-      .map((s) => readTaskRecord(options.homeDir, spec.projectId, `${spec.taskId}-${s.stage}`)?.snapshotSha)
-      .filter((sha): sha is string => typeof sha === 'string' && sha.length > 0),
-  );
-  // Allow rerun ONLY when HEAD matches the original baseSha OR a snapshotSha produced by this handoff's own archives.
-  if (spec.baseSha !== currentBaseSha && !priorShas.has(currentBaseSha)) {
-    throw new BlockedError(
-      'BASE_DRIFT',
-      [spec.baseSha, currentBaseSha],
-      `BLOCKED BASE_DRIFT: handoff baseSha ${spec.baseSha} does not match HEAD ${currentBaseSha}`,
-    );
-  }
+  // Item 2: BASE_DRIFT already checked before handoff (including priorHandoff.resultSnapshotSha).
   for (let i = 0; i < spec.stages.length; i += 1) {
     const stageEntry = spec.stages[i]!;
     const pendingPaths = spec.stages
@@ -221,6 +248,16 @@ export function runPipelinePrepare(options: {
         currentBaseSha = headSha(options.repoDir, options.env);
       }
     }
+    // Item 2: persist resultSnapshotSha so rerunning prepare recognizes its own result commit
+    fs.mkdirSync(path.dirname(handoffRecordPath), { recursive: true });
+    const prevRec = fs.existsSync(handoffRecordPath)
+      ? (JSON.parse(fs.readFileSync(handoffRecordPath, 'utf8')) as Record<string, unknown>)
+      : { format: 1, digest: specDigest, seq: spec.seq, baseSha: spec.baseSha, handedOff: false };
+    fs.writeFileSync(
+      handoffRecordPath,
+      `${JSON.stringify({ ...prevRec, resultSnapshotSha: currentBaseSha }, null, 2)}\n`,
+      'utf8',
+    );
     completed.push('remix_result');
   }
 
@@ -290,8 +327,23 @@ export function runPipelinePrepare(options: {
     });
   const candDir = path.join(options.repoDir, 'videoflow', 'candidates');
   fs.mkdirSync(candDir, { recursive: true });
+  const candFile = path.join(candDir, `${candidate}.json`);
+  // Item 4: Never resurrect an invalidated candidate on rerun
+  if (fs.existsSync(candFile)) {
+    const existingCand = JSON.parse(fs.readFileSync(candFile, 'utf8')) as { invalidated?: boolean };
+    if (existingCand.invalidated) {
+      throw attachPipelineContext(
+        new BlockedError(
+          'CANDIDATE_INVALIDATED',
+          [candidate],
+          `BLOCKED CANDIDATE_INVALIDATED: candidate ${candidate} was invalidated and cannot be resurrected by rerun`,
+        ),
+        { step: 'candidate_create', completed: [...completed] },
+      );
+    }
+  }
   fs.writeFileSync(
-    path.join(candDir, `${candidate}.json`),
+    candFile,
     `${JSON.stringify(
       {
         format: 1,
