@@ -849,6 +849,14 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
               'BLOCKED',
             );
           }
+          const resultRec = JSON.parse(showFileAt(repo, snapshotSha, matchedResultPath, env)) as { attemptId?: string };
+          if (resultRec.attemptId && resultRec.attemptId !== parsed.flags.attempt) {
+            throw new VideoFlowError(
+              `BLOCKED REMIX_ATTEMPT_MISMATCH: remix result ${matchedResultPath} belongs to attempt ${resultRec.attemptId}, expected ${parsed.flags.attempt}`,
+              EXIT_CODE.BLOCKED,
+              'REMIX_ATTEMPT_MISMATCH',
+            );
+          }
           const remixRecPath = `videoflow/remixes/${matchedResultPath.split('/')[2]}.json`;
           if (!snapshotTree.includes(remixRecPath)) {
             throw new VideoFlowError(

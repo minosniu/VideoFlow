@@ -331,6 +331,14 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
 
     const now = new Date().toISOString();
     // 5. Persist request BEFORE creating the tag
+    const remix = resolveReleaseRemixRef(
+      options.repoDir,
+      options.snapshotSha,
+      options.attemptId,
+      options.remixResultId,
+      options.env,
+    );
+
     writeReleaseRequest(options.homeDir, options.projectId, {
       projectId: options.projectId,
       requestId: options.requestId,
@@ -344,14 +352,6 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       createdAt: now,
       updatedAt: now,
     });
-
-    const remix = resolveReleaseRemixRef(
-      options.repoDir,
-      options.snapshotSha,
-      options.attemptId,
-      options.remixResultId,
-      options.env,
-    );
 
     const body = validateReleaseBody({
       format: 1,
