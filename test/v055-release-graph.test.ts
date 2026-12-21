@@ -438,3 +438,198 @@ test('Malformed selections/entries and conflicting selections do not crash or dr
     fs.rmSync(repoDir, { recursive: true, force: true });
   }
 });
+
+test('Real make-release-graph.mjs builds V1..V5 with 5 nodes and 8 edges, and refuses non-empty --out', () => {
+  const nonEmpty = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v055-nonempty-'));
+  const sentinel = path.join(nonEmpty, 'notes.txt');
+  fs.writeFileSync(sentinel, 'keep me', 'utf8');
+  try {
+    const refused = spawnSync(process.execPath, ['scripts/acceptance/make-release-graph.mjs', '--out', nonEmpty], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(refused.status, 0);
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'keep me');
+
+    const built = spawnSync(process.execPath, ['scripts/acceptance/make-release-graph.mjs'], {
+      encoding: 'utf8',
+    });
+    assert.equal(built.status, 0, built.stderr);
+    const info = JSON.parse(built.stdout.trim()) as { repoDir: string; projectId: string };
+    try {
+      const graph = buildReleaseGraph({ repoDir: info.repoDir, projectId: info.projectId });
+      assert.deepEqual(graph.nodes.map((n) => n.releaseId), ['V1', 'V2', 'V3', 'V4', 'V5']);
+      assert.deepEqual(graph.solidEdges, [
+        { from: 'V1', to: 'V2' },
+        { from: 'V2', to: 'V3' },
+        { from: 'V3', to: 'V4' },
+        { from: 'V4', to: 'V5' },
+      ]);
+      assert.deepEqual(graph.dashedEdges, [
+        { from: 'V1', to: 'V5' },
+        { from: 'V2', to: 'V5' },
+        { from: 'V3', to: 'V5' },
+        { from: 'V4', to: 'V5' },
+      ]);
+    } finally {
+      fs.rmSync(info.repoDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(nonEmpty, { recursive: true, force: true });
+  }
+});
+
+test('Evidence, scope, stability, and compatibility checks', () => {
+  const repoDir = makeTempRepo();
+  try {
+    writeFile(repoDir, 'assets/a.mp4', 'a');
+    const v1 = commitAll(repoDir, 'V1');
+    tagRelease(repoDir, 'V1', v1);
+
+    writeFile(repoDir, 'assets/b.mp4', 'b');
+    const v2 = commitAll(repoDir, 'V2');
+    tagRelease(repoDir, 'V2', v2);
+
+    // Shared SHA for V3 & V4 (ambiguous for SHA-only lookup)
+    writeFile(repoDir, 'assets/c.mp4', 'c');
+    const v34 = commitAll(repoDir, 'V34');
+    tagRelease(repoDir, 'V3', v34);
+    tagRelease(repoDir, 'V4', v34);
+
+    // Moved tag V5 (points to v2 but body claims v1)
+    const movedBody = {
+      format: 1,
+      releaseId: 'V5',
+      projectId: PROJECT_ID,
+      requestId: 'req-v5',
+      snapshotSha: v1,
+      attemptId: 'att-v5',
+      finalPath: 'output/V5.mp4',
+      finalSha256: sha256(`V5:${v1}`),
+      bundleDigest: sha256(`bundle:V5:${v1}`),
+      approvalRef: 'approval-v5',
+      createdAt: '2026-12-21T00:00:00.000Z',
+    };
+    git(repoDir, ['tag', '-a', 'V5', v2, '-m', `${JSON.stringify(movedBody)}\n`]);
+
+    // V6: tests mismatched plan/result/attempt, unknown/conflicting release ID,
+    // SHA-only (1 match=V1, 0 match=deadbeef..., multi match=v34), source-less entry
+    const p6 = 'plan-v6';
+    const r6 = 'res-v6';
+    const d6 = sha256('d6');
+    const record6Path = `videoflow/remixes/${p6}.json`;
+    const result6Path = `videoflow/remixes/${p6}/results/${r6}.json`;
+    writeFile(
+      repoDir,
+      record6Path,
+      JSON.stringify({
+        format: 1,
+        planId: p6,
+        planDigest: d6,
+        attemptId: 'att-v6',
+        selections: [
+          { kind: 'shotClip', target: 'sha-one', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+          { kind: 'shotClip', target: 'sha-zero', sourceSha: '0'.repeat(40), sourcePath: 'assets/a.mp4' },
+          { kind: 'shotClip', target: 'sha-multi', sourceSha: v34, sourcePath: 'assets/c.mp4' },
+          { kind: 'shotClip', target: 'unknown-rel', sourceReleaseId: 'V99', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+          { kind: 'shotClip', target: 'conflict-rel', sourceReleaseId: 'V1', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+        ],
+      }),
+    );
+    writeFile(
+      repoDir,
+      result6Path,
+      JSON.stringify({
+        format: 1,
+        planId: p6,
+        resultId: r6,
+        attemptId: 'att-v6',
+        entries: [
+          { target: 'sha-one', kind: 'reuse', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+          { target: 'sha-zero', kind: 'reuse', sourceSha: '0'.repeat(40), sourcePath: 'assets/a.mp4' },
+          { target: 'sha-multi', kind: 'reuse', sourceSha: v34, sourcePath: 'assets/c.mp4' },
+          { target: 'unknown-rel', kind: 'reuse', sourceReleaseId: 'V99', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+          { target: 'conflict-rel', kind: 'reuse', sourceReleaseId: 'V2', sourceSha: v1, sourcePath: 'assets/a.mp4' },
+          { target: 'no-source', kind: 'reuse' },
+        ],
+      }),
+    );
+    // Unrelated candidate result in same directory must be ignored
+    writeFile(repoDir, `videoflow/remixes/${p6}/results/old-candidate.json`, '{"format":1}');
+    const v6 = commitAll(repoDir, 'V6');
+    tagRelease(repoDir, 'V6', v6, {
+      attemptId: 'att-v6',
+      remix: { planId: p6, planDigest: d6, resultId: r6, recordPath: record6Path, resultPath: result6Path },
+    });
+
+    // V7: mismatched planDigest
+    const p7 = 'plan-v7';
+    const r7 = 'res-v7';
+    writeFile(repoDir, `videoflow/remixes/${p7}.json`, JSON.stringify({ format: 1, planId: p7, planDigest: sha256('wrong'), attemptId: 'att-v7', selections: [] }));
+    writeFile(repoDir, `videoflow/remixes/${p7}/results/${r7}.json`, JSON.stringify({ format: 1, planId: p7, resultId: r7, attemptId: 'att-v7', entries: [] }));
+    const v7 = commitAll(repoDir, 'V7');
+    tagRelease(repoDir, 'V7', v7, {
+      attemptId: 'att-v7',
+      remix: { planId: p7, planDigest: sha256('expected'), resultId: r7, recordPath: `videoflow/remixes/${p7}.json`, resultPath: `videoflow/remixes/${p7}/results/${r7}.json` },
+    });
+
+    // V8: mismatched resultId
+    const p8 = 'plan-v8';
+    const r8 = 'res-v8';
+    const d8 = sha256('d8');
+    writeFile(repoDir, `videoflow/remixes/${p8}.json`, JSON.stringify({ format: 1, planId: p8, planDigest: d8, attemptId: 'att-v8', selections: [] }));
+    writeFile(repoDir, `videoflow/remixes/${p8}/results/${r8}.json`, JSON.stringify({ format: 1, planId: p8, resultId: 'other-res', attemptId: 'att-v8', entries: [] }));
+    const v8 = commitAll(repoDir, 'V8');
+    tagRelease(repoDir, 'V8', v8, {
+      attemptId: 'att-v8',
+      remix: { planId: p8, planDigest: d8, resultId: r8, recordPath: `videoflow/remixes/${p8}.json`, resultPath: `videoflow/remixes/${p8}/results/${r8}.json` },
+    });
+
+    const graph = buildReleaseGraph({ repoDir, projectId: PROJECT_ID });
+    assert.deepEqual(graph.dashedEdges, [{ from: 'V1', to: 'V6' }]);
+    assert.ok(graph.diagnostics.some((d) => d.code === 'RELEASE_INVALID' && d.releaseId === 'V5'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_SOURCE_UNPUBLISHED' && d.releaseId === 'V6'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_SOURCE_AMBIGUOUS' && d.releaseId === 'V6'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_SOURCE_RELEASE_UNKNOWN' && d.releaseId === 'V6'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_SOURCE_RELEASE_CONFLICT' && d.releaseId === 'V6'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_ENTRY_INCOMPLETE' && d.releaseId === 'V6'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_RECORD_MISMATCH' && d.releaseId === 'V7'));
+    assert.ok(graph.diagnostics.some((d) => d.code === 'REMIX_RESULT_MISMATCH' && d.releaseId === 'V8'));
+
+    // Uncommitted edits to the remix files themselves must not affect the graph
+    const statusBefore = git(repoDir, ['status', '--short']);
+    const headBefore = git(repoDir, ['rev-parse', 'HEAD']);
+    const refsBefore = git(repoDir, ['show-ref']);
+    const runMain = spawnSync(process.execPath, [CLI, 'releases', '--repo', repoDir, '--project', PROJECT_ID, '--mermaid'], { encoding: 'utf8' });
+    assert.equal(runMain.status, 0);
+    assert.equal(git(repoDir, ['status', '--short']), statusBefore);
+    assert.equal(git(repoDir, ['rev-parse', 'HEAD']), headBefore);
+    assert.equal(git(repoDir, ['show-ref']), refsBefore);
+
+    // Byte-identical output across branches
+    git(repoDir, ['checkout', '-q', '-b', 'alt', v1]);
+    const runAlt = spawnSync(process.execPath, [CLI, 'releases', '--repo', repoDir, '--project', PROJECT_ID, '--mermaid'], { encoding: 'utf8' });
+    assert.equal(runAlt.status, 0);
+    assert.equal(runAlt.stdout, runMain.stdout);
+    git(repoDir, ['checkout', '-q', 'main']);
+
+    // Edit remix result file in working tree without committing -> output unchanged
+    writeFile(repoDir, result6Path, '{"format":1,"corrupt":true}');
+    const runDirty = spawnSync(process.execPath, [CLI, 'releases', '--repo', repoDir, '--project', PROJECT_ID, '--mermaid'], { encoding: 'utf8' });
+    assert.equal(runDirty.status, 0);
+    assert.equal(runDirty.stdout, runMain.stdout);
+
+    // CLI compatibility: missing --project fails; default count and --json still work
+    const missingProj = spawnSync(process.execPath, [CLI, 'releases', '--repo', repoDir, '--mermaid'], { encoding: 'utf8' });
+    assert.notEqual(missingProj.status, 0);
+    const defaultOut = spawnSync(process.execPath, [CLI, 'releases', '--repo', repoDir, '--project', PROJECT_ID], { encoding: 'utf8' });
+    assert.equal(defaultOut.status, 0);
+    assert.match(defaultOut.stdout.trim(), /^\d+$/);
+    const jsonOut = spawnSync(process.execPath, [CLI, 'releases', '--repo', repoDir, '--project', PROJECT_ID, '--json'], { encoding: 'utf8' });
+    assert.equal(jsonOut.status, 0);
+    const parsedJson = JSON.parse(jsonOut.stdout) as { format: number; items: unknown[] };
+    assert.equal(parsedJson.format, 1);
+    assert.ok(Array.isArray(parsedJson.items));
+  } finally {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+  }
+});
