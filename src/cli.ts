@@ -1612,6 +1612,42 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const issueRef = requireFlag(parsed.flags.issue, '--issue');
         const taskId = requireFlag(parsed.flags.task, '--task');
         const snapshotSha = requireFlag(parsed.flags.at, '--at');
+        const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+        if (authors.length === 0) {
+          throw new VideoFlowError(
+            'BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode',
+            EXIT_CODE.BLOCKED,
+            'BLOCKED',
+          );
+        }
+        const { resolveApprovalMode } = await import('./config.js');
+        if (!parsed.flags.credentialFile && resolveApprovalMode(homeDir, env) === 'direct') {
+          const { findApprovalCodeForDigest, reserveApprovalLedgerEntry, finalizeApprovalLedgerEntry } = await import('./archive/approval.js');
+          const { verifyDirectApproval } = await import('./archive/approval-source.js');
+          const code =
+            parsed.flags.candidate ??
+            findApprovalCodeForDigest({ stateDir: homeDir, issueRef, taskId, digest: snapshotSha, prefix: 'C' }) ??
+            'C1';
+          const cred = verifyDirectApproval({
+            homeDir,
+            issueRef,
+            taskId,
+            code,
+            decisionType: 'native_checkpoint',
+            digest: snapshotSha,
+            authorizedAuthors: authors,
+            ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
+            ...(env ? { env } : {}),
+          });
+          const reqId = `${taskId}-checkpoint-verify`;
+          reserveApprovalLedgerEntry({ ledgerDir: homeDir, credential: cred, requestId: reqId });
+          finalizeApprovalLedgerEntry({ ledgerDir: homeDir, opKey: cred.opKey });
+          return {
+            exitCode: 0,
+            stdout: parsed.flags.json ? printJson({ ok: true, mode: 'direct', code, taskId, snapshotSha, commentId: cred.commentId }) : `${snapshotSha}\n`,
+            stderr: '',
+          };
+        }
         const credFile = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
         const protectedDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
         if (!protectedDir) {
@@ -1626,14 +1662,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         if (!realCred.startsWith(`${realDir}${path.sep}`)) {
           throw new VideoFlowError(
             `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedDir}`,
-            EXIT_CODE.BLOCKED,
-            'BLOCKED',
-          );
-        }
-        const authors = (env?.VF_AUTHORIZED_AUTHORS ?? process.env.VF_AUTHORIZED_AUTHORS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-        if (authors.length === 0) {
-          throw new VideoFlowError(
-            'BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode',
             EXIT_CODE.BLOCKED,
             'BLOCKED',
           );
