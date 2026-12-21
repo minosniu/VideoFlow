@@ -210,7 +210,8 @@ export function runPipelinePrepare(options: {
       rel !== 'project.json' &&
       !(rel.startsWith('checkpoint_') && rel.endsWith('.json')) &&
       !rel.startsWith('history/') &&
-      !rel.startsWith('videoflow/candidates/'),
+      !rel.startsWith('videoflow/candidates/') &&
+      !rel.startsWith('videoflow/receipts/'),
   );
   if (dirty.length > 0) {
     throw new BlockedError(

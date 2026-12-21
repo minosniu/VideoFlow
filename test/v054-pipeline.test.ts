@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -126,7 +127,7 @@ test('B5 CLI: vf pipeline prepare with valid authorization rejects stale seq wit
         authorizedBy: 'member-1',
         authorizedAt: new Date().toISOString(),
         planVersion: '1',
-        providers: [],
+        providers: ['local'],
         localRelease: true,
         externalPublish: false,
         createdAt: new Date().toISOString(),
@@ -209,7 +210,7 @@ test('B5 CLI: rerun after production->engineering handoff increments seq must no
         authorizedBy: 'member-1',
         authorizedAt: new Date().toISOString(),
         planVersion: '1',
-        providers: [],
+        providers: ['local'],
         localRelease: true,
         externalPublish: false,
         createdAt: new Date().toISOString(),
@@ -298,6 +299,139 @@ test('B5 CLI: rerun after production->engineering handoff increments seq must no
     const replayed = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'], { env });
     assert.equal(replayed.exitCode, 28, replayed.stderr);
     assert.match(replayed.stderr, /HANDOFF_STALE/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('B5 CLI happy path: missing receipt -> repair -> prepare succeeds -> rerun keeps same candidate & snapshotSha with no duplicate handoff', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v054-b5-happy-'));
+  const homeDir = path.join(root, 'home');
+  const repoDir = path.join(root, 'repo');
+  fs.mkdirSync(homeDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'exports'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'authorizations'), { recursive: true });
+  fs.mkdirSync(path.join(repoDir, 'videoflow', 'receipts', 'run-b5-happy'), { recursive: true });
+  try {
+    execFileSync('git', ['init', '-b', 'attempt/att-b5'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'install', '--local'], { cwd: repoDir });
+    execFileSync('git', ['lfs', 'track', '*.mp4'], { cwd: repoDir });
+
+    const finalRel = 'exports/final.mp4';
+    const finalBytes = Buffer.from('b5-happy-mp4-bytes');
+    const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
+    fs.writeFileSync(path.join(repoDir, finalRel), finalBytes);
+    fs.writeFileSync(
+      path.join(repoDir, 'decision_log.json'),
+      JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'checkpoint_publish.json'),
+      JSON.stringify({ stage: 'publish', status: 'completed', human_approved: true }),
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'authorizations', 'auth-b5.json'),
+      JSON.stringify({
+        format: 1,
+        authorizationId: 'auth-b5',
+        projectId: 'proj-b5',
+        issueRef: 'ISSUE-118',
+        scope: ['release', 'publish'],
+        authorizedBy: 'member-1',
+        authorizedAt: new Date().toISOString(),
+        planVersion: '1',
+        providers: ['local'],
+        localRelease: true,
+        externalPublish: false,
+        createdAt: new Date().toISOString(),
+        budgetUsd: 100,
+      }),
+      'utf8',
+    );
+    execFileSync('git', ['add', '.'], { cwd: repoDir });
+    execFileSync('git', ['commit', '-m', 'init b5 happy'], { cwd: repoDir });
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+
+    const taskDir = path.join(homeDir, 'projects', 'proj-b5', 'remix-tasks');
+    fs.mkdirSync(taskDir, { recursive: true });
+    const taskFile = path.join(taskDir, 'task-b5.json');
+    fs.writeFileSync(
+      taskFile,
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-b5',
+        taskId: 'task-b5',
+        issueRef: 'ISSUE-118',
+        owner: 'production',
+        stage: 'publish',
+        handoffSeq: 1,
+        executionEpoch: 1,
+        generation: 1,
+        ops: [],
+      }),
+      'utf8',
+    );
+
+    const specPath = path.join(root, 'handoff.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-b5',
+        issue: 'ISSUE-118',
+        taskId: 'task-b5',
+        attemptId: 'att-b5',
+        changeId: 'chg-b5',
+        authorizationId: 'auth-b5',
+        seq: 1,
+        baseSha,
+        finalPath: finalRel,
+        stages: [{ stage: 'publish', runId: 'run-b5-happy', files: [{ path: finalRel, sha256: finalSha256 }] }],
+      }),
+      'utf8',
+    );
+
+    const env = { ...process.env, VIDEOFLOW_HOME: homeDir };
+
+    // 1. Missing receipt -> exit 28 RECEIPT_MISSING
+    const first = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'], { env });
+    assert.equal(first.exitCode, 28, first.stderr);
+    assert.match(first.stderr, /RECEIPT_MISSING/);
+
+    // 2. Repair missing receipt and retry -> exit 0
+    fs.writeFileSync(
+      path.join(repoDir, 'videoflow', 'receipts', 'run-b5-happy', 'r1.json'),
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-b5',
+        runId: 'run-b5-happy',
+        opId: 'op-1',
+        provider: 'local',
+        tool: 'ffmpeg',
+        status: 'succeeded',
+        inputs: [],
+        outputs: [{ path: finalRel, contentId: `sha256:${finalSha256}` }],
+      }),
+      'utf8',
+    );
+    const second = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'], { env });
+    assert.equal(second.exitCode, 0, second.stderr);
+    const r2 = JSON.parse(second.stdout) as { ok: boolean; candidate: string; snapshotSha: string };
+    assert.equal(r2.ok, true);
+
+    // 3. Rerun -> exit 0, same candidate & snapshotSha, handoffSeq still 2 (no duplicate handoff)
+    const third = await runCli(['pipeline', 'prepare', '--repo', repoDir, '--project', 'proj-b5', '--file', specPath, '--json'], { env });
+    assert.equal(third.exitCode, 0, third.stderr);
+    const r3 = JSON.parse(third.stdout) as { ok: boolean; candidate: string; snapshotSha: string };
+    assert.equal(r3.ok, true);
+    assert.equal(r3.candidate, r2.candidate);
+    assert.equal(r3.snapshotSha, r2.snapshotSha);
+    const taskAfter = JSON.parse(fs.readFileSync(taskFile, 'utf8')) as { handoffSeq: number };
+    assert.equal(taskAfter.handoffSeq, 2);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
