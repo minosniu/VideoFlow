@@ -202,6 +202,7 @@ Usage:
   vf remix candidate-create --repo <project> --candidate <C<n>> --attempt <id> --plan-digest <sha> --remix-result <id> --at <sha> --final-path <path> --final-sha256 <sha256> --change <id> [--json]
   vf remix candidate-invalidate --repo <project> --candidate <C<n>> --reason <text> [--json]
   vf remix code-alloc --repo <project> --project <id> --issue <ISSUE> --prefix <P|C> [--json]
+  vf remix checkpoint-verify --repo <project> --issue <ISSUE> --task <id> --at <sha> --credential-file <file> [--json]
   vf remix lock-takeover --repo <project> --project <id> --lock-token <token> --to <newOwner> [--json]
   vf remix status --repo <project> --project <id> --issue <ISSUE> --task <id> [--json]
   vf remix handoff --repo <project> --project <id> --task <id> --from <owner> --to <nextOwner> --stage <nextStep> --seq <n> --at <sha> [--json]
@@ -782,6 +783,16 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           if (publishCheckpoint.status !== 'completed' || publishCheckpoint.human_approved !== true) {
             throw new VideoFlowError(
               'BLOCKED CHECKPOINT_UNAPPROVED: native publish review must be completed and approved before managed release',
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+          const ckptTaskId = parsed.flags.task ?? requireFlag(parsed.flags.request, '--request');
+          const ckptOpKey = `${ckptTaskId}:native_checkpoint:${snapshotSha}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const ckptLedgerFile = path.join(homeDir, 'consumed-credentials', `${ckptOpKey}.json`);
+          if (!fs.existsSync(ckptLedgerFile)) {
+            throw new VideoFlowError(
+              `BLOCKED NATIVE_CHECKPOINT_CREDENTIAL_MISSING: no consumed native_checkpoint credential found for task ${ckptTaskId} at ${snapshotSha}`,
               EXIT_CODE.BLOCKED,
               'BLOCKED',
             );
@@ -1645,6 +1656,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         };
         const recorded = recordRemixResult({
           repoDir: repo,
+          homeDir,
+          ...(parsed.flags.project ? { projectId: parsed.flags.project } : {}),
+          saveSnapshot: true,
           planId: payload.planId,
           resultId: payload.resultId,
           ...(parsed.flags.mixPath ? { mixPath: parsed.flags.mixPath } : {}),
