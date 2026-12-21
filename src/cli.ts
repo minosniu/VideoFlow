@@ -751,6 +751,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (parsed.subcommand === 'create') {
         const managed = (env?.VF_MANAGED_MODE ?? process.env.VF_MANAGED_MODE) === '1';
         let pendingCredentialPath: string | undefined;
+        let pendingDirectPreTagOpKey: string | undefined;
         const releaseProjectId = requireFlag(parsed.flags.project, '--project');
         const releaseRequestId = requireFlag(parsed.flags.request, '--request');
         const priorReleaseReq = managed ? readReleaseRequest(homeDir, releaseProjectId, releaseRequestId) : null;
@@ -876,44 +877,67 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           if (authors.length === 0) {
             throw new VideoFlowError('BLOCKED APPROVAL_AUTHORIZED_AUTHORS_MISSING: VF_AUTHORIZED_AUTHORS must be configured in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
-          pendingCredentialPath = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
-          const protectedCredDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
-          if (!protectedCredDir) {
-            throw new VideoFlowError(
-              'BLOCKED APPROVAL_CREDENTIAL_DIR_MISSING: VF_CREDENTIAL_DIR must be configured in managed mode',
-              EXIT_CODE.BLOCKED,
-              'BLOCKED',
-            );
+          const { resolveApprovalMode } = await import('./config.js');
+          if (!parsed.flags.credentialFile && resolveApprovalMode(homeDir, env) === 'direct') {
+            const { verifyDirectApproval } = await import('./archive/approval-source.js');
+            const { reserveApprovalLedgerEntry } = await import('./archive/approval.js');
+            const verifiedDirect = verifyDirectApproval({
+              homeDir,
+              issueRef,
+              taskId,
+              code: parsed.flags.candidate!,
+              decisionType: 'pre_tag',
+              digest: snapshotSha,
+              authorizedAuthors: authors,
+              ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
+              ...(env ? { env } : {}),
+            });
+            reserveApprovalLedgerEntry({
+              ledgerDir: homeDir,
+              credential: verifiedDirect,
+              requestId: releaseRequestId,
+            });
+            pendingDirectPreTagOpKey = verifiedDirect.opKey;
+          } else {
+            pendingCredentialPath = path.resolve(requireFlag(parsed.flags.credentialFile, '--credential-file'));
+            const protectedCredDir = env?.VF_CREDENTIAL_DIR ?? process.env.VF_CREDENTIAL_DIR;
+            if (!protectedCredDir) {
+              throw new VideoFlowError(
+                'BLOCKED APPROVAL_CREDENTIAL_DIR_MISSING: VF_CREDENTIAL_DIR must be configured in managed mode',
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
+            const realDir = fs.existsSync(protectedCredDir) ? fs.realpathSync(protectedCredDir) : path.resolve(protectedCredDir);
+            const realCred = fs.existsSync(pendingCredentialPath) ? fs.realpathSync(pendingCredentialPath) : pendingCredentialPath;
+            if (!realCred.startsWith(`${realDir}${path.sep}`)) {
+              throw new VideoFlowError(
+                `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedCredDir}`,
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
+            const verifiedCred = verifyApprovalCredential({
+              credentialPath: pendingCredentialPath,
+              authorizedAuthors: authors,
+              issueRef,
+              taskId,
+              decisionType: 'pre_tag',
+              digest: snapshotSha,
+              opKey: `${taskId}:pre_tag:${snapshotSha}`,
+              ledgerDir: homeDir,
+            });
+            // B9: claim comment BEFORE tagging so a reused comment can never create a tag
+            const { claimApprovalComment } = await import('./archive/approval.js');
+            claimApprovalComment({
+              ledgerDir: homeDir,
+              commentId: verifiedCred.commentId,
+              issueRef: verifiedCred.issueRef,
+              taskId: verifiedCred.taskId,
+              code: verifiedCred.code,
+              digest: verifiedCred.digest,
+            });
           }
-          const realDir = fs.existsSync(protectedCredDir) ? fs.realpathSync(protectedCredDir) : path.resolve(protectedCredDir);
-          const realCred = fs.existsSync(pendingCredentialPath) ? fs.realpathSync(pendingCredentialPath) : pendingCredentialPath;
-          if (!realCred.startsWith(`${realDir}${path.sep}`)) {
-            throw new VideoFlowError(
-              `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedCredDir}`,
-              EXIT_CODE.BLOCKED,
-              'BLOCKED',
-            );
-          }
-          const verifiedCred = verifyApprovalCredential({
-            credentialPath: pendingCredentialPath,
-            authorizedAuthors: authors,
-            issueRef,
-            taskId,
-            decisionType: 'pre_tag',
-            digest: snapshotSha,
-            opKey: `${taskId}:pre_tag:${snapshotSha}`,
-            ledgerDir: homeDir,
-          });
-          // B9: claim comment BEFORE tagging so a reused comment can never create a tag
-          const { claimApprovalComment } = await import('./archive/approval.js');
-          claimApprovalComment({
-            ledgerDir: homeDir,
-            commentId: verifiedCred.commentId,
-            issueRef: verifiedCred.issueRef,
-            taskId: verifiedCred.taskId,
-            code: verifiedCred.code,
-            digest: verifiedCred.digest,
-          });
         }
         const approval = parsed.flags.approvalFile
           ? (readJsonFile(path.resolve(parsed.flags.approvalFile)) as ReleaseApproval)
@@ -940,6 +964,9 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         });
         if (pendingCredentialPath) {
           consumeApprovalCredential({ credentialPath: pendingCredentialPath, ledgerDir: homeDir });
+        } else if (pendingDirectPreTagOpKey) {
+          const { finalizeApprovalLedgerEntry } = await import('./archive/approval.js');
+          finalizeApprovalLedgerEntry({ ledgerDir: homeDir, opKey: pendingDirectPreTagOpKey });
         }
         return {
           exitCode: 0,
