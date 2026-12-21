@@ -171,3 +171,56 @@ test('E8-6: release missing remix result reports step=verify_remix', () => {
     fs.rmSync(ctx.root, { recursive: true, force: true });
   }
 });
+
+test('E8-7: prepare coverage failure reports step=coverage_gate and completed includes rework_gate', () => {
+  const ctx = initRepo('cov-fail');
+  try {
+    // Commit an extra uncovered MP4 so archive succeeds for final.mp4, then coverage_gate fails
+    fs.writeFileSync(path.join(ctx.repoDir, 'exports', 'uncovered.mp4'), Buffer.from('uncovered-bytes'));
+    execFileSync('git', ['add', 'exports/uncovered.mp4'], { cwd: ctx.repoDir });
+    execFileSync('git', ['commit', '-m', 'add uncovered media'], { cwd: ctx.repoDir });
+    const newBase = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ctx.repoDir, encoding: 'utf8' }).trim();
+    const spec = JSON.parse(fs.readFileSync(ctx.specPath, 'utf8')) as Record<string, unknown>;
+    spec.baseSha = newBase;
+    fs.writeFileSync(ctx.specPath, JSON.stringify(spec), 'utf8');
+
+    const r = runVf(['pipeline', 'prepare', '--repo', ctx.repoDir, '--project', 'proj-es', '--file', ctx.specPath, '--json'], ctx.env);
+    assert.notEqual(r.status, 0);
+    const j = JSON.parse(r.stdout) as { code: string; step: string; completed: string[] };
+    console.log('E8_7=' + JSON.stringify({ code: j.code, step: j.step, completed: j.completed }));
+    assert.equal(j.code, 'COVERAGE_INCOMPLETE');
+    assert.equal(j.step, 'coverage_gate');
+    assert.ok(j.completed.includes('rework_gate'));
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
+
+test('E8-8: release createRelease failure reports step=release_create and completed includes native_checkpoint', () => {
+  const ctx = initRepo('rel-create-fail');
+  try {
+    const p1 = runVf(['pipeline', 'prepare', '--repo', ctx.repoDir, '--project', 'proj-es', '--file', ctx.specPath, '--json'], ctx.env);
+    assert.equal(p1.status, 0, p1.stderr);
+    const prepJson = JSON.parse(p1.stdout) as { candidate: string; snapshotSha: string };
+    // Create a conflicting tag V2 pointing to a different commit/object to make createRelease fail
+    execFileSync('git', ['tag', '-a', 'V2', '-m', 'existing conflict', ctx.baseSha], { cwd: ctx.repoDir });
+    const stubMultica = path.join(ctx.root, 'stub-multica.sh');
+    const ts = new Date(Date.now() + 2000).toISOString();
+    fs.writeFileSync(
+      stubMultica,
+      `#!/usr/bin/env bash\ncat <<'EOF'\n[{"id":"cmt-e8-8","author_id":"member-1","author_type":"member","content":"批准 ${prepJson.candidate}","body":"批准 ${prepJson.candidate}","created_at":"${ts}"}]\nEOF\n`,
+      { mode: 0o755 },
+    );
+    const r = runVf(
+      ['pipeline', 'release', '--repo', ctx.repoDir, '--project', 'proj-es', '--candidate', prepJson.candidate, '--release', 'V2', '--json'],
+      { ...ctx.env, MULTICA_CLI_PATH: stubMultica },
+    );
+    assert.notEqual(r.status, 0);
+    const j = JSON.parse(r.stdout) as { code: string; step: string; completed: string[] };
+    console.log('E8_8=' + JSON.stringify({ code: j.code, step: j.step, completed: j.completed }));
+    assert.equal(j.step, 'release_create');
+    assert.ok(j.completed.includes('native_checkpoint'));
+  } finally {
+    fs.rmSync(ctx.root, { recursive: true, force: true });
+  }
+});
