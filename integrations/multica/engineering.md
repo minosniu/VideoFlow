@@ -44,3 +44,9 @@ This project uses the Default Multica workflow. Hand off by assignment or mentio
 - Allocate short codes via `vf remix code-alloc --project <id> --issue <ISSUE> --prefix <P|C>`.
 - Managed mode (`VF_MANAGED_MODE=1`) requires `--credential-file` (verified via `integrations/multica/adapter/verify-approval.mjs` with consumed state tracked under `$VIDEOFLOW_HOME/consumed-credentials/`), `VF_AUTHORIZED_AUTHORS`, `--candidate` (created via `vf remix candidate-create`), an existing change record with cleared `todo[]`, and an approved native `publish` review.
 - Use `vf remix lock-takeover` only after all parent and child writers have stopped.
+- Historical evidence import: `vf remix evidence-import --repo <dir> --project <id> --plan <planId> --file <spec.json> [--json]`.
+  - Validates inheritance items against `sourceSha:sourcePath`, the source receipt (`outputs[]` entry matching both `path` and digest), and the source stage record before writing anything.
+  - Validates reproduction items against the script digest, all declared inputs at `inputSha` (not `HEAD`), and the output at `HEAD`. Note: the command cannot automatically infer a script's inputs from the shell script itself; the spec must explicitly list every input (e.g., 12 inputs for the V5 mix script and 5 inputs for the V5 subtitle-burn script).
+  - Requires `runId`, `toolVersions`, `reproducedBy`, and `reproducedAt` on every reproduction item.
+  - Acquires the project write lock, rejects a non-empty Git index, validates `planId` and the stage record before writing, commits only the evidence files, and rolls back staged/written files if committing fails.
+  - **Never manually create, force-update, or move `V*` release tags** (`git tag -f` / `git tag -fa`). All release tags must go through `vf release create`.

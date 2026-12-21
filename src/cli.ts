@@ -1748,6 +1748,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const specFile = path.resolve(requireFlag(parsed.flags.file, '--file'));
         const result = importEvidence({
           repoDir: repo,
+          homeDir,
           projectId,
           planId,
           specFile,
