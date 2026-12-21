@@ -251,6 +251,7 @@ interface ParsedCli {
     candidate?: string;
     credentialFile?: string;
     finalPath?: string;
+    finalSha256?: string;
     dest?: string;
     op?: string;
     tool?: string;
@@ -264,10 +265,12 @@ interface ParsedCli {
     requirementFile?: string;
     approvalFile?: string;
     phase?: string;
+    planDigest?: string;
     planFile?: string;
     prefix?: string;
     approver?: string;
     supersedes?: string;
+    lockToken?: string;
     mixPath?: string;
     direction?: string;
     depth?: string;
@@ -346,6 +349,7 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--candidate': 'candidate',
       '--credential-file': 'credentialFile',
       '--final-path': 'finalPath',
+      '--final-sha256': 'finalSha256',
       '--dest': 'dest',
       '--op': 'op',
       '--tool': 'tool',
@@ -359,10 +363,12 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--requirement-file': 'requirementFile',
       '--approval-file': 'approvalFile',
       '--phase': 'phase',
+      '--plan-digest': 'planDigest',
       '--plan-file': 'planFile',
       '--prefix': 'prefix',
       '--approver': 'approver',
       '--supersedes': 'supersedes',
+      '--lock-token': 'lockToken',
       '--mix-path': 'mixPath',
       '--direction': 'direction',
       '--depth': 'depth',
@@ -865,35 +871,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         return {
           exitCode: 0,
           stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.attempt.worktreePath}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'task-init') {
-        const projectId = requireFlag(parsed.flags.project, '--project');
-        const issueRef = requireFlag(parsed.flags.issue, '--issue');
-        const requestCommentId = requireFlag(parsed.flags.request, '--request');
-        const taskId = requireFlag(parsed.flags.task, '--task');
-        const owner = requireFlag(parsed.flags.to, '--to');
-        const step = requireFlag(parsed.flags.stage, '--stage');
-        const headSha = requireFlag(parsed.flags.at, '--at');
-        const generation = readGeneration(homeDir, projectId);
-        const task = createOrGetRemixTask({
-          homeDir,
-          projectId,
-          issueRef,
-          requestCommentId,
-          taskId,
-          owner,
-          step,
-          generation,
-          headSha,
-          ...(parsed.flags.attempt ? { attemptId: parsed.flags.attempt } : {}),
-          ...(parsed.flags.planFile ? { planId: parsed.flags.planFile } : {}),
-          ...(parsed.flags.change ? { changeId: parsed.flags.change } : {}),
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(task) : `${task.taskId}\n`,
           stderr: '',
         };
       }
@@ -1443,11 +1420,11 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           repoDir: repo,
           candidateId: requireFlag(parsed.flags.candidate, '--candidate'),
           attemptId: requireFlag(parsed.flags.attempt, '--attempt'),
-          planDigest: requireFlag(parsed.flags.planFile, '--plan-file'),
+          planDigest: requireFlag(parsed.flags.planDigest ?? parsed.flags.planFile, '--plan-digest'),
           resultId: requireFlag(parsed.flags.remixResult, '--remix-result'),
           snapshotSha: requireFlag(parsed.flags.at, '--at'),
           finalPath: requireFlag(parsed.flags.finalPath, '--final-path'),
-          finalSha256: requireFlag(parsed.flags.authorization, '--authorization'),
+          finalSha256: requireFlag(parsed.flags.finalSha256 ?? parsed.flags.authorization, '--final-sha256'),
           changeId: requireFlag(parsed.flags.change, '--change'),
         });
         return {
@@ -1492,7 +1469,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       }
       if (parsed.subcommand === 'lock-takeover') {
         const projectId = requireFlag(parsed.flags.project, '--project');
-        const expectedToken = requireFlag(parsed.flags.receipt, '--receipt');
+        const expectedToken = requireFlag(parsed.flags.lockToken ?? parsed.flags.receipt, '--lock-token');
         const newOwner = requireFlag(parsed.flags.to, '--to');
         const lock = takeoverWriteLock(homeDir, projectId, expectedToken, newOwner);
         return {

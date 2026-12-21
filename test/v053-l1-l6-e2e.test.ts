@@ -58,7 +58,7 @@ test('v0.5.3 L1-L2 CLI-only E2E: task-init -> status -> op -> handoff -> accept 
     assert.equal((JSON.parse(c1.stdout) as { code: string }).code, 'C1');
 
     const cand = await runCli(
-      ['remix', 'candidate-create', '--repo', repoDir, '--candidate', 'C1', '--attempt', 'att-1', '--plan-file', 'p'.repeat(64), '--remix-result', 'res-1', '--at', sha, '--final-path', 'exports/final.mp4', '--authorization', 'f'.repeat(64), '--change', 'chg-1', '--json'],
+      ['remix', 'candidate-create', '--repo', repoDir, '--candidate', 'C1', '--attempt', 'att-1', '--plan-digest', 'p'.repeat(64), '--remix-result', 'res-1', '--at', sha, '--final-path', 'exports/final.mp4', '--final-sha256', 'f'.repeat(64), '--change', 'chg-1', '--json'],
       { env },
     );
     assert.equal(cand.exitCode, 0);
