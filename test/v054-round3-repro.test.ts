@@ -42,6 +42,41 @@ function setupDirectProject(options?: {
   const finalSha256 = crypto.createHash('sha256').update(finalBytes).digest('hex');
   fs.writeFileSync(path.join(repoDir, finalRel), finalBytes);
 
+  // Add a minimal valid stage record covering exports/final.mp4 so coverage passes
+  const stageDir = path.join(repoDir, 'videoflow', 'stages');
+  fs.mkdirSync(stageDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(stageDir, 'run-publish.json'),
+    JSON.stringify({
+      format: 1,
+      projectId: 'proj-r3',
+      pipeline: 'default',
+      changeId: 'chg-r3',
+      attemptId: 'att-r3',
+      taskId: 'task-r3',
+      archiveTaskId: 'arch-publish',
+      stage: 'publish',
+      runId: 'run-publish',
+      retryCount: 0,
+      baseSha: '0'.repeat(40),
+      events: [
+        {
+          eventId: 'evt-r3-1',
+          action: 'generate',
+          path: finalRel,
+          content: {
+            storage: 'lfs',
+            oid: `sha256:${finalSha256}`,
+            bytes: finalBytes.length,
+          },
+          inputs: [],
+          evidence: ['receipt:evt-r3-1'],
+        },
+      ],
+    }),
+    'utf8',
+  );
+
   fs.writeFileSync(
     path.join(repoDir, 'decision_log.json'),
     JSON.stringify({ decisions: [{ category: 'approval_policy', selected: 'preauth' }] }),
@@ -218,3 +253,42 @@ test(
     }
   },
 );
+
+test('R3-4: rerunning vf pipeline prepare after commit fails with BASE_DRIFT', async () => {
+  const p = setupDirectProject();
+  try {
+    const specPath = path.join(p.root, 'handoff.json');
+    fs.writeFileSync(
+      specPath,
+      JSON.stringify({
+        format: 1,
+        projectId: 'proj-r3',
+        issue: 'ISSUE-118',
+        taskId: 'task-r3',
+        attemptId: 'att-r3',
+        changeId: 'chg-r3',
+        authorizationId: 'auth-001',
+        seq: 1,
+        baseSha: p.baseSha,
+        finalPath: p.finalRel,
+        stages: [
+          { stage: 'publish', runId: 'run-r3-prep', files: [{ path: p.finalRel, sha256: p.finalSha256 }] },
+        ],
+      }),
+      'utf8',
+    );
+    // Simulate HEAD having moved after the first prepare/archive commit
+    fs.writeFileSync(path.join(p.repoDir, 'videoflow', 'stages', 'after-first.txt'), 'moved\n', 'utf8');
+    execFileSync('git', ['add', 'videoflow/stages/after-first.txt'], { cwd: p.repoDir });
+    execFileSync('git', ['commit', '-m', 'simulated prepare archive commit'], { cwd: p.repoDir });
+
+    const env = { ...process.env, VIDEOFLOW_HOME: p.homeDir };
+    const rerun = await runCli(
+      ['pipeline', 'prepare', '--repo', p.repoDir, '--project', 'proj-r3', '--file', specPath, '--json'],
+      { env },
+    );
+    assert.equal(rerun.exitCode, 0, rerun.stderr);
+  } finally {
+    fs.rmSync(p.root, { recursive: true, force: true });
+  }
+});
