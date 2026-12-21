@@ -472,9 +472,19 @@ export function planRemix(options: {
           let sourceSceneStart: number | undefined;
           const srcCuts = (srcEd?.data.cuts ?? []) as Array<Record<string, unknown>>;
           if (Array.isArray(srcCuts) && srcCuts.length > 0) {
+            const srcScenes = (Array.isArray(srcSp?.data.scenes) ? srcSp.data.scenes : []) as Array<Record<string, unknown>>;
             let acc = 0;
-            for (const c of srcCuts) {
-              const sid = typeof c.scene_id === 'string' ? c.scene_id : undefined;
+            for (let ci = 0; ci < srcCuts.length; ci += 1) {
+              const c = srcCuts[ci]!;
+              const mappedScene = srcScenes[ci];
+              const sid =
+                typeof c.scene_id === 'string'
+                  ? c.scene_id
+                  : typeof mappedScene?.scene_id === 'string'
+                    ? mappedScene.scene_id
+                    : typeof mappedScene?.id === 'string'
+                      ? mappedScene.id
+                      : undefined;
               if (typeof c.start_seconds === 'number') {
                 if (sid === seg.sceneId) {
                   sourceSceneStart = c.start_seconds;
@@ -490,6 +500,14 @@ export function planRemix(options: {
             }
           }
           if (sourceSceneStart === undefined) {
+            if (Array.isArray(srcCuts) && srcCuts.length > 0) {
+              blockers.push({
+                code: 'SCENE_START_UNKNOWN',
+                target: `${dedupeKey}:${seg.sceneId}`,
+                message: `Cannot determine source scene start for ${seg.sceneId} from narration source cuts`,
+              });
+              continue;
+            }
             sourceSceneStart = seg.startSeconds ?? 0;
             for (const other of resolvedSegs) {
               if (other.sceneId === seg.sceneId && typeof other.startSeconds === 'number' && other.startSeconds < sourceSceneStart) {
