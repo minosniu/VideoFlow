@@ -72,6 +72,21 @@ function resolveReleaseRemixRef(
   env?: NodeJS.ProcessEnv,
 ): ReleaseRemixRef | undefined {
   const tree = listTree(repoDir, snapshotSha, env);
+  if (remixResultId) {
+    const matched = tree.find(
+      (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${remixResultId}.json`),
+    );
+    if (matched) {
+      assertRemixOwnershipMatchesAttempt({
+        repoDir,
+        snapshotSha,
+        attemptId,
+        resultPath: matched,
+        snapshotTree: tree,
+        ...(env ? { env } : {}),
+      });
+    }
+  }
   const remixFiles = tree.filter(
     (p) => p.startsWith('videoflow/remixes/') && !p.includes('/results/') && p.endsWith('.json'),
   );
