@@ -1,13 +1,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { allocateApprovalShortCode, findApprovalCodeForDigest } from '../archive/approval.js';
 import { archiveStage } from '../archive/archive.js';
 import { verifyAuthorizationScope } from '../archive/native.js';
 import { assertReworkGate } from '../archive/rework.js';
+import { unexpectedChanges } from '../archive/scan.js';
 import { BlockedError, toErrorJson, type StructuredErrorJson } from '../errors.js';
 import { headSha } from '../git/index.js';
 import { assertFullCoverage } from '../relations/coverage.js';
+import { restoreCheck } from '../release/restore.js';
+import { recordRemixResult } from '../remix/result.js';
 import { readTaskRecord } from '../state/index.js';
 import { readRemixTask } from '../state/remix-task.js';
 import { loadAndValidateHandoffSpec, type HandoffSpec } from './spec.js';
@@ -104,11 +108,59 @@ export function runPipelinePrepare(options: {
     completed.push(`archive:${stageEntry.stage}`);
   }
 
+  // B5: Record remix result into the snapshot when supplied in handoff spec
+  if (spec.result) {
+    const recorded = recordRemixResult({
+      repoDir: options.repoDir,
+      homeDir: options.homeDir,
+      projectId: spec.projectId,
+      planId: spec.result.planId,
+      resultId: spec.result.resultId,
+      entries: spec.result.entries as never,
+      ...(options.env ? { env: options.env } : {}),
+    });
+    if (recorded.snapshotSha) {
+      currentBaseSha = recorded.snapshotSha;
+    }
+    completed.push('remix_result');
+  }
+
+  // B5: Verify clean worktree apart from videoflow/candidates/ and checkpoint/history metadata
+  const dirty = unexpectedChanges(options.repoDir, new Set<string>(), options.env).filter(
+    (rel) =>
+      rel !== 'decision_log.json' &&
+      rel !== 'project.json' &&
+      !(rel.startsWith('checkpoint_') && rel.endsWith('.json')) &&
+      !rel.startsWith('history/') &&
+      !rel.startsWith('videoflow/candidates/'),
+  );
+  if (dirty.length > 0) {
+    throw new BlockedError(
+      'WORKTREE_DIRTY',
+      dirty,
+      `BLOCKED WORKTREE_DIRTY: unexpected changes remain after prepare: ${dirty.join(', ')}`,
+    );
+  }
+  completed.push('clean_worktree');
+
   assertReworkGate({ repoDir: options.repoDir, changeId: spec.changeId, stage: 'release' });
   completed.push('rework_gate');
 
   const coverage = assertFullCoverage(options.repoDir, currentBaseSha, options.env);
   completed.push('coverage_gate');
+
+  const restoreDest = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-prepare-restore-'));
+  try {
+    restoreCheck({
+      repoDir: options.repoDir,
+      snapshotSha: currentBaseSha,
+      destDir: restoreDest,
+      ...(options.env ? { env: options.env } : {}),
+    });
+  } finally {
+    fs.rmSync(restoreDest, { recursive: true, force: true });
+  }
+  completed.push('restore_check');
 
   const finalAbs = path.join(options.repoDir, spec.finalPath);
   if (!fs.existsSync(finalAbs)) {
