@@ -315,6 +315,10 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
       options.env,
     );
 
+    if ((options.env ?? process.env).VF_TEST_FAULT === 'after_tag_before_created') {
+      throw new Error('INJECTED_FAULT: crashed after tag creation before writing status=created');
+    }
+
     // 6. Mark request as created AFTER tag succeeds
     writeReleaseRequest(options.homeDir, options.projectId, {
       projectId: options.projectId,
