@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 
 const CLI_BIN = path.resolve(process.cwd(), 'dist/cli.js');
@@ -48,6 +48,27 @@ describe('v0.5.7 A2: CLI vf save / show / show --ref / show --asset / show graph
 
       const statusAfter = execFileSync('git', ['status', '--porcelain'], { cwd: repoDir, encoding: 'utf8' });
       assert.equal(statusAfter, statusBefore);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks vf save when a nested videoflow/receipts/<runId>/<opId>.json has status started', () => {
+    const repoDir = initTempGitRepo();
+    try {
+      const nestedDir = path.join(repoDir, 'videoflow', 'receipts', 'run-1');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(nestedDir, 'op-1.json'),
+        JSON.stringify({ receiptId: 'r-1', status: 'started' }),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(repoDir, 'y.txt'), 'hello\n', 'utf8');
+      const res = spawnSync('node', [CLI_BIN, 'save', '--repo', repoDir, '--paths', 'y.txt'], {
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 28);
+      assert.match(res.stderr, /RECEIPT_UNSETTLED/);
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }

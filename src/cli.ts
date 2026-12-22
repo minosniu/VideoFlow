@@ -579,13 +579,21 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const checkReceipts = () => {
           const receiptsDir = path.join(repoDir, 'videoflow', 'receipts');
           if (!fs.existsSync(receiptsDir)) return;
-          for (const entry of fs.readdirSync(receiptsDir)) {
-            if (!entry.endsWith('.json')) continue;
-            const raw = fs.readFileSync(path.join(receiptsDir, entry), 'utf8');
+          const walkJson = (dir: string): string[] => {
+            const out: string[] = [];
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) out.push(...walkJson(full));
+              else if (entry.name.endsWith('.json')) out.push(full);
+            }
+            return out;
+          };
+          for (const file of walkJson(receiptsDir)) {
+            const raw = fs.readFileSync(file, 'utf8');
             const parsedReceipt = JSON.parse(raw) as { status?: string; state?: string; receiptId?: string };
             if (parsedReceipt.status === 'started' || parsedReceipt.state === 'started') {
               throw new VideoFlowError(
-                `BLOCKED RECEIPT_UNSETTLED: receipt ${parsedReceipt.receiptId ?? entry} is still open (started); run vf receipt end first`,
+                `BLOCKED RECEIPT_UNSETTLED: receipt ${parsedReceipt.receiptId ?? path.relative(receiptsDir, file)} is still open (started); run vf receipt end first`,
                 EXIT_CODE.BLOCKED,
                 'BLOCKED',
               );
