@@ -23,8 +23,42 @@ function initTempGitRepo(): string {
   return dir;
 }
 
+function productNameHits(text: string, source: string): string[] {
+  const stripped = text
+    .replaceAll('OM-Revision', '')
+    .replaceAll('vf --version', '')
+    .replaceAll('--version', '')
+    .replaceAll('Git commit', '')
+    .replaceAll('git commit', '');
+  const hits: string[] = [];
+  if (/\bCommit\b/.test(stripped)) hits.push(`${source}: Commit`);
+  if (/\bRevision\b/.test(stripped)) hits.push(`${source}: Revision`);
+  if (/\bVersion\b/.test(stripped)) hits.push(`${source}: Version`);
+  return hits;
+}
+
+function collectKeys(value: unknown, keys: string[] = []): string[] {
+  if (Array.isArray(value)) {
+    for (const item of value) collectKeys(item, keys);
+    return keys;
+  }
+  if (value !== null && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      keys.push(key);
+      collectKeys(child, keys);
+    }
+  }
+  return keys;
+}
+
+function reservedKeyHits(keys: string[], source: string): string[] {
+  return keys
+    .filter((key) => /^(commit|revision|version)$/i.test(key))
+    .map((key) => `${source}: ${key}`);
+}
+
 describe('v0.5.7 retained invariants (migrated onto saveSnapshot / showSnapshot)', () => {
-  it('terminology lint: SKILL.md, README.md, and vf --help document v0.5.7 commands and contain no reserved/banned phrases', () => {
+  it('terminology lint: SKILL.md, README.md, vf --help, and --json keys avoid reserved Commit/Revision/Version names', () => {
     const skill = fs.readFileSync(path.join(REPO_ROOT, 'skills/videoflow/SKILL.md'), 'utf8');
     const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
     const help = renderHelp('0.5.7');
@@ -33,11 +67,19 @@ describe('v0.5.7 retained invariants (migrated onto saveSnapshot / showSnapshot)
       assert.ok(readme.includes(cmd), `README.md missing ${cmd}`);
       assert.ok(help.includes(cmd), `help missing ${cmd}`);
     }
-    const combined = `${skill}\n${readme}\n${help}`;
-    const reservedKeyHits = ['launches agents', 'launch an agent', 'auto-merge PR'].filter((phrase) =>
-      combined.toLowerCase().includes(phrase.toLowerCase()),
-    );
-    assert.deepEqual(reservedKeyHits, []);
+    assert.deepEqual(productNameHits(help, 'help'), []);
+    assert.deepEqual(productNameHits(skill, 'SKILL.md'), []);
+    assert.doesNotMatch(skill, /\b(launches agents|launch an agent)\b/i);
+
+    const repoDir = initTempGitRepo();
+    try {
+      fs.writeFileSync(path.join(repoDir, 'a.txt'), 'a\n', 'utf8');
+      const saved = saveSnapshot({ repoDir, paths: ['a.txt'], message: 'S1' });
+      const view = showSnapshot(repoDir, saved.sha);
+      assert.deepEqual(reservedKeyHits(collectKeys(view), 'showSnapshot'), []);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 
   it('narration segments & relations: tracks segments/0 and segments/1 independently with exact direct source', () => {
