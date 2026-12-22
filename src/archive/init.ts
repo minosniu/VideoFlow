@@ -159,7 +159,3 @@ export function initProject(options: ProjectInitOptions): ProjectInitResult {
     generation: 1,
   };
 }
-
-export function readHead(repoDir: string, env?: NodeJS.ProcessEnv): string {
-  return headSha(repoDir, env);
-}

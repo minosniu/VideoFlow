@@ -47,10 +47,10 @@ import {
   buildReleaseGraph,
   formatReleaseGraphDiagnostics,
   formatReleaseGraphMermaid,
-} from './relations/release-graph.js';
+} from './edit/graph.js';
+import { showRevision } from './edit/show.js';
 import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
 import { listSnapshots, resolveParentSha } from './git/snapshots.js';
-import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
 import { switchWorkspace } from './workspaces/switch.js';
 import {
   allocateApprovalShortCode,
@@ -1199,52 +1199,36 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       };
     }
 
+    if (parsed.command === 'show') {
+      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      const target = parsed.subcommand ?? 'HEAD';
+      if (target === 'graph') {
+        const projectId = requireFlag(parsed.flags.project, '--project');
+        const graph = buildReleaseGraph({ repoDir: repo, projectId, env });
+        const stderr = formatReleaseGraphDiagnostics(graph);
+        if (parsed.flags.json) {
+          return { exitCode: 0, stdout: printJson(graph), stderr };
+        }
+        return { exitCode: 0, stdout: formatReleaseGraphMermaid(graph), stderr };
+      }
+      const result = showRevision(repo, target, env);
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json
+          ? printJson(result)
+          : `${result.rev} ${result.sha} (${result.items.length} items)\n`,
+        stderr: '',
+      };
+    }
+
     if (parsed.command === 'snapshots') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-      const result = parsed.flags.project
-        ? loadDerivedSnapshots({
-            homeDir,
-            repoDir: repo,
-            projectId: parsed.flags.project,
-            env,
-          })
-        : listSnapshots(repo, env);
+      const result = listSnapshots(repo, env);
       return {
         exitCode: 0,
         stdout: parsed.flags.json ? printJson(result) : `${result.snapshots.length}\n`,
         stderr: '',
       };
-    }
-
-    if (parsed.command === 'index') {
-      const projectId = requireFlag(parsed.flags.project, '--project');
-      if (parsed.subcommand === 'rebuild') {
-        const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-        const info = rebuildDerivedIndex({
-          homeDir,
-          repoDir: repo,
-          projectId,
-          env,
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(info) : `${info.backend}:${info.snapshotCount}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'drop') {
-        const dropped = dropDerivedIndex(homeDir, projectId);
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(dropped) : `${dropped.removed.length}\n`,
-          stderr: '',
-        };
-      }
-      throw new VideoFlowError(
-        `Unknown index subcommand "${parsed.subcommand ?? ''}". Use rebuild or drop.`,
-        EXIT_CODE.VALIDATION,
-        'VALIDATION',
-      );
     }
 
     if (parsed.command === 'switch') {

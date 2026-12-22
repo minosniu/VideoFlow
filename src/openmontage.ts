@@ -166,25 +166,6 @@ export function resolveOpenMontageProjectsDir(
   return resolved;
 }
 
-export function buildOpenMontageEnv(
-  openmontageDir: string,
-  projectDir: string,
-  baseEnv: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...baseEnv };
-  const absOm = path.resolve(openmontageDir);
-  const absProject = path.resolve(projectDir);
-  env.OPENMONTAGE_DIR = absOm;
-  env.VIDEOFLOW_PROJECT_DIR = absProject;
-
-  const venvBin = path.join(absOm, '.venv', 'bin');
-  if (fs.existsSync(venvBin)) {
-    const currentPath = env.PATH ?? '';
-    env.PATH = currentPath.length > 0 ? `${venvBin}${path.delimiter}${currentPath}` : venvBin;
-  }
-  return env;
-}
-
 export function resolveOpenMontagePython(
   openmontageDir: string,
   pathEnv?: string,
@@ -387,35 +368,6 @@ function runPythonSnippet(
   };
 }
 
-export function detectSelectedRenderer(
-  projectDir: string,
-): 'remotion' | 'hyperframes' | 'ffmpeg' | undefined {
-  for (const rel of ['artifacts/edit_decisions.json', 'artifacts/proposal_packet.json']) {
-    const abs = path.join(projectDir, rel);
-    if (!fs.existsSync(abs)) {
-      continue;
-    }
-    try {
-      const parsed = JSON.parse(fs.readFileSync(abs, 'utf8')) as unknown;
-      if (!isRecord(parsed)) {
-        continue;
-      }
-      const rt =
-        typeof parsed.render_runtime === 'string'
-          ? parsed.render_runtime
-          : isRecord(parsed.production_plan) && typeof parsed.production_plan.render_runtime === 'string'
-            ? parsed.production_plan.render_runtime
-            : undefined;
-      if (rt === 'remotion' || rt === 'hyperframes' || rt === 'ffmpeg') {
-        return rt;
-      }
-    } catch {
-      // ignore unreadable file
-    }
-  }
-  return undefined;
-}
-
 function findGitLfs(pathEnv: string): string | null {
   const direct = findExecutable('git-lfs', pathEnv);
   if (direct) {
@@ -584,23 +536,6 @@ export function runOpenMontagePreflight(
   };
 }
 
-export function computeFilesDigest(projectDir: string, relPaths: readonly string[]): string {
-  const hash = createHash('sha256');
-  const sorted = [...relPaths].sort();
-  for (const rel of sorted) {
-    const abs = path.join(projectDir, rel);
-    hash.update(rel);
-    hash.update('\0');
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-      hash.update(fs.readFileSync(abs));
-    } else {
-      hash.update('<missing>');
-    }
-    hash.update('\0');
-  }
-  return `sha256:${hash.digest('hex')}`;
-}
-
 export function validateJsonObjectAgainstSchema(
   openmontageDir: string,
   pythonBin: string,
@@ -678,22 +613,6 @@ export function validateJsonAgainstSchema(
   );
 }
 
-export function assertCheckpointProjectPath(
-  projectsDir: string,
-  projectId: string,
-  projectDir: string,
-): void {
-  const expected = fs.realpathSync(projectDir);
-  const candidate = fs.realpathSync(path.join(projectsDir, projectId));
-  if (expected !== candidate) {
-    throw new VideoFlowError(
-      `OpenMontage checkpoint path mismatch: realpath(${path.join(projectsDir, projectId)})=${candidate} != realpath(${projectDir})=${expected}`,
-      4,
-      'VALIDATION',
-    );
-  }
-}
-
 export function readNativeCheckpoint(
   projectDir: string,
   nativeStage: string,
@@ -708,128 +627,4 @@ export function readNativeCheckpoint(
   } catch {
     return null;
   }
-}
-
-function isPassingReviewObject(review: unknown): boolean {
-  if (!isRecord(review)) {
-    return false;
-  }
-  if (review.passed === true) {
-    return true;
-  }
-  if (typeof review.status === 'string') {
-    const s = review.status.toLowerCase();
-    return s === 'pass' || s === 'passed' || s === 'approved';
-  }
-  if (typeof review.verdict === 'string') {
-    const v = review.verdict.toLowerCase();
-    return v === 'pass' || v === 'passed' || v === 'approved';
-  }
-  return false;
-}
-
-export function validateProposalCheckpointRecord(
-  cp: Record<string, unknown> | null,
-  projectId: string,
-  opts?: { allowCompletedApproved?: boolean },
-): { ok: boolean; error?: string } {
-  if (!cp) {
-    return {
-      ok: false,
-      error: 'Stage "proposal" is missing checkpoint_proposal.json with passing review.',
-    };
-  }
-  if (cp.stage !== 'proposal') {
-    return {
-      ok: false,
-      error: `checkpoint_proposal.json stage mismatch: expected "proposal", got "${String(cp.stage ?? '')}".`,
-    };
-  }
-  if (cp.project_id !== projectId) {
-    return {
-      ok: false,
-      error: `checkpoint_proposal.json project_id mismatch: expected "${projectId}", got "${String(cp.project_id ?? '')}".`,
-    };
-  }
-  if (cp.pipeline_type !== undefined && cp.pipeline_type !== SUPPORTED_OPENMONTAGE_PIPELINE) {
-    return {
-      ok: false,
-      error: `checkpoint_proposal.json pipeline_type mismatch: expected "${SUPPORTED_OPENMONTAGE_PIPELINE}", got "${String(cp.pipeline_type)}".`,
-    };
-  }
-  const status = typeof cp.status === 'string' ? cp.status : '';
-  if (opts?.allowCompletedApproved) {
-    if (status !== 'completed' || cp.human_approved !== true) {
-      return {
-        ok: false,
-        error: `checkpoint_proposal.json must be completed with human_approved=true after approval (got status="${status}", human_approved=${String(cp.human_approved)}).`,
-      };
-    }
-  } else if (status !== 'awaiting_human') {
-    return {
-      ok: false,
-      error: `checkpoint_proposal.json must have status="awaiting_human" before approval (got "${status || '(missing)'}").`,
-    };
-  }
-  if (!isPassingReviewObject(cp.review)) {
-    return {
-      ok: false,
-      error: 'Stage "proposal" checkpoint review did not pass.',
-    };
-  }
-  return { ok: true };
-}
-
-export function computeEffectiveProposalCost(costEstimate: Record<string, unknown> | null): {
-  effectiveCost: number;
-  requiresBudgetAuth: boolean;
-} {
-  if (!costEstimate) {
-    return { effectiveCost: 0, requiresBudgetAuth: false };
-  }
-  const total =
-    typeof costEstimate.total_estimated_usd === 'number' &&
-    Number.isFinite(costEstimate.total_estimated_usd)
-      ? Math.max(0, costEstimate.total_estimated_usd)
-      : 0;
-  let lineSum = 0;
-  if (Array.isArray(costEstimate.line_items)) {
-    for (const item of costEstimate.line_items) {
-      if (
-        isRecord(item) &&
-        typeof item.estimated_usd === 'number' &&
-        Number.isFinite(item.estimated_usd)
-      ) {
-        lineSum += Math.max(0, item.estimated_usd);
-      }
-    }
-  }
-  const effectiveCost = Math.max(total, lineSum);
-  const verdict = typeof costEstimate.budget_verdict === 'string' ? costEstimate.budget_verdict : '';
-  const verdictRequiresAuth =
-    verdict.length > 0 && verdict !== 'within_budget' && verdict !== 'no_budget_set';
-  return {
-    effectiveCost,
-    requiresBudgetAuth: effectiveCost > 0 || verdictRequiresAuth,
-  };
-}
-
-export function loadCanonicalStageArtifacts(
-  projectDir: string,
-  nativeStage: string,
-): Record<string, string> {
-  const mapping = ANIMATED_EXPLAINER_STAGE_MAP.find((item) => item.nativeStage === nativeStage);
-  const artifacts: Record<string, string> = {};
-  if (!mapping) {
-    return artifacts;
-  }
-  for (const key of mapping.producesKeys) {
-    const rel =
-      key === 'decision_log' ? 'decision_log.json' : `artifacts/${key}.json`;
-    const abs = path.join(projectDir, rel);
-    if (fs.existsSync(abs)) {
-      artifacts[key] = abs;
-    }
-  }
-  return artifacts;
 }
