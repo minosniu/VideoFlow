@@ -235,28 +235,6 @@ export function readTagObject(
   return { objectId: oid, targetSha, tagName, body };
 }
 
-export function readTag(
-  repoDir: string,
-  tag: string,
-  env?: NodeJS.ProcessEnv,
-): { objectId: string; targetSha: string; body: string } | null {
-  const exists = runGit(['rev-parse', '-q', '--verify', `refs/tags/${tag}`], {
-    cwd: repoDir,
-    env,
-    allowFail: true,
-  });
-  if (exists.status !== 0) {
-    return null;
-  }
-  const objectId = exists.stdout.trim();
-  const targetSha = gitStdout(['rev-parse', `${tag}^{commit}`], { cwd: repoDir, env });
-  const body = runGit(['tag', '-l', '--format=%(contents)', tag], {
-    cwd: repoDir,
-    env,
-  }).stdout;
-  return { objectId, targetSha, body };
-}
-
 export function findCommitIntroducing(
   repoDir: string,
   relPath: string,

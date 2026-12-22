@@ -7,7 +7,12 @@ import { archiveStage } from '../src/archive/archive.js';
 import { beginChange } from '../src/archive/change.js';
 import { assertReworkGate } from '../src/archive/rework.js';
 import { BlockedError, ConflictError } from '../src/errors.js';
-import { commitSnapshot, createAnnotatedTag, forEachRef, headSha, prepareRepo, readTag, stagePaths } from '../src/git/repo.js';
+import { commitSnapshot, createAnnotatedTag, forEachRef, headSha, prepareRepo, readTagObject, resolveTagOid, stagePaths } from '../src/git/repo.js';
+
+function readTag(repoDir: string, tag: string) {
+  const oid = resolveTagOid(repoDir, tag);
+  return oid ? readTagObject(repoDir, oid, tag) : null;
+}
 import { sha256File } from '../src/git/index.js';
 import { createRelease } from '../src/release/release.js';
 import { restoreRelease } from '../src/release/restore.js';

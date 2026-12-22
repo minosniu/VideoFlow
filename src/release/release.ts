@@ -4,14 +4,31 @@ import path from 'node:path';
 import { validateReleaseBody } from '../contract/index.js';
 import type { ReleaseApproval, ReleaseBody, ReleaseRemixRef } from '../contract/types.js';
 import { BlockedError, ConflictError, VideoFlowError } from '../errors.js';
-import { listTree, readTagObject, showFileAt } from '../git/repo.js';
+import { listTree, readTagObject, resolveTagOid, showFileAt } from '../git/repo.js';
 import {
   createAnnotatedTag,
   headSha,
   listTags,
-  readTag,
   sha256File,
 } from '../git/index.js';
+
+function readVerifiedTag(
+  repoDir: string,
+  tag: string,
+  env?: NodeJS.ProcessEnv,
+): { objectId: string; targetSha: string; body: string } | null {
+  const oid = resolveTagOid(repoDir, tag, env);
+  if (oid === null) return null;
+  const obj = readTagObject(repoDir, oid, tag, env);
+  if (obj === null) {
+    throw new BlockedError(
+      'TAG_CORRUPT',
+      [tag],
+      `BLOCKED TAG_CORRUPT: annotated tag ${tag} (${oid}) is corrupt or unreadable`,
+    );
+  }
+  return { objectId: obj.objectId, targetSha: obj.targetSha, body: obj.body };
+}
 import { assertReleaseId } from '../contract/ids.js';
 import {
   acquireWriteLock,
@@ -201,7 +218,7 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
     // 1. Idempotency check FIRST (before HEAD==sha), using persisted request record
     const existingReq = readReleaseRequest(options.homeDir, options.projectId, options.requestId);
     if (existingReq !== null) {
-      const tag = readTag(options.repoDir, existingReq.releaseId, options.env);
+      const tag = readVerifiedTag(options.repoDir, existingReq.releaseId, options.env);
       if (tag !== null) {
         const body = parseTagBody(tag.body);
         if (existingReq.status !== 'created') {
@@ -240,7 +257,7 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
     }
 
     // 3. Check if explicit tag is already taken by a different request
-    const existingTag = readTag(options.repoDir, releaseId, options.env);
+    const existingTag = readVerifiedTag(options.repoDir, releaseId, options.env);
     if (existingTag !== null) {
       const body = parseTagBody(existingTag.body);
       if (body.requestId === options.requestId && body.snapshotSha === options.snapshotSha) {
@@ -448,7 +465,7 @@ export function verifyRelease(options: {
   releaseId: string;
   env?: NodeJS.ProcessEnv;
 }): ReleaseResult {
-  const tag = readTag(options.repoDir, options.releaseId, options.env);
+  const tag = readVerifiedTag(options.repoDir, options.releaseId, options.env);
   if (tag === null) {
     throw new BlockedError(
       'RELEASE_MISSING',

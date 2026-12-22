@@ -5,7 +5,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { archiveStage } from '../src/archive/archive.js';
 import { BlockedError } from '../src/errors.js';
-import { commitSnapshot, createAnnotatedTag, forEachRef, headSha, isAncestor, prepareRepo, readTag, stagePaths } from '../src/git/repo.js';
+import { commitSnapshot, createAnnotatedTag, forEachRef, headSha, isAncestor, prepareRepo, readTagObject, resolveTagOid, stagePaths } from '../src/git/repo.js';
+
+function readTag(repoDir: string, tag: string) {
+  const oid = resolveTagOid(repoDir, tag);
+  return oid ? readTagObject(repoDir, oid, tag) : null;
+}
 import { parseLfsPointer, sha256File, showFileAt } from '../src/git/index.js';
 import { beginChange } from '../src/archive/change.js';
 import { createRelease } from '../src/release/release.js';
