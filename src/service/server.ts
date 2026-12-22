@@ -17,6 +17,7 @@ import {
   formatReleaseGraphMermaid,
   resolveCurrentView,
 } from '../relations/release-graph.js';
+import { applyPickRemix, planPickRemix, type PickSelection } from '../remix/pick-plan.js';
 import { applyRemix, confirmRemix, planRemix, traceRemixSource, type RemixIntent, type RemixPlan } from '../remix/index.js';
 import { startAttempt } from '../workspaces/attempt.js';
 import { readActiveWorkspace, SwitchCommittedLogError, switchToRelease, switchWorkspace } from '../workspaces/switch.js';
@@ -326,8 +327,13 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/plan') {
-        const intent = (await readJsonBody(req)) as RemixIntent;
-        sendJson(res, 200, planRemix({ repoDir, homeDir, intent, env }));
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        if (Array.isArray(body.selections) && body.format === undefined) {
+          const baseRef = String(body.baseRef ?? 'HEAD');
+          sendJson(res, 200, planPickRemix(repoDir, baseRef, body.selections as PickSelection[], env));
+          return;
+        }
+        sendJson(res, 200, planRemix({ repoDir, homeDir, intent: body as unknown as RemixIntent, env }));
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/confirm') {
@@ -370,8 +376,23 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/apply') {
-        const body = (await readJsonBody(req)) as { plan: RemixPlan; requestId: string };
-        sendJson(res, 200, applyRemix({ homeDir, repoDir, plan: body.plan, requestId: body.requestId, env }));
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        if (Array.isArray(body.selections) && body.format === undefined) {
+          const baseRef = String(body.baseRef ?? 'HEAD');
+          const expectedPlanDigest =
+            typeof body.expectedPlanDigest === 'string' ? body.expectedPlanDigest : undefined;
+          sendJson(
+            res,
+            200,
+            applyPickRemix(repoDir, baseRef, body.selections as PickSelection[], {
+              ...(expectedPlanDigest ? { expectedPlanDigest } : {}),
+              env,
+            }),
+          );
+          return;
+        }
+        const legacy = body as unknown as { plan: RemixPlan; requestId: string };
+        sendJson(res, 200, applyRemix({ homeDir, repoDir, plan: legacy.plan, requestId: legacy.requestId, env }));
         return;
       }
       if (req.method === 'GET' && (url.pathname === '/gui/release-popover.js' || url.pathname === '/gui/vendor/mermaid.min.js')) {
