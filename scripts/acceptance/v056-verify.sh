@@ -10,16 +10,20 @@ set -euo pipefail
 
 VF_CLI="${VF_CLI:-node dist/cli.js}"
 
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
 BEFORE_BRANCH="$(git -C "$REPO" branch --show-current)"
 BEFORE_HEAD="$(git -C "$REPO" rev-parse HEAD)"
 BEFORE_STATUS="$(git -C "$REPO" status --short)"
 BEFORE_REFS="$(git -C "$REPO" show-ref)"
-BEFORE_MERMAID="$(${VF_CLI} releases --repo "$REPO" --project "$PROJECT_ID" --mermaid)"
+${VF_CLI} releases --repo "$REPO" --project "$PROJECT_ID" --mermaid > "$TMP_DIR/before.mmd"
 
 GRAPH_JSON="$(curl -fsS "${VF_URL}/api/releases/graph")"
 node -e '
+const fs = require("fs");
 const g = JSON.parse(process.argv[1]);
-const cliMermaid = process.argv[2];
+const cliMermaid = fs.readFileSync(process.argv[2], "utf8");
 if (!Array.isArray(g.nodes) || g.nodes.length !== 5) {
   throw new Error(`expected 5 nodes, got ${g.nodes?.length}`);
 }
@@ -32,7 +36,7 @@ if (g.mermaid !== cliMermaid) {
   throw new Error("API mermaid output is not byte-identical to vf releases --mermaid");
 }
 console.log(`graph ok: nodes=${g.nodes.length} solid=${solid} dashed=${dashed}`);
-' "$GRAPH_JSON" "$BEFORE_MERMAID"
+' "$GRAPH_JSON" "$TMP_DIR/before.mmd"
 
 V2_SHA="$(git -C "$REPO" rev-parse 'V2^{commit}')"
 V5_SHA="$(git -C "$REPO" rev-parse 'V5^{commit}')"
@@ -94,7 +98,7 @@ test "$(git -C "$REPO" branch --show-current)" = "$BEFORE_BRANCH"
 test "$(git -C "$REPO" rev-parse HEAD)" = "$BEFORE_HEAD"
 test "$(git -C "$REPO" status --short)" = "$BEFORE_STATUS"
 test "$(git -C "$REPO" show-ref)" = "$BEFORE_REFS"
-AFTER_MERMAID="$(${VF_CLI} releases --repo "$REPO" --project "$PROJECT_ID" --mermaid)"
-test "$AFTER_MERMAID" = "$BEFORE_MERMAID"
+${VF_CLI} releases --repo "$REPO" --project "$PROJECT_ID" --mermaid > "$TMP_DIR/after.mmd"
+cmp -s "$TMP_DIR/before.mmd" "$TMP_DIR/after.mmd"
 
 echo "ALL v0.5.6 API ACCEPTANCE CHECKS PASSED"
