@@ -531,6 +531,112 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       }
     }
 
+    if (argv[0] === 'save' || argv[0] === 'show' || argv[0] === 'publish') {
+      const cmd = argv[0];
+      const wantsJson = argv.includes('--json');
+      const readArgFlag = (name: string): string | undefined => {
+        const idx = argv.indexOf(`--${name}`);
+        if (idx >= 0 && idx + 1 < argv.length) return argv[idx + 1];
+        const prefix = `--${name}=`;
+        const hit = argv.find((a) => a.startsWith(prefix));
+        return hit ? hit.slice(prefix.length) : undefined;
+      };
+      const positionalArgs: string[] = [];
+      for (let i = 1; i < argv.length; i += 1) {
+        const a = argv[i]!;
+        if (a === '--json') continue;
+        if (a.startsWith('--')) {
+          if (!a.includes('=') && i + 1 < argv.length && !argv[i + 1]!.startsWith('--')) {
+            i += 1;
+          }
+          continue;
+        }
+        positionalArgs.push(a);
+      }
+
+      if (cmd === 'save') {
+        const repoDir = readArgFlag('repo') ?? process.cwd();
+        const pathsArg = readArgFlag('paths') ?? '';
+        const paths = pathsArg
+          .split(',')
+          .map((p) => p.trim())
+          .filter(Boolean);
+        const message = readArgFlag('message');
+        const res = saveSnapshot({ repoDir, paths, ...(message ? { message } : {}) });
+        return {
+          exitCode: 0,
+          stdout: wantsJson ? printJson(res) : `${res.status}: ${res.sha}\n${res.summary}\n`,
+          stderr: '',
+        };
+      }
+
+      if (cmd === 'show') {
+        const repoDir = readArgFlag('repo') ?? process.cwd();
+        const sub = positionalArgs[0];
+        if (sub === 'graph') {
+          const graph = buildSnapshotGraph(repoDir);
+          return {
+            exitCode: 0,
+            stdout: wantsJson
+              ? printJson(graph)
+              : `nodes=${graph.nodes.length} edges=${graph.edges.length}\n`,
+            stderr: '',
+          };
+        }
+        const assetFlag = readArgFlag('asset');
+        if (assetFlag) {
+          const hist = showAssetHistory(repoDir, assetFlag);
+          return {
+            exitCode: 0,
+            stdout: wantsJson
+              ? printJson(hist)
+              : `asset=${hist.asset} rows=${hist.rows.length} refs=${hist.coverage.refsScanned.length}\n`,
+            stderr: '',
+          };
+        }
+        const ref = sub ?? readArgFlag('ref') ?? 'HEAD';
+        // Preserve legacy `vf show releases` / `vf show attempts` / `vf show history` fallthrough
+        if (sub !== 'releases' && sub !== 'attempts' && sub !== 'history') {
+          const view = showSnapshot(repoDir, ref);
+          return {
+            exitCode: 0,
+            stdout: wantsJson
+              ? printJson(view)
+              : `snapshot=${view.sha} assets=${view.allAssets.length} sources=${view.directSources.length}\n`,
+            stderr: '',
+          };
+        }
+      }
+
+      if (cmd === 'publish') {
+        const repoDir = readArgFlag('repo') ?? process.cwd();
+        const tag = positionalArgs[0] ?? readArgFlag('tag') ?? '';
+        const projectId = readArgFlag('project-id') ?? '';
+        const snapshotSha = readArgFlag('at') ?? '';
+        const finalPath = readArgFlag('final-path') ?? '';
+        const expectedFinalDigest = readArgFlag('final-digest') ?? '';
+        const approvalRef = readArgFlag('approval-ref') ?? '';
+        const authorizer = readArgFlag('authorizer') ?? '';
+        const pub = publishSnapshot({
+          repoDir,
+          tag,
+          projectId,
+          snapshotSha,
+          finalPath,
+          expectedFinalDigest,
+          approvalRef,
+          authorizer,
+        });
+        return {
+          exitCode: 0,
+          stdout: wantsJson
+            ? printJson(pub)
+            : `published ${pub.tag} at ${pub.snapshotSha} (${pub.finalDigest.slice(0, 12)})\n`,
+          stderr: '',
+        };
+      }
+    }
+
     const parsed = parseArgs(argv);
     if (parsed.flags.version) {
       return { exitCode: 0, stdout: `${VERSION}\n`, stderr: '' };
@@ -1956,92 +2062,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         };
       }
       throw new VideoFlowError('Usage: vf pipeline prepare|release', EXIT_CODE.VALIDATION, 'VALIDATION');
-    }
-
-    const readArgFlag = (name: string): string | undefined => {
-      const idx = argv.indexOf(`--${name}`);
-      if (idx >= 0 && idx + 1 < argv.length) return argv[idx + 1];
-      const prefix = `--${name}=`;
-      const hit = argv.find((a) => a.startsWith(prefix));
-      return hit ? hit.slice(prefix.length) : undefined;
-    };
-
-    if (parsed.command === 'save') {
-      const repoDir = readArgFlag('repo') ?? process.cwd();
-      const pathsArg = readArgFlag('paths') ?? '';
-      const paths = pathsArg
-        .split(',')
-        .map((p) => p.trim())
-        .filter(Boolean);
-      const message = readArgFlag('message');
-      const res = saveSnapshot({ repoDir, paths, ...(message ? { message } : {}) });
-      return {
-        exitCode: 0,
-        stdout: parsed.flags.json ? printJson(res) : `${res.status}: ${res.sha}\n${res.summary}\n`,
-        stderr: '',
-      };
-    }
-
-    if (parsed.command === 'show') {
-      const repoDir = readArgFlag('repo') ?? process.cwd();
-      const assetFlag = readArgFlag('asset');
-      if (parsed.subcommand === 'graph') {
-        const graph = buildSnapshotGraph(repoDir);
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json
-            ? printJson(graph)
-            : `nodes=${graph.nodes.length} edges=${graph.edges.length}\n`,
-          stderr: '',
-        };
-      }
-      if (assetFlag) {
-        const hist = showAssetHistory(repoDir, assetFlag);
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json
-            ? printJson(hist)
-            : `asset=${hist.asset} rows=${hist.rows.length} refs=${hist.coverage.refsScanned.length}\n`,
-          stderr: '',
-        };
-      }
-      const ref = parsed.subcommand ?? readArgFlag('ref') ?? 'HEAD';
-      const view = showSnapshot(repoDir, ref);
-      return {
-        exitCode: 0,
-        stdout: parsed.flags.json
-          ? printJson(view)
-          : `snapshot=${view.sha} assets=${view.allAssets.length} sources=${view.directSources.length}\n`,
-        stderr: '',
-      };
-    }
-
-    if (parsed.command === 'publish') {
-      const repoDir = readArgFlag('repo') ?? process.cwd();
-      const tag = parsed.subcommand ?? readArgFlag('tag') ?? '';
-      const projectId = readArgFlag('project-id') ?? '';
-      const snapshotSha = readArgFlag('at') ?? '';
-      const finalPath = readArgFlag('final-path') ?? '';
-      const expectedFinalDigest = readArgFlag('final-digest') ?? '';
-      const approvalRef = readArgFlag('approval-ref') ?? '';
-      const authorizer = readArgFlag('authorizer') ?? '';
-      const pub = publishSnapshot({
-        repoDir,
-        tag,
-        projectId,
-        snapshotSha,
-        finalPath,
-        expectedFinalDigest,
-        approvalRef,
-        authorizer,
-      });
-      return {
-        exitCode: 0,
-        stdout: parsed.flags.json
-          ? printJson(pub)
-          : `published ${pub.tag} at ${pub.snapshotSha} (${pub.finalDigest.slice(0, 12)})\n`,
-        stderr: '',
-      };
     }
 
     if (RESERVED_COMMANDS.has(parsed.command)) {
