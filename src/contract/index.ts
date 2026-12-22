@@ -1,3 +1,4 @@
+export * from './evidence.js';
 export * from './ids.js';
 export * from './json.js';
 export * from './pointer.js';
