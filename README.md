@@ -192,3 +192,18 @@ vf releases --repo "$REPO" --project "$PROJECT_ID" --mermaid > releases.mmd
 - **Dashed line (`V1 -.-> V5`)**: large-media (`isLfsPath`) `reuse` / `inherit` entries verified from the target release's locked snapshot `body.remix` record and result. Deduplicated per `(source, target)` with no edge label.
 - **Diagnostics**: written to `stderr` only; `stdout` contains only raw `flowchart LR` source (no Markdown fence). `--mermaid` is mutually exclusive with `--json` and requires `--project`.
 - **Limits**: a missing dashed line means **not recorded** (or missing/ambiguous evidence), not that the material was not reused. Older releases without a usable `remix` reference still appear as nodes with their Git solid lines. The export never checks out branches, pulls LFS objects, rebuilds the index, or writes to `$VIDEOFLOW_HOME`.
+
+## v0.5.6 Local Release Graph UI & Safe Release Switching
+
+`vf serve` now includes an offline **Release Graph / 发布关系图** tab powered by a locally vendored `mermaid@13.0.0` bundle (`/gui/vendor/mermaid.min.js`) and a DOM-free popover controller (`/gui/release-popover.js`).
+
+- **Endpoints**:
+  - `GET /api/releases/graph` returns the Mermaid source, node metadata (`releaseId`, `snapshotSha`, `attemptId`, `subject`, `committedAt`), diagnostics, `generation`, `active`, and resolved `current` view (`production`, `release`, `snapshot`, or `stale-release`).
+  - `POST /api/releases/switch` switches to a validated release tag in a detached read-only worktree. It enforces same-origin (`Origin` and `Host`), strict JSON body keys (`releaseId`, `expectedSnapshotSha`, `expectedGeneration`), single-object tag verification (`resolveTagOid` + `readTagObject`), and a pre-commit tag recheck.
+- **Read-only semantics**: hovering, focusing, or clicking a node only opens the popover. **Only the button inside the popover triggers a switch.**
+- **Assets tab sync**: when the current view is `release`, `snapshot`, or `stale-release`, the Asset Relations tab queries `/api/assets?at=<active.snapshotSha>` instead of `HEAD`.
+- **Common failures**:
+  - `WORKTREE_DIRTY`: save or clean local changes in the active workspace before switching.
+  - `RELEASE_STALE`: the release tag moved, was deleted, or no longer matches the expected snapshot SHA; refresh the graph and retry.
+  - `OP_INTERRUPTED`: an earlier operation did not finish cleanly; run `vf recover --project <id>` before switching again.
+  - `SWITCH_COMMITTED_LOG_FAILED` (`500`): the active workspace record was updated, but appending the completed op-log entry failed; run `vf recover --project <id>` before the next switch.
