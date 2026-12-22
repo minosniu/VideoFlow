@@ -43,6 +43,7 @@ import { createRelease, verifyRelease } from './release/index.js';
 import { restoreCheck, restoreRelease } from './release/restore.js';
 import { measureCoverage } from './relations/coverage.js';
 import { listAssets, tracePath, type AssetRelationFilter } from './relations/query.js';
+import { diffRevisions } from './edit/diff.js';
 import {
   buildReleaseGraph,
   formatReleaseGraphDiagnostics,
@@ -233,6 +234,7 @@ Release V1 stays reserved unless --allow-v1 is set, and still requires verified 
 interface ParsedCli {
   command: string | undefined;
   subcommand: string | undefined;
+  args: string[];
   flags: {
     help: boolean;
     version: boolean;
@@ -421,6 +423,7 @@ export function parseArgs(argv: string[]): ParsedCli {
   return {
     command: positional[0],
     subcommand: positional[1],
+    args: positional.slice(2),
     flags,
   };
 }
@@ -1172,6 +1175,16 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
 
     if (parsed.command === 'diff') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
+      if (parsed.subcommand && parsed.args[0] && !parsed.flags.from && !parsed.flags.to) {
+        const result = diffRevisions(repo, parsed.subcommand, parsed.args[0], env);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json
+            ? printJson(result)
+            : `${result.files.length} file changes, ${result.cuts.status === 'ok' ? result.cuts.changes.length : 0} cut changes\n`,
+          stderr: '',
+        };
+      }
       let fromSha: string;
       let toSha: string;
       if (parsed.flags.at && parsed.flags.parent) {
