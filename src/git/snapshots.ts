@@ -68,6 +68,33 @@ export function isShallowRepo(repoDir: string, env?: NodeJS.ProcessEnv): boolean
   return res.stdout.trim() === 'true';
 }
 
+export interface CommitSummary {
+  subject: string;
+  committedAt: string;
+}
+
+export function readCommitSummaries(
+  repoDir: string,
+  fullShas: string[],
+  env?: NodeJS.ProcessEnv,
+): Map<string, CommitSummary> {
+  const map = new Map<string, CommitSummary>();
+  const unique = [...new Set(fullShas.filter(Boolean))];
+  if (unique.length === 0) return map;
+  const res = runGit(
+    ['log', '--no-walk=unsorted', '--format=%H%x00%s%x00%cI', ...unique],
+    { cwd: repoDir, env, maxBuffer: 64 * 1024 * 1024 },
+  );
+  for (const line of res.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [sha = '', subject = '', committedAt = ''] = line.split('\x00');
+    if (sha) {
+      map.set(sha, { subject, committedAt });
+    }
+  }
+  return map;
+}
+
 export function readCommitParents(
   repoDir: string,
   shas: string[],

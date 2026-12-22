@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.1</title>
+  <title>VideoFlow v0.5.6</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 1.5rem; }
-    nav { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
+    nav { display: flex; gap: 0.75rem; margin-bottom: 1rem; flex-wrap: wrap; }
     section { display: none; border: 1px solid #ddd; padding: 1rem; border-radius: 6px; }
     section.active { display: block; }
     pre { background: #f6f8fa; padding: 0.75rem; overflow: auto; }
@@ -18,18 +18,60 @@
     .decision { margin: 0.5rem 0; padding: 0.5rem; background: #fffbe6; border: 1px solid #ffe58f; border-radius: 4px; }
     .error { color: #b00020; font-weight: 600; }
     .meta { color: #555; font-size: 0.9rem; }
+    #release-status-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; padding: 0.6rem 0.75rem; margin-bottom: 0.75rem; background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; font-size: 0.9rem; }
+    #release-graph-wrap { position: relative; overflow: auto; min-height: 160px; border: 1px solid #eee; border-radius: 6px; padding: 0.75rem; background: #fff; }
+    #release-graph-svg g.node { cursor: pointer; }
+    #release-graph-svg g.node.vf-current rect,
+    #release-graph-svg g.node.vf-current polygon,
+    #release-graph-svg g.node.vf-current circle,
+    #release-graph-svg g.node.vf-current ellipse { stroke: #087660 !important; stroke-width: 4px !important; }
+    #release-popover-bridge { position: fixed; display: none; z-index: 999; background: transparent; }
+    #release-popover { position: fixed; display: none; z-index: 1000; width: 280px; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.14); padding: 0.75rem; font-size: 0.875rem; }
+    #release-popover.open { display: block; }
+    #release-popover-title { font-weight: 700; margin-bottom: 0.25rem; }
+    #release-popover-subject { color: #24292f; margin-bottom: 0.25rem; word-break: break-word; }
+    #release-popover-meta { color: #57606a; font-size: 0.8rem; margin-bottom: 0.4rem; }
+    #release-popover-hint { color: #087660; font-size: 0.8rem; margin-bottom: 0.5rem; }
+    #release-popover-error { color: #b00020; font-size: 0.8rem; margin-top: 0.4rem; }
+    #release-popover-action { width: 100%; padding: 0.45rem 0.6rem; border: 1px solid #087660; border-radius: 5px; background: #087660; color: #fff; cursor: pointer; font-weight: 600; }
+    #release-popover-action:disabled { background: #e5e7eb; border-color: #d1d5db; color: #6b7280; cursor: default; }
+    #release-diagnostics { margin-top: 0.75rem; }
   </style>
 </head>
 <body>
-  <h1>VideoFlow v0.5.1</h1>
+  <h1>VideoFlow v0.5.6</h1>
   <nav>
     <button onclick="show('snapshots')">Snapshot Tree</button>
+    <button onclick="show('releases')">Release Graph / 发布关系图</button>
     <button onclick="show('assets')">Asset Relations</button>
     <button onclick="show('remix')">Remix Grid</button>
   </nav>
   <section id="snapshots" class="active">
     <h2>Snapshot Tree</h2>
     <pre id="snapshots-out">Loading...</pre>
+  </section>
+  <section id="releases">
+    <h2>Release Graph / 发布关系图</h2>
+    <div id="release-status-bar">
+      <span id="release-status-text">加载中...</span>
+      <code id="release-status-sha"></code>
+      <code id="release-status-dir"></code>
+      <button id="release-copy-dir" style="display:none;" type="button">复制路径</button>
+    </div>
+    <div id="release-graph-wrap">
+      <div id="release-graph-empty" class="meta" style="display:none;">暂无有效发布</div>
+      <div id="release-graph-svg"></div>
+    </div>
+    <div id="release-diagnostics"></div>
+    <div id="release-popover-bridge"></div>
+    <div id="release-popover" role="dialog" aria-label="发布详情">
+      <div id="release-popover-title"></div>
+      <div id="release-popover-subject"></div>
+      <div id="release-popover-meta"></div>
+      <div id="release-popover-hint"></div>
+      <button id="release-popover-action" type="button">打开此发布</button>
+      <div id="release-popover-error"></div>
+    </div>
   </section>
   <section id="assets">
     <h2>Asset Relations</h2>
@@ -83,9 +125,33 @@
       if (id === 'snapshots') {
         const res = await fetch('/api/snapshots');
         document.getElementById('snapshots-out').textContent = JSON.stringify(await res.json(), null, 2);
+      } else if (id === 'releases') {
+        if (window.__vfRefreshReleaseGraph) {
+          await window.__vfRefreshReleaseGraph();
+        }
       } else if (id === 'assets') {
-        const res = await fetch('/api/assets?at=HEAD');
-        document.getElementById('assets-out').textContent = JSON.stringify(await res.json(), null, 2);
+        const out = document.getElementById('assets-out');
+        out.textContent = '';
+        let atRef = 'HEAD';
+        const graphState = window.__vfReleaseGraphState;
+        if (
+          graphState &&
+          graphState.active &&
+          graphState.current &&
+          (graphState.current.kind === 'release' ||
+            graphState.current.kind === 'snapshot' ||
+            graphState.current.kind === 'stale-release')
+        ) {
+          atRef = graphState.active.snapshotSha;
+        }
+        const res = await fetch('/api/assets?at=' + encodeURIComponent(atRef));
+        const data = await res.json();
+        const items = Array.isArray(data.assets) ? data.assets : (Array.isArray(data.items) ? data.items : []);
+        if (items.length === 0) {
+          out.textContent = '该快照没有素材查询记录（不代表工程目录中没有素材文件）';
+        } else {
+          out.textContent = JSON.stringify(data, null, 2);
+        }
       } else if (id === 'remix') {
         if (!remixInitialized) {
           await initRemixControls();
@@ -267,6 +333,404 @@
     }
 
     show('snapshots');
+  </script>
+  <script src="/gui/vendor/mermaid.min.js"></script>
+  <script type="module">
+    import { createPopoverController, extractReleaseIdFromNodeId } from '/gui/release-popover.js';
+
+    if (window.mermaid && typeof window.mermaid.initialize === 'function') {
+      window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+    }
+
+    let stateSeq = 0;
+    let lastMermaid = '';
+    let graphData = null;
+    let controller = null;
+    let currentNodeEl = null;
+    let renderCount = 0;
+
+    const svgWrap = document.getElementById('release-graph-wrap');
+    const svgHost = document.getElementById('release-graph-svg');
+    const emptyEl = document.getElementById('release-graph-empty');
+    const diagEl = document.getElementById('release-diagnostics');
+    const statusText = document.getElementById('release-status-text');
+    const statusSha = document.getElementById('release-status-sha');
+    const statusDir = document.getElementById('release-status-dir');
+    const copyBtn = document.getElementById('release-copy-dir');
+    const popover = document.getElementById('release-popover');
+    const bridge = document.getElementById('release-popover-bridge');
+    const popTitle = document.getElementById('release-popover-title');
+    const popSubject = document.getElementById('release-popover-subject');
+    const popMeta = document.getElementById('release-popover-meta');
+    const popHint = document.getElementById('release-popover-hint');
+    const popBtn = document.getElementById('release-popover-action');
+    const popErr = document.getElementById('release-popover-error');
+
+    function formatLocalTime(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      const pad = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    function getCurrentReleaseId() {
+      if (graphData && graphData.current && graphData.current.kind === 'release') {
+        return graphData.current.releaseId;
+      }
+      return null;
+    }
+
+    function findNodeData(releaseId) {
+      if (!graphData || !Array.isArray(graphData.nodes)) return null;
+      return graphData.nodes.find((n) => n.releaseId === releaseId) || null;
+    }
+
+    function mapSwitchError(code, releaseId, body) {
+      switch (code) {
+        case 'WORKTREE_DIRTY':
+          return `未能打开 ${releaseId}，请先保存当前工作区的改动`;
+        case 'RELEASE_STALE':
+          return `发布 ${releaseId} 已变化，请刷新后重新选择`;
+        case 'LOCKED':
+          return '另一项操作正在进行中，请稍后重试';
+        case 'GENERATION_MISMATCH':
+          return '工作区状态已更新，请刷新后重试';
+        case 'OP_INTERRUPTED':
+          return `检测到未完成的操作，请先运行 vf recover 再重试`;
+        case 'WORKTREE_HEAD_MISMATCH':
+          return '只读工作区版本不匹配，请检查工作区目录';
+        case 'SWITCH_COMMITTED_LOG_FAILED':
+          return `已切换，但完成日志写入失败（${body && body.recovery ? body.recovery : '请运行 vf recover'}）`;
+        default:
+          if (code && code.startsWith('LFS_')) {
+            return `素材 LFS 校验失败（${code}），请确认素材已下载`;
+          }
+          return (body && body.error) || `未能打开 ${releaseId}`;
+      }
+    }
+
+    function renderStatusBar(data) {
+      const cur = data.current || { kind: 'production' };
+      const active = data.active;
+      statusSha.textContent = '';
+      statusDir.textContent = '';
+      copyBtn.style.display = 'none';
+      if (cur.kind === 'release') {
+        statusText.textContent = `当前发布 ${cur.releaseId} · 只读`;
+        statusSha.textContent = cur.snapshotSha.slice(0, 12);
+        if (active && active.worktreeDir) {
+          statusDir.textContent = active.worktreeDir;
+          copyBtn.style.display = 'inline-block';
+        }
+      } else if (cur.kind === 'snapshot') {
+        statusText.textContent = `只读快照 ${cur.snapshotSha.slice(0, 12)}`;
+        if (active && active.worktreeDir) {
+          statusDir.textContent = active.worktreeDir;
+          copyBtn.style.display = 'inline-block';
+        }
+      } else if (cur.kind === 'stale-release') {
+        statusText.textContent = `标签 ${cur.releaseId} 已过期，仍打开原快照 ${cur.snapshotSha.slice(0, 12)}（只读）`;
+        if (active && active.worktreeDir) {
+          statusDir.textContent = active.worktreeDir;
+          copyBtn.style.display = 'inline-block';
+        }
+      } else {
+        statusText.textContent = '当前为制作工作区';
+      }
+    }
+
+    copyBtn.addEventListener('click', async () => {
+      const text = statusDir.textContent || '';
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = '已复制';
+        setTimeout(() => { copyBtn.textContent = '复制路径'; }, 1200);
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(statusDir);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    });
+
+    function positionPopover(nodeEl) {
+      if (!nodeEl) return;
+      const rect = nodeEl.getBoundingClientRect();
+      const gap = 10;
+      const popW = 280;
+      let left = rect.right + gap;
+      if (left + popW > window.innerWidth - 12) {
+        left = Math.max(12, rect.left - popW - gap);
+      }
+      const top = Math.max(12, Math.min(window.innerHeight - 200, rect.top));
+      popover.style.left = `${left}px`;
+      popover.style.top = `${top}px`;
+
+      const bLeft = Math.min(rect.right, left);
+      const bRight = Math.max(rect.left, left + popW);
+      bridge.style.display = 'block';
+      bridge.style.left = `${Math.min(rect.right, left) - 2}px`;
+      bridge.style.top = `${Math.min(rect.top, top)}px`;
+      bridge.style.width = `${Math.max(gap + 4, Math.abs(left - rect.right) + 4)}px`;
+      bridge.style.height = `${Math.max(rect.height, 80)}px`;
+      void bLeft;
+      void bRight;
+    }
+
+    function applyPopoverState(state) {
+      if (!state.open || !state.targetId) {
+        popover.classList.remove('open');
+        bridge.style.display = 'none';
+        return;
+      }
+      const node = findNodeData(state.targetId);
+      if (!node) {
+        popover.classList.remove('open');
+        bridge.style.display = 'none';
+        return;
+      }
+      popTitle.textContent = `${node.releaseId} · ${node.attemptId}`;
+      popSubject.textContent = node.subject || '无提交标题';
+      popMeta.textContent = `${formatLocalTime(node.committedAt)} · ${node.snapshotSha.slice(0, 12)}`;
+      popHint.textContent = `将在只读工作区打开 ${node.releaseId}`;
+      const isCurrent = getCurrentReleaseId() === node.releaseId;
+      if (state.inFlight) {
+        popBtn.disabled = true;
+        popBtn.textContent = `正在打开 ${node.releaseId}…`;
+      } else if (isCurrent) {
+        popBtn.disabled = true;
+        popBtn.textContent = '当前发布';
+      } else {
+        popBtn.disabled = false;
+        popBtn.textContent = `打开 ${node.releaseId}`;
+      }
+      popover.classList.add('open');
+      if (currentNodeEl) {
+        positionPopover(currentNodeEl);
+      }
+    }
+
+    function updateCurrentMarker() {
+      const curId = getCurrentReleaseId();
+      svgHost.querySelectorAll('g.node').forEach((g) => {
+        const rid = extractReleaseIdFromNodeId(g.id, g.getAttribute('data-id'));
+        if (curId && rid === curId) {
+          g.classList.add('vf-current');
+        } else {
+          g.classList.remove('vf-current');
+        }
+      });
+    }
+
+    function bindNodeEvents(ctrl) {
+      svgHost.querySelectorAll('g.node').forEach((g) => {
+        const rid = extractReleaseIdFromNodeId(g.id, g.getAttribute('data-id'));
+        if (!rid || !findNodeData(rid)) return;
+        g.setAttribute('tabindex', '0');
+        g.setAttribute('role', 'button');
+        g.setAttribute('aria-label', `发布 ${rid}`);
+        g.addEventListener('pointerenter', () => {
+          currentNodeEl = g;
+          popErr.textContent = '';
+          ctrl.enterNode(rid);
+        });
+        g.addEventListener('pointerleave', (e) => {
+          if (e.relatedTarget && (popover.contains(e.relatedTarget) || bridge.contains(e.relatedTarget))) {
+            return;
+          }
+          ctrl.leaveRegion();
+        });
+        g.addEventListener('focus', () => {
+          currentNodeEl = g;
+          popErr.textContent = '';
+          ctrl.focusIn(rid);
+        });
+        g.addEventListener('blur', (e) => {
+          if (e.relatedTarget && popover.contains(e.relatedTarget)) {
+            return;
+          }
+          ctrl.focusOut();
+        });
+        g.addEventListener('click', (e) => {
+          e.stopPropagation();
+          currentNodeEl = g;
+          popErr.textContent = '';
+          ctrl.activateNode(rid);
+        });
+        g.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            currentNodeEl = g;
+            popErr.textContent = '';
+            ctrl.activateNode(rid);
+          } else if (e.key === 'Escape') {
+            ctrl.escape();
+          }
+        });
+      });
+    }
+
+    function initController() {
+      if (controller) {
+        controller.destroy();
+      }
+      controller = createPopoverController({
+        closeDelayMs: 200,
+        getCurrentReleaseId,
+        onChange: applyPopoverState,
+      });
+      return controller;
+    }
+
+    [popover, bridge].forEach((el) => {
+      el.addEventListener('pointerenter', () => {
+        if (controller) controller.enterRegion();
+      });
+      el.addEventListener('pointerleave', (e) => {
+        if (e.relatedTarget && (popover.contains(e.relatedTarget) || bridge.contains(e.relatedTarget) || (currentNodeEl && currentNodeEl.contains(e.relatedTarget)))) {
+          return;
+        }
+        if (controller) controller.leaveRegion();
+      });
+    });
+
+    popover.addEventListener('focusin', () => {
+      if (controller) controller.focusIn();
+    });
+    popover.addEventListener('focusout', (e) => {
+      if (e.relatedTarget && popover.contains(e.relatedTarget)) return;
+      if (controller) controller.focusOut();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && controller) {
+        controller.escape();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (!controller) return;
+      if (popover.contains(e.target) || bridge.contains(e.target)) return;
+      controller.clickOutside();
+    });
+
+    popBtn.addEventListener('click', async (event) => {
+      if (event.detail > 1) return;
+      if (!controller || !graphData) return;
+      const st = controller.getState();
+      if (!st.targetId) return;
+      const node = findNodeData(st.targetId);
+      if (!node) return;
+      if (!controller.beginSwitch(node.releaseId)) return;
+      popErr.textContent = '';
+      stateSeq += 1;
+      try {
+        const res = await fetch('/api/releases/switch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            releaseId: node.releaseId,
+            expectedSnapshotSha: node.snapshotSha,
+            expectedGeneration: graphData.generation,
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (res.ok) {
+          controller.settle();
+          controller.clickOutside();
+          await refreshReleaseGraph();
+          return;
+        }
+        if (res.status === 409) {
+          popErr.textContent = mapSwitchError(body.code, node.releaseId, body);
+          controller.settle();
+          return;
+        }
+        if (body && body.code === 'SWITCH_COMMITTED_LOG_FAILED') {
+          popErr.textContent = mapSwitchError(body.code, node.releaseId, body);
+          controller.settle();
+          await refreshReleaseGraph();
+          return;
+        }
+        popErr.textContent = '正在核对当前工作区';
+        controller.settle();
+        await refreshReleaseGraph();
+      } catch {
+        popErr.textContent = '正在核对当前工作区';
+        controller.settle();
+        await refreshReleaseGraph();
+      }
+    });
+
+    function renderDiagnostics(diags) {
+      diagEl.textContent = '';
+      if (!Array.isArray(diags) || diags.length === 0) return;
+      const ul = document.createElement('ul');
+      ul.className = 'meta';
+      for (const d of diags) {
+        const li = document.createElement('li');
+        li.textContent = `${d.code}: ${d.message}`;
+        ul.appendChild(li);
+      }
+      diagEl.appendChild(ul);
+    }
+
+    async function refreshReleaseGraph() {
+      const seq = ++stateSeq;
+      let data;
+      try {
+        const res = await fetch('/api/releases/graph');
+        if (!res.ok) return;
+        data = await res.json();
+      } catch {
+        return;
+      }
+      if (seq !== stateSeq) return;
+      graphData = data;
+      window.__vfReleaseGraphState = data;
+      renderStatusBar(data);
+      renderDiagnostics(data.diagnostics);
+
+      if (!Array.isArray(data.nodes) || data.nodes.length === 0) {
+        emptyEl.style.display = 'block';
+        svgHost.textContent = '';
+        lastMermaid = '';
+        if (controller) controller.destroy();
+        controller = null;
+        popover.classList.remove('open');
+        bridge.style.display = 'none';
+        return;
+      }
+
+      emptyEl.style.display = 'none';
+      if (data.mermaid !== lastMermaid && window.mermaid && typeof window.mermaid.render === 'function') {
+        const prevLeft = svgWrap.scrollLeft;
+        const prevTop = svgWrap.scrollTop;
+        const ctrl = initController();
+        renderCount += 1;
+        const { svg } = await window.mermaid.render(`vf-rel-${renderCount}`, data.mermaid);
+        svgHost.innerHTML = svg;
+        lastMermaid = data.mermaid;
+        bindNodeEvents(ctrl);
+        svgWrap.scrollLeft = prevLeft;
+        svgWrap.scrollTop = prevTop;
+      }
+      updateCurrentMarker();
+    }
+
+    window.__vfRefreshReleaseGraph = refreshReleaseGraph;
+    window.addEventListener('focus', () => {
+      if (document.getElementById('releases').classList.contains('active')) {
+        refreshReleaseGraph();
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && document.getElementById('releases').classList.contains('active')) {
+        refreshReleaseGraph();
+      }
+    });
   </script>
 </body>
 </html>

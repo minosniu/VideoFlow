@@ -510,6 +510,59 @@ function buildDashedEdges(options: {
   return edges.sort(compareEdges);
 }
 
+export type ReleaseAdmissionResult =
+  | { ok: true; body: ReleaseBody; snapshotSha: string }
+  | { ok: false; code: 'RELEASE_ID_MISMATCH' | 'RELEASE_PROJECT_MISMATCH'; message: string };
+
+export function admitRelease(options: {
+  projectId: string;
+  releaseId: string;
+  verified: { body: ReleaseBody; snapshotSha: string };
+}): ReleaseAdmissionResult {
+  const { body, snapshotSha } = options.verified;
+  if (body.releaseId !== options.releaseId) {
+    return {
+      ok: false,
+      code: 'RELEASE_ID_MISMATCH',
+      message: `${options.releaseId}: excluded (body.releaseId is ${body.releaseId})`,
+    };
+  }
+  if (body.projectId !== options.projectId) {
+    return {
+      ok: false,
+      code: 'RELEASE_PROJECT_MISMATCH',
+      message: `${options.releaseId}: excluded (body.projectId is ${body.projectId}, expected ${options.projectId})`,
+    };
+  }
+  return { ok: true, body, snapshotSha };
+}
+
+export type CurrentView =
+  | { kind: 'production' }
+  | { kind: 'release'; releaseId: string; snapshotSha: string }
+  | { kind: 'snapshot'; snapshotSha: string; ref: string }
+  | { kind: 'stale-release'; releaseId: string; snapshotSha: string };
+
+export function resolveCurrentView(
+  nodes: ReadonlyArray<{ releaseId: string; snapshotSha: string }>,
+  active: { projectId: string; mode: string; ref: string; snapshotSha: string } | null,
+  projectId: string,
+): CurrentView {
+  if (!active || active.projectId !== projectId || active.mode !== 'readonly') {
+    return { kind: 'production' };
+  }
+  const match = nodes.find(
+    (n) => n.releaseId === active.ref && n.snapshotSha === active.snapshotSha,
+  );
+  if (match) {
+    return { kind: 'release', releaseId: match.releaseId, snapshotSha: match.snapshotSha };
+  }
+  if (RELEASE_TAG_RE.test(active.ref)) {
+    return { kind: 'stale-release', releaseId: active.ref, snapshotSha: active.snapshotSha };
+  }
+  return { kind: 'snapshot', snapshotSha: active.snapshotSha, ref: active.ref };
+}
+
 export function buildReleaseGraph(options: {
   repoDir: string;
   projectId: string;
@@ -544,20 +597,16 @@ export function buildReleaseGraph(options: {
       continue;
     }
 
-    if (body.releaseId !== tag) {
+    const admission = admitRelease({
+      projectId: options.projectId,
+      releaseId: tag,
+      verified: { body, snapshotSha },
+    });
+    if (!admission.ok) {
       diagnostics.push({
         releaseId: tag,
-        code: 'RELEASE_ID_MISMATCH',
-        message: `${tag}: excluded (body.releaseId is ${body.releaseId})`,
-      });
-      continue;
-    }
-
-    if (body.projectId !== options.projectId) {
-      diagnostics.push({
-        releaseId: tag,
-        code: 'RELEASE_PROJECT_MISMATCH',
-        message: `${tag}: excluded (body.projectId is ${body.projectId}, expected ${options.projectId})`,
+        code: admission.code,
+        message: admission.message,
       });
       continue;
     }

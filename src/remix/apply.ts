@@ -18,7 +18,7 @@ import {
 } from '../state/lock.js';
 import { activeWorkspacePath, opLogPath, projectStateDir } from '../state/paths.js';
 import { readAttemptState, readGeneration } from '../state/store.js';
-import { assertWritableActiveWorkspace, readUnfinishedOps } from '../workspaces/switch.js';
+import { assertWritableActiveWorkspace, opLogKey, readUnfinishedOps } from '../workspaces/switch.js';
 import type { RemixPlan } from './plan.js';
 import { computeSegmentOffset } from './timeline.js';
 
@@ -934,7 +934,7 @@ export function recoverOpLog(options: {
     if (!line.trim()) continue;
     try {
       const e = JSON.parse(line) as Record<string, unknown>;
-      const key = `${String(e.op ?? '')}:${String(e.snapshotSha ?? '')}:${String(e.worktreeDir ?? '')}`;
+      const key = opLogKey(e);
       if (e.phase === 'started') started.set(key, e);
       else started.delete(key);
     } catch {
@@ -968,6 +968,7 @@ export function recoverOpLog(options: {
     fs.appendFileSync(
       file,
       `${JSON.stringify({
+        opId: entry.opId,
         op: entry.op,
         phase: 'failed',
         ref: entry.ref,

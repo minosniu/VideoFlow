@@ -4,7 +4,7 @@ import path from 'node:path';
 import { validateReleaseBody } from '../contract/index.js';
 import type { ReleaseApproval, ReleaseBody, ReleaseRemixRef } from '../contract/types.js';
 import { BlockedError, ConflictError, VideoFlowError } from '../errors.js';
-import { listTree, showFileAt } from '../git/repo.js';
+import { listTree, readTagObject, showFileAt } from '../git/repo.js';
 import {
   createAnnotatedTag,
   headSha,
@@ -176,7 +176,7 @@ function allocateNextReleaseId(repoDir: string, env?: NodeJS.ProcessEnv): string
   return `V${max + 1}`;
 }
 
-function parseTagBody(body: string): ReleaseBody {
+export function parseTagBody(body: string): ReleaseBody {
   const jsonStart = body.indexOf('{');
   if (jsonStart < 0) {
     throw new BlockedError('RELEASE_BODY', ['tag'], 'BLOCKED RELEASE_BODY: tag has no JSON body');
@@ -410,6 +410,37 @@ export function createRelease(options: ReleaseCreateOptions): ReleaseResult {
   } finally {
     releaseWriteLock(options.homeDir, options.projectId, lock.token);
   }
+}
+
+export function verifyReleaseAtOid(options: {
+  repoDir: string;
+  releaseId: string;
+  tagOid: string;
+  env?: NodeJS.ProcessEnv;
+}): ReleaseResult {
+  const tag = readTagObject(options.repoDir, options.tagOid, options.releaseId, options.env);
+  if (tag === null) {
+    throw new BlockedError(
+      'RELEASE_STALE',
+      [options.releaseId, 'tag object invalid or not an annotated commit tag'],
+      `BLOCKED RELEASE_STALE: ${options.releaseId} tag object ${options.tagOid} is invalid`,
+    );
+  }
+  const body = parseTagBody(tag.body);
+  if (tag.targetSha !== body.snapshotSha) {
+    throw new BlockedError(
+      'RELEASE_MOVED',
+      [options.releaseId, tag.targetSha, body.snapshotSha],
+      `BLOCKED RELEASE_MOVED: ${options.releaseId} no longer points at ${body.snapshotSha}`,
+    );
+  }
+  return {
+    releaseId: options.releaseId,
+    tagObjectId: tag.objectId,
+    snapshotSha: tag.targetSha,
+    reused: true,
+    body,
+  };
 }
 
 export function verifyRelease(options: {
