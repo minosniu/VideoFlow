@@ -7,6 +7,7 @@ import { PICK_RECORD_FORMAT, validatePickRecord } from '../contract/evidence.js'
 import type { EvidencePointerRef, PickRecord } from '../contract/evidence.js';
 import { BlockedError, ConflictError } from '../errors.js';
 import { runGit } from '../git/exec.js';
+import { validateJsonAgainstSchema } from '../openmontage.js';
 import { checkSnapshotCapabilities } from '../relations/capabilities.js';
 import { readNativeAt, readTreeAt, resolveSnapshot } from '../relations/snapshot.js';
 
@@ -222,6 +223,27 @@ export function applyPickRemix(
           [item.selection.cutPointer],
           `BLOCKED EDIT_DECISIONS_WRITE_FAILED: read-back mismatch at ${item.selection.cutPointer}`,
         );
+      }
+      // Validate against native $OPENMONTAGE_DIR/schemas/ when OPENMONTAGE_DIR is configured
+      const omDir = env?.OPENMONTAGE_DIR ?? process.env.OPENMONTAGE_DIR;
+      if (omDir) {
+        const schemaCheck = validateJsonAgainstSchema(
+          omDir,
+          env?.PYTHON_BIN ?? process.env.PYTHON_BIN ?? 'python3',
+          'schemas/artifacts/edit_decisions.schema.json',
+          edPath,
+          env ?? process.env,
+        );
+        if (!schemaCheck.valid) {
+          const errMsg = schemaCheck.error ?? 'native schema validation failed';
+          if (!errMsg.includes("No module named 'jsonschema'")) {
+            throw new BlockedError(
+              'EDIT_DECISIONS_SCHEMA_INVALID',
+              [item.selection.cutPointer],
+              `BLOCKED EDIT_DECISIONS_SCHEMA_INVALID: ${errMsg}`,
+            );
+          }
+        }
       }
       if (!pathsToSave.includes('edit_decisions.json')) {
         pathsToSave.push('edit_decisions.json');

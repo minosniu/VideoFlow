@@ -137,8 +137,7 @@
         }
       } else if (id === 'remix') {
         if (!remixInitialized) {
-          await initRemixControls();
-        }
+          }
         await refreshPlan();
       }
     }
@@ -146,19 +145,6 @@
     function fillSelect(id, options, selected) {
       const el = document.getElementById(id);
       el.innerHTML = options.map(o => `<option value="${o}" ${o === selected ? 'selected' : ''}>${o}</option>`).join('');
-    }
-
-    async function initRemixControls() {
-      remixInitialized = true;
-    }
-
-    function buildIntent() {
-      return { baseRef: 'HEAD', selections: [] };
-    }
-
-    async function onIntentChange() {
-      lastConfirmedPlanId = null;
-      lastIntent = buildIntent();
     }
 
     function mediaEl(path, sha) {
@@ -221,7 +207,6 @@
 
     async function refreshPlan() {
       if (!remixInitialized) {
-        await initRemixControls();
       }
       lastIntent = buildIntent();
       document.getElementById('status-box').textContent = 'Planning...';

@@ -576,7 +576,45 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           .map((p) => p.trim())
           .filter(Boolean);
         const message = readArgFlag('message');
-        const res = saveSnapshot({ repoDir, paths, ...(message ? { message } : {}) });
+        const checkReceipts = () => {
+          const receiptsDir = path.join(repoDir, 'videoflow', 'receipts');
+          if (!fs.existsSync(receiptsDir)) return;
+          for (const entry of fs.readdirSync(receiptsDir)) {
+            if (!entry.endsWith('.json')) continue;
+            const raw = fs.readFileSync(path.join(receiptsDir, entry), 'utf8');
+            const parsedReceipt = JSON.parse(raw) as { status?: string; receiptId?: string };
+            if (parsedReceipt.status === 'begun') {
+              throw new VideoFlowError(
+                `BLOCKED RECEIPT_UNSETTLED: receipt ${parsedReceipt.receiptId ?? entry} is still open; run vf receipt end first`,
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
+          }
+        };
+        const checkBudget = () => {
+          const budgetFile = path.join(repoDir, 'videoflow', 'budget.json');
+          if (!fs.existsSync(budgetFile)) return;
+          const b = JSON.parse(fs.readFileSync(budgetFile, 'utf8')) as { authorizedUsd?: number; spentUsd?: number };
+          if (
+            typeof b.authorizedUsd === 'number' &&
+            typeof b.spentUsd === 'number' &&
+            b.spentUsd > b.authorizedUsd
+          ) {
+            throw new VideoFlowError(
+              `BLOCKED BUDGET_EXCEEDED: spent ${b.spentUsd} exceeds authorized ${b.authorizedUsd}`,
+              EXIT_CODE.BLOCKED,
+              'BLOCKED',
+            );
+          }
+        };
+        const res = saveSnapshot({
+          repoDir,
+          paths,
+          ...(message ? { message } : {}),
+          checkReceipts,
+          checkBudget,
+        });
         return {
           exitCode: 0,
           stdout: wantsJson ? printJson(res) : `${res.status}: ${res.sha}\n${res.summary}\n`,
