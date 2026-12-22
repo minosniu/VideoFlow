@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { BlockedError, ConflictError, LockedError } from '../errors.js';
 import { isLfsPath, lfsObjectPath, parseLfsPointer, pathExistsAt, showFileAt } from '../git/index.js';
 import { readCommitSummaries } from '../git/snapshots.js';
+import { listSnapshots } from '../git/snapshots.js';
 import { projectStateDir } from '../state/paths.js';
 import { readGeneration } from '../state/store.js';
 import { parseByteRange } from '../gui/range.js';
-import { loadDerivedSnapshots } from '../index/store.js';
 import { listAssets } from '../relations/query.js';
 import {
   buildReleaseGraph,
@@ -90,7 +90,7 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/snapshots') {
-        const graph = loadDerivedSnapshots({ homeDir, repoDir, projectId, env });
+        const graph = listSnapshots(repoDir, env);
         sendJson(res, 200, graph);
         return;
       }

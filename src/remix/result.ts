@@ -5,7 +5,6 @@ import path from 'node:path';
 import { BlockedError, ConflictError } from '../errors.js';
 import { gitStdout, isLfsPath, parseLfsPointer, pathExistsAt, runGit, showFileAt } from '../git/index.js';
 import { listTree } from '../git/repo.js';
-import { queryStats, readCachedRemixResults } from '../index/store.js';
 import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
 
 export interface RemixResultEntry {
@@ -201,19 +200,6 @@ function loadResultRecords(options: {
   projectId?: string;
   env?: NodeJS.ProcessEnv;
 }): RemixResultRecord[] {
-  if (options.homeDir && options.projectId) {
-    const cached = readCachedRemixResults({
-      homeDir: options.homeDir,
-      repoDir: options.repoDir,
-      projectId: options.projectId,
-      snapshotSha: options.sha,
-      env: options.env,
-    });
-    if (cached !== null) {
-      return cached as unknown as RemixResultRecord[];
-    }
-  }
-  queryStats.liveLoads += 1;
   const files = listTree(options.repoDir, options.sha, options.env).filter(
     (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith('.json'),
   );
@@ -222,7 +208,6 @@ function loadResultRecords(options: {
 
 /**
  * Trace remix provenance from committed Git history (default `HEAD`).
- * Reads from the derived index when homeDir/projectId are provided and fresh.
  */
 export function traceRemixSource(options: {
   repoDir: string;

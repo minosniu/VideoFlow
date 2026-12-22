@@ -19,23 +19,6 @@ export function readAuthorizations(repoDir: string): AuthorizationRecord[] {
     .map((name) => validateAuthorization(JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))));
 }
 
-export function readApprovalPolicy(repoDir: string): boolean {
-  const logPath = path.join(repoDir, 'decision_log.json');
-  if (!fs.existsSync(logPath)) {
-    return false;
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(logPath, 'utf8')) as {
-      decisions?: Array<{ category?: string; selected?: string }>;
-    };
-    return (parsed.decisions ?? []).some(
-      (item) => item.category === 'approval_policy' && item.selected === 'preauth',
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function verifyNativeCheckpoint(
   repoDir: string,
   stage: string,

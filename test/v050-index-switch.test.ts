@@ -4,13 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { BlockedError } from '../src/errors.js';
-import { listSnapshots } from '../src/git/snapshots.js';
-import {
-  dropDerivedIndex,
-  getDerivedIndexCounts,
-  loadDerivedSnapshots,
-  rebuildDerivedIndex,
-} from '../src/index/store.js';
 import {
   assertWritableActiveWorkspace,
   readActiveWorkspace,
@@ -24,54 +17,6 @@ import { createRemixIdealChainFixture } from './helpers/remix-ideal-chain.js';
 function git(repoDir: string, args: string[]): string {
   return execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8' }).trim();
 }
-
-test('T3: derived index rebuild/drop produces identical snapshot graph and tracks merge parents', () => {
-  const fixture = createRemixIdealChainFixture();
-  // Create a branch + merge commit to verify multi-parent edges
-  git(fixture.repoDir, ['checkout', '-b', 'side', fixture.releases.V1]);
-  fs.writeFileSync(path.join(fixture.repoDir, 'side.txt'), 'side\n', 'utf8');
-  git(fixture.repoDir, ['add', 'side.txt']);
-  git(fixture.repoDir, ['commit', '-m', 'side commit']);
-  git(fixture.repoDir, ['checkout', 'main']);
-  git(fixture.repoDir, ['merge', '--no-ff', 'side', '-m', 'merge side']);
-
-  const liveBefore = listSnapshots(fixture.repoDir);
-  const info = rebuildDerivedIndex({
-    homeDir: fixture.homeDir,
-    repoDir: fixture.repoDir,
-    projectId: fixture.projectId,
-  });
-  assert.equal(info.snapshotCount, liveBefore.snapshots.length);
-  assert.equal(info.edgeCount, liveBefore.edges.length);
-
-  if (info.backend === 'sqlite') {
-    const counts = getDerivedIndexCounts(fixture.homeDir, fixture.projectId);
-    assert.ok(counts, 'expected sqlite index counts');
-    assert.ok(counts.nodes > 0, 'expected nodes table populated');
-    assert.ok(counts.relations > 0, 'expected relations table populated');
-    assert.ok(counts.evidence > 0, 'expected evidence table populated');
-  }
-
-  const indexed = loadDerivedSnapshots({
-    homeDir: fixture.homeDir,
-    repoDir: fixture.repoDir,
-    projectId: fixture.projectId,
-  });
-  assert.equal(indexed.snapshots.length, liveBefore.snapshots.length);
-  const mergeSnap = indexed.snapshots.find((s) => s.parents.length === 2);
-  assert.ok(mergeSnap, 'expected merge snapshot with 2 parents');
-
-  const dropped = dropDerivedIndex(fixture.homeDir, fixture.projectId);
-  assert.equal(dropped.removed.length >= 1, true);
-
-  const afterDrop = loadDerivedSnapshots({
-    homeDir: fixture.homeDir,
-    repoDir: fixture.repoDir,
-    projectId: fixture.projectId,
-  });
-  assert.equal(afterDrop.snapshots.length, liveBefore.snapshots.length);
-  assert.equal(afterDrop.edges.length, liveBefore.edges.length);
-});
 
 test('T4: switchWorkspace creates readonly worktree, guards writes, and preserves active record on failure', () => {
   const fixture = createRemixIdealChainFixture();
@@ -192,26 +137,4 @@ test('T4 guards: dirty main repo, concurrent lock, generation mismatch, and op-l
   // Malformed line in op-log is skipped without crashing
   fs.appendFileSync(logFile, '{malformed-json\n', 'utf8');
   assert.equal(readUnfinishedOps(fixture.homeDir, fixture.projectId).length, 1);
-});
-
-test('T3 staleness: loadDerivedSnapshots falls back to live graph when refs advance', () => {
-  const fixture = createRemixIdealChainFixture();
-  const info = rebuildDerivedIndex({
-    homeDir: fixture.homeDir,
-    repoDir: fixture.repoDir,
-    projectId: fixture.projectId,
-  });
-  assert.equal(info.snapshotCount, 4);
-
-  // Advance refs with a new commit
-  fs.writeFileSync(path.join(fixture.repoDir, 'extra.txt'), 'new\n', 'utf8');
-  git(fixture.repoDir, ['add', 'extra.txt']);
-  git(fixture.repoDir, ['commit', '-m', 'advance head']);
-
-  const after = loadDerivedSnapshots({
-    homeDir: fixture.homeDir,
-    repoDir: fixture.repoDir,
-    projectId: fixture.projectId,
-  });
-  assert.equal(after.snapshots.length, 5);
 });

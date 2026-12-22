@@ -82,28 +82,6 @@ export function commitSnapshot(
   return headSha(repoDir, env);
 }
 
-export function parseTrailers(message: string): Record<string, string> {
-  const parsed = runGit(['interpret-trailers', '--parse'], {
-    cwd: process.cwd(),
-    env: { ...process.env, GIT_DIR: undefined },
-    allowFail: true,
-  });
-  void parsed;
-  const trailers: Record<string, string> = {};
-  const lines = message.replace(/\r\n/g, '\n').split('\n');
-  for (const line of lines) {
-    const match = /^([A-Za-z0-9-]+):\s*(.*)$/.exec(line);
-    if (match) {
-      trailers[match[1]!] = match[2]!;
-    }
-  }
-  return trailers;
-}
-
-export function commitMessage(repoDir: string, sha: string, env?: NodeJS.ProcessEnv): string {
-  return runGit(['log', '-1', '--format=%B', sha], { cwd: repoDir, env }).stdout;
-}
-
 export function listChangedPaths(repoDir: string, env?: NodeJS.ProcessEnv): string[] {
   const stdout = runGit(['status', '--porcelain=v1', '-uall', '--ignored'], {
     cwd: repoDir,
@@ -117,18 +95,6 @@ export function listChangedPaths(repoDir: string, env?: NodeJS.ProcessEnv): stri
     paths.push(renamed.replace(/\\/g, '/'));
   }
   return [...new Set(paths)].sort();
-}
-
-export function listTrackedAndUntracked(repoDir: string, env?: NodeJS.ProcessEnv): string[] {
-  const stdout = runGit(['ls-files', '-co', '--exclude-standard'], {
-    cwd: repoDir,
-    env,
-  }).stdout;
-  return stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .sort();
 }
 
 export function isIgnored(repoDir: string, relPath: string, env?: NodeJS.ProcessEnv): boolean {
@@ -272,15 +238,6 @@ export function findCommitIntroducing(
   }
   const lines = stdout.split('\n');
   return lines[lines.length - 1] ?? null;
-}
-
-export function assertCleanIndexExcept(
-  repoDir: string,
-  allowed: Set<string>,
-  env?: NodeJS.ProcessEnv,
-): string[] {
-  const changed = listChangedPaths(repoDir, env).filter((rel) => !allowed.has(rel));
-  return changed;
 }
 
 export function cloneRepo(
