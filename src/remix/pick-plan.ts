@@ -204,7 +204,8 @@ export function applyPickRemix(
           `BLOCKED EDIT_DECISIONS_MISSING: cannot apply cutPointer ${item.selection.cutPointer} because edit_decisions.json is missing`,
         );
       }
-      const ed = JSON.parse(fs.readFileSync(edPath, 'utf8')) as { cuts?: Array<Record<string, unknown>> };
+      const prevEdContent = fs.readFileSync(edPath, 'utf8');
+      const ed = JSON.parse(prevEdContent) as { cuts?: Array<Record<string, unknown>> };
       const idx = Number(m[1]);
       if (!Array.isArray(ed.cuts) || idx < 0 || idx >= ed.cuts.length || !ed.cuts[idx]) {
         throw new BlockedError(
@@ -215,9 +216,10 @@ export function applyPickRemix(
       }
       ed.cuts[idx] = { ...ed.cuts[idx], source: item.selection.targetPath };
       fs.writeFileSync(edPath, `${JSON.stringify(ed, null, 2)}\n`, 'utf8');
-      // Read back to confirm integrity
+      // Read back to confirm integrity; restore previous content on failure
       const readBack = JSON.parse(fs.readFileSync(edPath, 'utf8')) as { cuts?: Array<{ source?: string }> };
       if (readBack.cuts?.[idx]?.source !== item.selection.targetPath) {
+        fs.writeFileSync(edPath, prevEdContent, 'utf8');
         throw new BlockedError(
           'EDIT_DECISIONS_WRITE_FAILED',
           [item.selection.cutPointer],
@@ -237,6 +239,7 @@ export function applyPickRemix(
         if (!schemaCheck.valid) {
           const errMsg = schemaCheck.error ?? 'native schema validation failed';
           if (!errMsg.includes("No module named 'jsonschema'")) {
+            fs.writeFileSync(edPath, prevEdContent, 'utf8');
             throw new BlockedError(
               'EDIT_DECISIONS_SCHEMA_INVALID',
               [item.selection.cutPointer],

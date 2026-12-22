@@ -582,10 +582,10 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           for (const entry of fs.readdirSync(receiptsDir)) {
             if (!entry.endsWith('.json')) continue;
             const raw = fs.readFileSync(path.join(receiptsDir, entry), 'utf8');
-            const parsedReceipt = JSON.parse(raw) as { status?: string; receiptId?: string };
-            if (parsedReceipt.status === 'begun') {
+            const parsedReceipt = JSON.parse(raw) as { status?: string; state?: string; receiptId?: string };
+            if (parsedReceipt.status === 'started' || parsedReceipt.state === 'started') {
               throw new VideoFlowError(
-                `BLOCKED RECEIPT_UNSETTLED: receipt ${parsedReceipt.receiptId ?? entry} is still open; run vf receipt end first`,
+                `BLOCKED RECEIPT_UNSETTLED: receipt ${parsedReceipt.receiptId ?? entry} is still open (started); run vf receipt end first`,
                 EXIT_CODE.BLOCKED,
                 'BLOCKED',
               );
