@@ -753,17 +753,19 @@
       const out = document.getElementById('vf-v057-output');
       const picksEl = document.getElementById('vf-v057-picks');
       const picks = [];
+      let lastPlanDigest = null;
       const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
       window.__vfAddPick = (item) => {
         picks.push(item);
-        picksEl.innerHTML = `<strong>Pick list (${picks.length}):</strong> ` + picks.map((p) => `<span style="display:inline-block;margin:2px 4px;padding:2px 6px;border-radius:4px;background:#1e293b;">${esc(p.sourceRef)}:${esc(p.sourcePath)}</span>`).join('');
+        lastPlanDigest = null;
+        picksEl.innerHTML = `<strong>Pick list (${picks.length}):</strong> ` + picks.map((p) => `<span style="display:inline-block;margin:2px 4px;padding:2px 6px;border-radius:4px;background:#1e293b;">${esc(p.sourceRef)}:${esc(p.sourcePath)} → ${esc(p.targetPath)} (${esc(p.mode)})</span>`).join('');
       };
       document.getElementById('vf-v057-load-show').addEventListener('click', async () => {
         const ref = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
         const res = await fetch(`/api/show?ref=${encodeURIComponent(ref)}`);
         const data = await res.json();
         const sources = (data.directSources || []).map((s) =>
-          `<tr><td>${esc(s.path)}</td><td><strong>${esc(s.kind)}</strong></td><td>${esc(s.sourceSha ? s.sourceSha.slice(0, 7) : s.runRef || '—')}</td><td><button type="button" onclick="window.__vfAddPick({sourceRef:'${esc(data.sha)}',sourcePath:'${esc(s.path)}'})">Pick</button></td></tr>`
+          `<tr><td>${esc(s.path)}</td><td><strong>${esc(s.kind)}</strong></td><td>${esc(s.sourceSha ? s.sourceSha.slice(0, 7) : s.runRef || '—')}</td><td><button type="button" onclick="window.__vfAddPick({sourceRef:'${esc(data.sha)}',sourcePath:'${esc(s.path)}',mode:'import',targetPath:'${esc(s.path)}'})">Pick</button></td></tr>`
         ).join('');
         out.innerHTML = `<div><strong>Snapshot:</strong> ${esc((data.sha || '').slice(0, 12))} &nbsp;|&nbsp; <strong>Parents:</strong> ${esc((data.parents || []).map((p) => p.slice(0, 7)).join(', ') || 'root')} &nbsp;|&nbsp; <strong>Assets:</strong> ${(data.allAssets || []).length}</div>`
           + `<table style="width:100%;margin-top:8px;border-collapse:collapse;text-align:left;"><thead><tr><th>Path</th><th>Source</th><th>Ref</th><th></th></tr></thead><tbody>${sources}</tbody></table>`;
@@ -794,15 +796,18 @@
           body: JSON.stringify({ baseRef, selections: picks }),
         });
         const data = await res.json();
+        lastPlanDigest = data.planDigest || null;
         out.innerHTML = `<div><strong>Preview (replaced=${picks.length}, kept=${(data.keptPaths || []).length})</strong></div>` +
           `<div style="margin-top:6px;">${esc((data.conflicts || []).join(' | ') || 'No conflicts')}</div>`;
       });
       document.getElementById('vf-v057-apply-picks').addEventListener('click', async () => {
         const baseRef = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
+        const payload = { baseRef, selections: picks };
+        if (lastPlanDigest) payload.expectedPlanDigest = lastPlanDigest;
         const res = await fetch('/api/remix/apply', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ baseRef, selections: picks }),
+          body: JSON.stringify(payload),
         });
         const data = await res.json();
         out.innerHTML = `<div><strong>Apply result:</strong> ${esc(data.sha || data.error || 'done')}</div>`;
