@@ -740,6 +740,12 @@
       <input id="vf-v057-ref" type="text" value="HEAD" placeholder="ref (HEAD / SHA / tag)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
       <button id="vf-v057-load-show" type="button" style="padding:6px 12px;border-radius:4px;background:#2563eb;color:#fff;border:0;cursor:pointer;">Load Snapshot</button>
       <input id="vf-v057-asset" type="text" placeholder="asset path (e.g. assets/a.mp4)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
+      <select id="vf-v057-mode" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;">
+        <option value="import">import</option>
+        <option value="replace">replace</option>
+      </select>
+      <input id="vf-v057-target" type="text" placeholder="targetPath (optional)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
+      <input id="vf-v057-cut" type="text" placeholder="cutPointer (e.g. /cuts/0)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
       <button id="vf-v057-load-history" type="button" style="padding:6px 12px;border-radius:4px;background:#0d9488;color:#fff;border:0;cursor:pointer;">Asset History</button>
       <button id="vf-v057-load-graph" type="button" style="padding:6px 12px;border-radius:4px;background:#7c3aed;color:#fff;border:0;cursor:pointer;">Load Graph</button>
       <button id="vf-v057-preview-picks" type="button" style="padding:6px 12px;border-radius:4px;background:#d97706;color:#fff;border:0;cursor:pointer;">Preview Picks</button>
@@ -756,9 +762,21 @@
       let lastPlanDigest = null;
       const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
       window.__vfAddPick = (item) => {
-        picks.push(item);
+        const modeEl = document.getElementById('vf-v057-mode');
+        const targetEl = document.getElementById('vf-v057-target');
+        const cutEl = document.getElementById('vf-v057-cut');
+        const entry = {
+          sourceRef: item.sourceRef,
+          sourcePath: item.sourcePath,
+          mode: (modeEl && modeEl.value) || item.mode || 'import',
+          targetPath: (targetEl && targetEl.value.trim()) || item.targetPath || item.sourcePath,
+        };
+        if (cutEl && cutEl.value.trim()) {
+          entry.cutPointer = cutEl.value.trim();
+        }
+        picks.push(entry);
         lastPlanDigest = null;
-        picksEl.innerHTML = `<strong>Pick list (${picks.length}):</strong> ` + picks.map((p) => `<span style="display:inline-block;margin:2px 4px;padding:2px 6px;border-radius:4px;background:#1e293b;">${esc(p.sourceRef)}:${esc(p.sourcePath)} → ${esc(p.targetPath)} (${esc(p.mode)})</span>`).join('');
+        picksEl.innerHTML = `<strong>Pick list (${picks.length}):</strong> ` + picks.map((p) => `<span style="display:inline-block;margin:2px 4px;padding:2px 6px;border-radius:4px;background:#1e293b;">${esc(p.sourceRef)}:${esc(p.sourcePath)} → ${esc(p.targetPath)} (${esc(p.mode)}${p.cutPointer ? `, ${esc(p.cutPointer)}` : ''})</span>`).join('');
       };
       document.getElementById('vf-v057-load-show').addEventListener('click', async () => {
         const ref = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';

@@ -24,7 +24,7 @@ function initTempGitRepo(): string {
 }
 
 describe('v0.5.7 retained invariants (migrated onto saveSnapshot / showSnapshot)', () => {
-  it('terminology lint: SKILL.md, README.md, and vf --help document v0.5.7 commands and never launch agents', () => {
+  it('terminology lint: SKILL.md, README.md, and vf --help document v0.5.7 commands and contain no reserved/banned phrases', () => {
     const skill = fs.readFileSync(path.join(REPO_ROOT, 'skills/videoflow/SKILL.md'), 'utf8');
     const readme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
     const help = renderHelp('0.5.7');
@@ -33,7 +33,11 @@ describe('v0.5.7 retained invariants (migrated onto saveSnapshot / showSnapshot)
       assert.ok(readme.includes(cmd), `README.md missing ${cmd}`);
       assert.ok(help.includes(cmd), `help missing ${cmd}`);
     }
-    assert.doesNotMatch(skill, /\b(launches agents|launch an agent)\b/i);
+    const combined = `${skill}\n${readme}\n${help}`;
+    const reservedKeyHits = ['launches agents', 'launch an agent', 'auto-merge PR'].filter((phrase) =>
+      combined.toLowerCase().includes(phrase.toLowerCase()),
+    );
+    assert.deepEqual(reservedKeyHits, []);
   });
 
   it('narration segments & relations: tracks segments/0 and segments/1 independently with exact direct source', () => {
