@@ -603,7 +603,23 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const checkBudget = () => {
           const budgetFile = path.join(repoDir, 'videoflow', 'budget.json');
           if (!fs.existsSync(budgetFile)) return;
-          const b = JSON.parse(fs.readFileSync(budgetFile, 'utf8')) as { authorizedUsd?: number; spentUsd?: number };
+          const b = JSON.parse(fs.readFileSync(budgetFile, 'utf8')) as {
+            capMillionths?: number;
+            spentMillionths?: number;
+            reservedMillionths?: number;
+            authorizedUsd?: number;
+            spentUsd?: number;
+          };
+          if (typeof b.capMillionths === 'number') {
+            const total = (b.spentMillionths ?? 0) + (b.reservedMillionths ?? 0);
+            if (total > b.capMillionths) {
+              throw new VideoFlowError(
+                `BLOCKED BUDGET_EXCEEDED: spent+reserved ${total} exceeds cap ${b.capMillionths} millionths`,
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
+          }
           if (
             typeof b.authorizedUsd === 'number' &&
             typeof b.spentUsd === 'number' &&

@@ -73,4 +73,25 @@ describe('v0.5.7 A2: CLI vf save / show / show --ref / show --asset / show graph
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
   });
+
+  it('blocks vf save when spentMillionths + reservedMillionths exceeds capMillionths', () => {
+    const repoDir = initTempGitRepo();
+    try {
+      const vfDir = path.join(repoDir, 'videoflow');
+      fs.mkdirSync(vfDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(vfDir, 'budget.json'),
+        JSON.stringify({ capMillionths: 1000, spentMillionths: 800, reservedMillionths: 300 }),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(repoDir, 'z.txt'), 'hello\n', 'utf8');
+      const res = spawnSync('node', [CLI_BIN, 'save', '--repo', repoDir, '--paths', 'z.txt'], {
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 28);
+      assert.match(res.stderr, /BUDGET_EXCEEDED/);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });
