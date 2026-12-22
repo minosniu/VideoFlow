@@ -4,7 +4,6 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderHelp } from '../src/cli.js';
-import { COMMAND_REGISTRY, findCommandByLegacy, getCommandDefinition } from '../src/commands/registry.js';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TEST_DIR, '../..');
@@ -45,13 +44,8 @@ describe('R15 skill and role briefs', () => {
     assert.match(handoff, /vf receipt end/);
     assert.equal(/\b(launches agents|launch an agent|vf run)\b/i.test(docs), false);
     for (const head of commandHeads(docs)) {
-      const [token, sub] = head.split(' ');
-      const known =
-        help.includes(token!) ||
-        getCommandDefinition(token!) !== undefined ||
-        findCommandByLegacy(token!, sub) !== undefined ||
-        COMMAND_REGISTRY.some((d) => d.legacyEntries.includes(head) || d.legacyEntries.includes(token!));
-      assert.equal(known, true, head);
+      const token = head.split(' ')[0]!;
+      assert.equal(help.includes(`vf ${token}`) || help.includes(`vf ${head}`), true, head);
     }
   });
 });

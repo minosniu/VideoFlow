@@ -47,20 +47,11 @@ import {
   buildReleaseGraph,
   formatReleaseGraphDiagnostics,
   formatReleaseGraphMermaid,
-  resolveCurrentView,
 } from './relations/release-graph.js';
 import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
-import { listSnapshots, readCommitSummaries, resolveParentSha } from './git/snapshots.js';
+import { listSnapshots, resolveParentSha } from './git/snapshots.js';
 import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
-import { readActiveWorkspace, switchWorkspace } from './workspaces/switch.js';
-import {
-  applyFlagRenames,
-  findCommandByLegacy,
-  getCommandDefinition,
-  renderCommandHelp,
-  renderRegistryHelp,
-  resolveInvocation,
-} from './commands/registry.js';
+import { switchWorkspace } from './workspaces/switch.js';
 import {
   allocateApprovalShortCode,
   consumeApprovalCredential,
@@ -181,7 +172,62 @@ export function resolveHomeDir(
 }
 
 export function renderHelp(version = VERSION): string {
-  return renderRegistryHelp(version);
+  return `vf ${version} — VideoFlow
+
+Usage:
+  vf --help
+  vf --version
+  vf preflight [--json]
+  vf project init --repo <project> --project <id> [--issue <ref>] [--json]
+  vf receipt begin|end --repo <project> --project <id> --file <receipt.json> [--json]
+  vf archive --repo <project> --project <id> --stage <stage> --task <id> --archive-task <id> --run <id> --base <sha> --paths <a,b> [--json]
+  vf status --repo <project> --project <id> --task <id> [--run <id>] [--json]
+  vf release create --repo <project> --project <id> --release <id|auto> --request <id> --at <sha> --final-path <rel> [--approval-file <file>] [--json]
+  vf release verify --repo <project> --release <id> [--json]
+  vf attempt start --repo <main> --project <id> --attempt <id> --from <Vn|sha> --task <id> [--issue <ref>] [--requirement-file <file>] [--json]
+  vf attempt status|pause|abandon --project <id> --attempt <id> [--reason <text>] [--json]
+  vf impact --repo <project> --project <id> --at <Vn|sha> --request <file> [--json]
+  vf change begin --repo <ws> --project <id> --attempt <id> --change <id> --task <id> --plan-file <file> [--json]
+  vf rework next --repo <ws> --change <id> [--json]
+  vf rework reverify --repo <ws> --project <id> --change <id> --stage <stage> --evidence <text> [--json]
+  vf releases --repo <project> --project <id> [--mermaid] [--json]
+  vf attempts --project <id> [--json]
+  vf diff --repo <project> --project <id> --from <Vn|sha> --to <Vn|sha> [--json]
+  vf trace --repo <project> --at <snapshotSha|V1> --path <rel> [--json]
+  vf trace --repo <project> --project <id> --scene <logicalId> --history [--json]
+  vf restore --repo <project> --project <id> --at <Vn|sha> --dest <dir> [--json]
+  vf assets --repo <project> --at <snapshotSha|V1> [--stage <stage>] [--relation produced|imported|used|derived] [--coverage] [--json]
+  vf restore-check --repo <project> --at <sha> --dest <dir> [--json]
+  vf snapshots --repo <project> [--project <id>] [--json]
+  vf index rebuild --repo <project> --project <id> [--json]
+  vf index drop --project <id> [--json]
+  vf switch --repo <project> --project <id> --at <ref> [--expected-generation <n>] [--json]
+  vf recover --project <id> [--reason <text>] [--json]
+  vf remix plan --repo <project> --file <intent.json> [--json]
+  vf remix confirm --repo <project> --plan-file <plan.json> --issue <ISSUE> [--approver <name>] [--supersedes <planId>] [--json]
+  vf remix apply --repo <project> --plan-file <plan.json> --request <id> [--attempt <id>] [--change <id>] [--json]
+  vf remix reopen --repo <project> --attempt <id> --from <snapshotSha> --reason <text> --stages <s1,s2> [--change <id>] [--project <id>] [--json]
+  vf remix task-init --repo <project> --project <id> --issue <ISSUE> --request <commentId> --task <id> --to <owner> --stage <step> --at <sha> [--attempt <id>] [--change <id>] [--json]
+  vf remix op --repo <project> --project <id> --task <id> --action <action> --target <objectRef> --phase <intent|executed|receipted|reconciled|unknown> [--receipt <text>] [--json]
+  vf remix candidate-create --repo <project> --candidate <C<n>> --attempt <id> --plan-digest <sha> --remix-result <id> --at <sha> --final-path <path> --final-sha256 <sha256> --change <id> [--json]
+  vf remix candidate-invalidate --repo <project> --candidate <C<n>> --reason <text> [--json]
+  vf remix code-alloc --repo <project> --project <id> --issue <ISSUE> --prefix <P|C> [--json]
+  vf remix checkpoint-verify --repo <project> --issue <ISSUE> --task <id> --at <sha> --credential-file <file> [--json]
+  vf remix lock-takeover --repo <project> --project <id> --lock-token <token> --to <newOwner> [--json]
+  vf remix status --repo <project> --project <id> --issue <ISSUE> --task <id> [--json]
+  vf remix handoff --repo <project> --project <id> --task <id> --from <owner> --to <nextOwner> --stage <nextStep> --seq <n> --at <sha> [--json]
+  vf remix accept --repo <project> --project <id> --task <id> --to <owner> --stage <step> --seq <n> --at <sha> [--json]
+  vf remix result --repo <project> --project <id> --file <result.json> [--json]
+  vf pipeline prepare --repo <project> --project <id> --file <handoff.json> [--json]
+  vf pipeline release --repo <project> --project <id> --candidate <C#> [--approval-comment <id>] [--release <id|auto>] [--json]
+  vf serve --repo <project> [--project <id>] [--port <n>]
+  vf contract check --repo <project> [--json]
+  vf contract check --fixture <dir> [--json]
+
+VideoFlow reads OpenMontage results and stores snapshots in Git.
+It does not launch agents. Home: $VIDEOFLOW_HOME (default ~/.videoflow).
+Release V1 stays reserved unless --allow-v1 is set, and still requires verified authorization.
+`;
 }
 
 interface ParsedCli {
@@ -214,12 +260,6 @@ interface ParsedCli {
     retry?: string;
     release?: string;
     request?: string;
-    requestId?: string;
-    requestFile?: string;
-    commentId?: string;
-    fromOwner?: string;
-    toOwner?: string;
-    format?: string;
     authorization?: string;
     authorizedAuthors?: string;
     candidate?: string;
@@ -324,12 +364,6 @@ export function parseArgs(argv: string[]): ParsedCli {
       '--retry': 'retry',
       '--release': 'release',
       '--request': 'request',
-      '--request-id': 'requestId',
-      '--request-file': 'requestFile',
-      '--comment-id': 'commentId',
-      '--from-owner': 'fromOwner',
-      '--to-owner': 'toOwner',
-      '--format': 'format',
       '--authorization': 'authorization',
       '--authorized-authors': 'authorizedAuthors',
       '--candidate': 'candidate',
@@ -491,17 +525,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
     }
     if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
       const parsedHelp = argv.length === 0 ? null : parseArgs(argv);
-      if (parsedHelp?.command) {
-        const canonicalDef = getCommandDefinition(parsedHelp.command);
-        if (canonicalDef) {
-          return { exitCode: 0, stdout: renderCommandHelp(canonicalDef), stderr: '' };
-        }
-        const legacyDef = findCommandByLegacy(parsedHelp.command, parsedHelp.subcommand);
-        if (legacyDef) {
-          const queried = parsedHelp.subcommand ? `${parsedHelp.command} ${parsedHelp.subcommand}` : parsedHelp.command;
-          return { exitCode: 0, stdout: renderCommandHelp(legacyDef, queried), stderr: '' };
-        }
-      }
       if (argv.length === 0 || parsedHelp?.flags.help || parsedHelp?.command === undefined) {
         return { exitCode: 0, stdout: renderHelp(), stderr: '' };
       }
@@ -521,73 +544,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         EXIT_CODE.VALIDATION,
         'VALIDATION',
       );
-    }
-
-    const invocation = resolveInvocation(parsed.command, parsed.subcommand);
-    applyFlagRenames(parsed.flags as Record<string, unknown>, invocation.canonicalDef);
-    parsed.command = invocation.command;
-    parsed.subcommand = invocation.subcommand;
-
-    if (parsed.command === 'get-release-graph') {
-      const repoDir = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-      const projectId = requireFlag(parsed.flags.project, '--project');
-      const fmt = parsed.flags.format;
-      if (fmt && fmt !== 'mermaid' && fmt !== 'json') {
-        throw new VideoFlowError(
-          `Unsupported --format "${fmt}". Expected "mermaid" or "json".`,
-          EXIT_CODE.VALIDATION,
-          'VALIDATION',
-        );
-      }
-      if (fmt === 'mermaid' && parsed.flags.json) {
-        throw new VideoFlowError('--format mermaid cannot be combined with --json.', EXIT_CODE.VALIDATION, 'VALIDATION');
-      }
-      if (parsed.flags.mermaid && fmt && fmt !== 'mermaid') {
-        throw new VideoFlowError('--mermaid cannot be combined with --format json.', EXIT_CODE.VALIDATION, 'VALIDATION');
-      }
-      const graph = buildReleaseGraph({ repoDir, projectId, env });
-      if (fmt === 'mermaid' || parsed.flags.mermaid) {
-        return {
-          exitCode: 0,
-          stdout: formatReleaseGraphMermaid(graph),
-          stderr: formatReleaseGraphDiagnostics(graph),
-        };
-      }
-      const summaries = readCommitSummaries(
-        repoDir,
-        graph.nodes.map((n) => n.snapshotSha),
-        env,
-      );
-      const nodes = graph.nodes.map((n) => {
-        const sum = summaries.get(n.snapshotSha);
-        return {
-          releaseId: n.releaseId,
-          snapshotSha: n.snapshotSha,
-          attemptId: n.attemptId,
-          subject: sum?.subject ?? '',
-          committedAt: sum?.committedAt ?? '',
-        };
-      });
-      const generation = readGeneration(homeDir, projectId);
-      const active = readActiveWorkspace(homeDir, projectId);
-      const current = resolveCurrentView(nodes, active, projectId);
-      const payload = {
-        format: 1,
-        projectId,
-        mermaid: formatReleaseGraphMermaid(graph),
-        nodes,
-        solidEdges: graph.solidEdges,
-        dashedEdges: graph.dashedEdges,
-        diagnostics: graph.diagnostics,
-        generation,
-        active,
-        current,
-      };
-      return {
-        exitCode: 0,
-        stdout: parsed.flags.json ? printJson(payload) : `${nodes.length}\n`,
-        stderr: '',
-      };
     }
 
     if (parsed.command === 'preflight') {
