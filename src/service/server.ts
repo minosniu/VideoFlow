@@ -370,6 +370,26 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         sendJson(res, 200, applyRemix({ homeDir, repoDir, plan: body.plan, requestId: body.requestId, env }));
         return;
       }
+      if (req.method === 'GET' && (url.pathname === '/gui/release-popover.js' || url.pathname === '/gui/vendor/mermaid.min.js')) {
+        const rel = url.pathname.slice('/gui/'.length);
+        const candidates = [
+          path.resolve(here, '..', 'gui', rel),
+          path.resolve(here, '..', '..', 'dist', 'gui', rel),
+          path.resolve(here, '..', '..', '..', 'dist', 'gui', rel),
+        ];
+        const filePath = candidates.find((p) => fs.existsSync(p));
+        if (!filePath) {
+          sendJson(res, 404, { error: 'Not found', path: url.pathname });
+          return;
+        }
+        const buf = fs.readFileSync(filePath);
+        res.writeHead(200, {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Content-Length': buf.length,
+        });
+        res.end(buf);
+        return;
+      }
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
         const html = fs.existsSync(indexHtmlPath)
           ? fs.readFileSync(indexHtmlPath, 'utf8')
