@@ -185,27 +185,46 @@ export function applyPickRemix(
     runGit(['update-ref', pinRef, item.sourceSha], { cwd: repoDir, env });
     pinnedRefs.push(pinRef);
 
-    // Optional cutPointer update in edit_decisions.json
+    // Optional cutPointer update in edit_decisions.json (blocks on missing file or out-of-range index)
     if (item.selection.cutPointer) {
+      const m = /^\/cuts\/(\d+)$/.exec(item.selection.cutPointer);
+      if (!m) {
+        throw new BlockedError(
+          'AMBIGUOUS_TARGET',
+          [item.selection.cutPointer],
+          `BLOCKED AMBIGUOUS_TARGET: cutPointer must be an explicit JSON Pointer like /cuts/0, got ${item.selection.cutPointer}`,
+        );
+      }
       const edPath = path.resolve(repoDir, 'edit_decisions.json');
-      if (fs.existsSync(edPath)) {
-        const ed = JSON.parse(fs.readFileSync(edPath, 'utf8')) as { cuts?: Array<Record<string, unknown>> };
-        const m = /^\/cuts\/(\d+)$/.exec(item.selection.cutPointer);
-        if (!m) {
-          throw new BlockedError(
-            'AMBIGUOUS_TARGET',
-            [item.selection.cutPointer],
-            `BLOCKED AMBIGUOUS_TARGET: cutPointer must be an explicit JSON Pointer like /cuts/0, got ${item.selection.cutPointer}`,
-          );
-        }
-        const idx = Number(m[1]);
-        if (Array.isArray(ed.cuts) && ed.cuts[idx]) {
-          ed.cuts[idx] = { ...ed.cuts[idx], source: item.selection.targetPath };
-          fs.writeFileSync(edPath, `${JSON.stringify(ed, null, 2)}\n`, 'utf8');
-          if (!pathsToSave.includes('edit_decisions.json')) {
-            pathsToSave.push('edit_decisions.json');
-          }
-        }
+      if (!fs.existsSync(edPath)) {
+        throw new BlockedError(
+          'EDIT_DECISIONS_MISSING',
+          ['edit_decisions.json'],
+          `BLOCKED EDIT_DECISIONS_MISSING: cannot apply cutPointer ${item.selection.cutPointer} because edit_decisions.json is missing`,
+        );
+      }
+      const ed = JSON.parse(fs.readFileSync(edPath, 'utf8')) as { cuts?: Array<Record<string, unknown>> };
+      const idx = Number(m[1]);
+      if (!Array.isArray(ed.cuts) || idx < 0 || idx >= ed.cuts.length || !ed.cuts[idx]) {
+        throw new BlockedError(
+          'CUT_OUT_OF_RANGE',
+          [item.selection.cutPointer],
+          `BLOCKED CUT_OUT_OF_RANGE: ${item.selection.cutPointer} is out of bounds (cuts length=${Array.isArray(ed.cuts) ? ed.cuts.length : 0})`,
+        );
+      }
+      ed.cuts[idx] = { ...ed.cuts[idx], source: item.selection.targetPath };
+      fs.writeFileSync(edPath, `${JSON.stringify(ed, null, 2)}\n`, 'utf8');
+      // Read back to confirm integrity
+      const readBack = JSON.parse(fs.readFileSync(edPath, 'utf8')) as { cuts?: Array<{ source?: string }> };
+      if (readBack.cuts?.[idx]?.source !== item.selection.targetPath) {
+        throw new BlockedError(
+          'EDIT_DECISIONS_WRITE_FAILED',
+          [item.selection.cutPointer],
+          `BLOCKED EDIT_DECISIONS_WRITE_FAILED: read-back mismatch at ${item.selection.cutPointer}`,
+        );
+      }
+      if (!pathsToSave.includes('edit_decisions.json')) {
+        pathsToSave.push('edit_decisions.json');
       }
     }
 
