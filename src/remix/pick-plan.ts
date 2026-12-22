@@ -185,6 +185,30 @@ export function applyPickRemix(
     runGit(['update-ref', pinRef, item.sourceSha], { cwd: repoDir, env });
     pinnedRefs.push(pinRef);
 
+    // Optional cutPointer update in edit_decisions.json
+    if (item.selection.cutPointer) {
+      const edPath = path.resolve(repoDir, 'edit_decisions.json');
+      if (fs.existsSync(edPath)) {
+        const ed = JSON.parse(fs.readFileSync(edPath, 'utf8')) as { cuts?: Array<Record<string, unknown>> };
+        const m = /^\/cuts\/(\d+)$/.exec(item.selection.cutPointer);
+        if (!m) {
+          throw new BlockedError(
+            'AMBIGUOUS_TARGET',
+            [item.selection.cutPointer],
+            `BLOCKED AMBIGUOUS_TARGET: cutPointer must be an explicit JSON Pointer like /cuts/0, got ${item.selection.cutPointer}`,
+          );
+        }
+        const idx = Number(m[1]);
+        if (Array.isArray(ed.cuts) && ed.cuts[idx]) {
+          ed.cuts[idx] = { ...ed.cuts[idx], source: item.selection.targetPath };
+          fs.writeFileSync(edPath, `${JSON.stringify(ed, null, 2)}\n`, 'utf8');
+          if (!pathsToSave.includes('edit_decisions.json')) {
+            pathsToSave.push('edit_decisions.json');
+          }
+        }
+      }
+    }
+
     const pickRec = validatePickRecord({
       format: PICK_RECORD_FORMAT,
       opId: `${opId}-${i}`,
