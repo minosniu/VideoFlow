@@ -179,3 +179,16 @@ vf trace --repo "$REPO" --project "$PROJECT_ID" --source scene-02 --direction bo
 - **Historical Media Preview (Range 206)** → `GET /api/media?path=<rel>&at=<sha>`
 
 For fault-injection testing only, `VF_TEST_FAULT=remix-apply:<after-refs|after-copy|after-patch>` forces an `OP_INTERRUPTED` abort at the named checkpoint. It is ignored when unset.
+
+## v0.5.5 Release Relation Graph (Mermaid)
+
+Export a read-only Mermaid `flowchart LR` showing every valid release of a project, its design lineage, and its recorded large-media inheritance:
+
+```sh
+vf releases --repo "$REPO" --project "$PROJECT_ID" --mermaid > releases.mmd
+```
+
+- **Solid line (`V4 --> V5`)**: nearest upstream release(s) in Git parent history (transitive ancestors omitted; independent of V numbers, timestamps, or `sourceReleaseId`).
+- **Dashed line (`V1 -.-> V5`)**: large-media (`isLfsPath`) `reuse` / `inherit` entries verified from the target release's locked snapshot `body.remix` record and result. Deduplicated per `(source, target)` with no edge label.
+- **Diagnostics**: written to `stderr` only; `stdout` contains only raw `flowchart LR` source (no Markdown fence). `--mermaid` is mutually exclusive with `--json` and requires `--project`.
+- **Limits**: a missing dashed line means **not recorded** (or missing/ambiguous evidence), not that the material was not reused. Older releases without a usable `remix` reference still appear as nodes with their Git solid lines. The export never checks out branches, pulls LFS objects, rebuilds the index, or writes to `$VIDEOFLOW_HOME`.

@@ -62,3 +62,33 @@ export function resolveParentSha(
   const res = runGit(['rev-parse', `${sha}^${parentIndex}`], { cwd: repoDir, env });
   return res.stdout.trim();
 }
+
+export function isShallowRepo(repoDir: string, env?: NodeJS.ProcessEnv): boolean {
+  const res = runGit(['rev-parse', '--is-shallow-repository'], { cwd: repoDir, env });
+  return res.stdout.trim() === 'true';
+}
+
+export function readCommitParents(
+  repoDir: string,
+  shas: string[],
+  env?: NodeJS.ProcessEnv,
+): Map<string, string[]> {
+  const parentsMap = new Map<string, string[]>();
+  const unique = [...new Set(shas.filter(Boolean))];
+  if (unique.length === 0) return parentsMap;
+  const res = runGit(['rev-list', '--parents', '--topo-order', ...unique], {
+    cwd: repoDir,
+    env,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  for (const line of res.stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split(/\s+/);
+    const sha = parts[0];
+    if (sha) {
+      parentsMap.set(sha, parts.slice(1));
+    }
+  }
+  return parentsMap;
+}

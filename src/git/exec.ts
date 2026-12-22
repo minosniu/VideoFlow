@@ -5,6 +5,7 @@ export interface GitExecOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   allowFail?: boolean;
+  maxBuffer?: number;
 }
 
 export interface GitExecResult {
@@ -31,6 +32,7 @@ export function runGit(
       env: gitEnv(options.env ?? process.env),
       encoding: 'utf8',
       timeout: 30_000,
+      ...(options.maxBuffer !== undefined ? { maxBuffer: options.maxBuffer } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     return { status: 0, stdout: stdout ?? '', stderr: '' };
