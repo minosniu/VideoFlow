@@ -149,6 +149,7 @@
     }
 
     async function initRemixControls() {
+      if (!document.getElementById('sel-base')) return;
       try {
         const res = await fetch('/api/snapshots');
         const data = await res.json();
