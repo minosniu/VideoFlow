@@ -732,5 +732,44 @@
       }
     });
   </script>
+
+  <!-- v0.5.7 Multi-View Panel: Snapshot Browser, Asset History, Pick List, Graph -->
+  <section id="vf-v057-panel" style="margin:16px;padding:16px;border:1px solid #334155;border-radius:8px;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;">
+    <h2 style="margin:0 0 12px;font-size:16px;">v0.5.7 Snapshot Explorer</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <input id="vf-v057-ref" type="text" value="HEAD" placeholder="ref (HEAD / SHA / tag)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
+      <button id="vf-v057-load-show" type="button" style="padding:6px 12px;border-radius:4px;background:#2563eb;color:#fff;border:0;cursor:pointer;">Load Snapshot</button>
+      <input id="vf-v057-asset" type="text" placeholder="asset path (e.g. assets/a.mp4)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
+      <button id="vf-v057-load-history" type="button" style="padding:6px 12px;border-radius:4px;background:#0d9488;color:#fff;border:0;cursor:pointer;">Asset History</button>
+      <button id="vf-v057-load-graph" type="button" style="padding:6px 12px;border-radius:4px;background:#7c3aed;color:#fff;border:0;cursor:pointer;">Load Graph</button>
+    </div>
+    <div id="vf-v057-output" style="font-size:12px;white-space:pre-wrap;background:#020617;padding:12px;border-radius:6px;max-height:280px;overflow:auto;">Ready.</div>
+    <div id="vf-v057-picks" style="margin-top:8px;font-size:12px;color:#94a3b8;">Pick list: empty</div>
+  </section>
+  <script>
+    (() => {
+      const out = document.getElementById('vf-v057-output');
+      const picksEl = document.getElementById('vf-v057-picks');
+      const picks = [];
+      window.__vfAddPick = (item) => {
+        picks.push(item);
+        picksEl.textContent = `Pick list (${picks.length}): ` + picks.map((p) => `${p.sourceRef}:${p.sourcePath}`).join(', ');
+      };
+      document.getElementById('vf-v057-load-show').addEventListener('click', async () => {
+        const ref = encodeURIComponent(document.getElementById('vf-v057-ref').value.trim() || 'HEAD');
+        const res = await fetch(`/api/show?ref=${ref}`);
+        out.textContent = JSON.stringify(await res.json(), null, 2);
+      });
+      document.getElementById('vf-v057-load-history').addEventListener('click', async () => {
+        const asset = encodeURIComponent(document.getElementById('vf-v057-asset').value.trim());
+        const res = await fetch(`/api/asset-history?asset=${asset}`);
+        out.textContent = JSON.stringify(await res.json(), null, 2);
+      });
+      document.getElementById('vf-v057-load-graph').addEventListener('click', async () => {
+        const res = await fetch('/api/graph');
+        out.textContent = JSON.stringify(await res.json(), null, 2);
+      });
+    })();
+  </script>
 </body>
 </html>
