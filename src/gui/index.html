@@ -743,7 +743,7 @@
       <button id="vf-v057-load-history" type="button" style="padding:6px 12px;border-radius:4px;background:#0d9488;color:#fff;border:0;cursor:pointer;">Asset History</button>
       <button id="vf-v057-load-graph" type="button" style="padding:6px 12px;border-radius:4px;background:#7c3aed;color:#fff;border:0;cursor:pointer;">Load Graph</button>
     </div>
-    <div id="vf-v057-output" style="font-size:12px;white-space:pre-wrap;background:#020617;padding:12px;border-radius:6px;max-height:280px;overflow:auto;">Ready.</div>
+    <div id="vf-v057-output" style="font-size:12px;background:#020617;padding:12px;border-radius:6px;max-height:320px;overflow:auto;">Ready.</div>
     <div id="vf-v057-picks" style="margin-top:8px;font-size:12px;color:#94a3b8;">Pick list: empty</div>
   </section>
   <script>
@@ -751,23 +751,38 @@
       const out = document.getElementById('vf-v057-output');
       const picksEl = document.getElementById('vf-v057-picks');
       const picks = [];
+      const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
       window.__vfAddPick = (item) => {
         picks.push(item);
-        picksEl.textContent = `Pick list (${picks.length}): ` + picks.map((p) => `${p.sourceRef}:${p.sourcePath}`).join(', ');
+        picksEl.innerHTML = `<strong>Pick list (${picks.length}):</strong> ` + picks.map((p) => `<span style="display:inline-block;margin:2px 4px;padding:2px 6px;border-radius:4px;background:#1e293b;">${esc(p.sourceRef)}:${esc(p.sourcePath)}</span>`).join('');
       };
       document.getElementById('vf-v057-load-show').addEventListener('click', async () => {
-        const ref = encodeURIComponent(document.getElementById('vf-v057-ref').value.trim() || 'HEAD');
-        const res = await fetch(`/api/show?ref=${ref}`);
-        out.textContent = JSON.stringify(await res.json(), null, 2);
+        const ref = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
+        const res = await fetch(`/api/show?ref=${encodeURIComponent(ref)}`);
+        const data = await res.json();
+        const sources = (data.directSources || []).map((s) =>
+          `<tr><td>${esc(s.path)}</td><td><strong>${esc(s.kind)}</strong></td><td>${esc(s.sourceSha ? s.sourceSha.slice(0, 7) : s.runRef || '—')}</td><td><button type="button" onclick="window.__vfAddPick({sourceRef:'${esc(data.sha)}',sourcePath:'${esc(s.path)}'})">Pick</button></td></tr>`
+        ).join('');
+        out.innerHTML = `<div><strong>Snapshot:</strong> ${esc((data.sha || '').slice(0, 12))} &nbsp;|&nbsp; <strong>Parents:</strong> ${esc((data.parents || []).map((p) => p.slice(0, 7)).join(', ') || 'root')} &nbsp;|&nbsp; <strong>Assets:</strong> ${(data.allAssets || []).length}</div>`
+          + `<table style="width:100%;margin-top:8px;border-collapse:collapse;text-align:left;"><thead><tr><th>Path</th><th>Source</th><th>Ref</th><th></th></tr></thead><tbody>${sources}</tbody></table>`;
       });
       document.getElementById('vf-v057-load-history').addEventListener('click', async () => {
-        const asset = encodeURIComponent(document.getElementById('vf-v057-asset').value.trim());
-        const res = await fetch(`/api/asset-history?asset=${asset}`);
-        out.textContent = JSON.stringify(await res.json(), null, 2);
+        const asset = document.getElementById('vf-v057-asset').value.trim();
+        const res = await fetch(`/api/asset-history?asset=${encodeURIComponent(asset)}`);
+        const data = await res.json();
+        const rows = (data.rows || []).map((r) =>
+          `<tr><td>${esc(r.snapshotSha ? r.snapshotSha.slice(0, 7) : '')}</td><td>${esc(r.grouping)}</td><td>${esc(r.sourceKind)}</td><td>${esc((r.refs || []).join(', '))}</td></tr>`
+        ).join('');
+        const cov = data.coverage || {};
+        out.innerHTML = `<div><strong>Asset:</strong> ${esc(data.asset)} &nbsp;|&nbsp; <strong>Coverage:</strong> ${(cov.refsScanned || []).length} refs, shallow=${esc(cov.shallow)}, missing=${esc(cov.missingObjects ?? 0)}</div>`
+          + `<table style="width:100%;margin-top:8px;border-collapse:collapse;text-align:left;"><thead><tr><th>Snapshot</th><th>Group</th><th>Source</th><th>Tags</th></tr></thead><tbody>${rows}</tbody></table>`;
       });
       document.getElementById('vf-v057-load-graph').addEventListener('click', async () => {
         const res = await fetch('/api/graph');
-        out.textContent = JSON.stringify(await res.json(), null, 2);
+        const data = await res.json();
+        const nodes = (data.nodes || []).map((n) => `<li><strong>${esc(n.shortSha)}</strong> ${esc(n.subject)} ${n.tags && n.tags.length ? `[${esc(n.tags.join(', '))}]` : ''}</li>`).join('');
+        const edges = (data.edges || []).map((e) => `<li>${esc(e.from.slice(0, 7))} → ${esc(e.to.slice(0, 7))} <em>(${esc(e.kind)}${e.path ? `: ${esc(e.path)}` : ''})</em></li>`).join('');
+        out.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><strong>Nodes (${(data.nodes || []).length})</strong><ul>${nodes}</ul></div><div><strong>Edges (${(data.edges || []).length})</strong><ul>${edges}</ul></div></div>`;
       });
     })();
   </script>
