@@ -96,4 +96,46 @@ describe('v0.5.7 A5 / §7.1(3) & save gates & clone', () => {
       fs.rmSync(cloneDir, { recursive: true, force: true });
     }
   });
+
+  it('§7.1(3) remaining 3 rows: same OID across S1->S2, import-only not used, replaced A only in old snapshot', () => {
+    const repoDir = initTempGitRepo();
+    try {
+      fs.mkdirSync(path.join(repoDir, 'assets'), { recursive: true });
+      // S1: A v1
+      fs.writeFileSync(path.join(repoDir, 'assets/A.mp4'), 'same-oid-bytes', 'utf8');
+      const s1 = saveSnapshot({ repoDir, paths: ['assets/A.mp4'], message: 'S1 A v1' });
+
+      // S2: A continues with same OID from S1
+      fs.writeFileSync(path.join(repoDir, 'assets/other.mp4'), 'other', 'utf8');
+      const s2 = saveSnapshot({ repoDir, paths: ['assets/other.mp4'], message: 'S2' });
+
+      const v1 = showSnapshot(repoDir, s1.sha);
+      const v2 = showSnapshot(repoDir, s2.sha);
+      const a1 = v1.allAssets.find((e) => e.path === 'assets/A.mp4');
+      const a2 = v2.allAssets.find((e) => e.path === 'assets/A.mp4');
+      assert.ok(a1 && a2);
+      assert.equal(a1.blobSha, a2.blobSha);
+      assert.equal(v2.directSources.find((d) => d.path === 'assets/A.mp4')?.kind, 'continued');
+      assert.equal(v2.directSources.find((d) => d.path === 'assets/A.mp4')?.sourceSha, s1.sha);
+
+      // Import-only asset (no edit_decisions reference) is in allAssets, not marked as used in edit
+      fs.mkdirSync(path.join(repoDir, 'assets/imports'), { recursive: true });
+      fs.writeFileSync(path.join(repoDir, 'assets/imports/imp.mp4'), 'imp-bytes', 'utf8');
+      const s3 = saveSnapshot({ repoDir, paths: ['assets/imports/imp.mp4'], message: 'S3 import-only' });
+      const v3 = showSnapshot(repoDir, s3.sha);
+      assert.ok(v3.allAssets.some((e) => e.path === 'assets/imports/imp.mp4'));
+      assert.equal(v3.capabilities.canRemixReplace, false);
+
+      // Replaced A is only visible in old snapshot (S1/S2), new snapshot S4 has new A
+      fs.writeFileSync(path.join(repoDir, 'assets/A.mp4'), 'replaced-a-bytes', 'utf8');
+      const s4 = saveSnapshot({ repoDir, paths: ['assets/A.mp4'], message: 'S4 replace A' });
+      const v4 = showSnapshot(repoDir, s4.sha);
+      const a4 = v4.allAssets.find((e) => e.path === 'assets/A.mp4');
+      assert.ok(a4);
+      assert.notEqual(a4.blobSha, a1.blobSha);
+      assert.ok(v4.changesVsParents[0]?.replaced.includes('assets/A.mp4'));
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });
