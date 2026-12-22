@@ -80,6 +80,15 @@ export function planPickRemix(
         `Target ${base.sha.slice(0, 7)} does not support replace: ${caps.reasons.map((r) => r.message).join('; ')}`,
       );
     }
+    if (sel.cutPointer && !/^\/cuts\/\d+$/.test(sel.cutPointer)) {
+      const edData = baseNative.editDecisions.data as { cuts?: unknown[] } | undefined;
+      const candidates = Array.isArray(edData?.cuts)
+        ? edData.cuts.map((_, idx) => `/cuts/${idx}`)
+        : [];
+      conflicts.push(
+        `AMBIGUOUS_TARGET: cutPointer "${sel.cutPointer}" is not an explicit JSON Pointer (candidates: ${candidates.join(', ') || 'none'})`,
+      );
+    }
     if (seenTargets.has(sel.targetPath)) {
       conflicts.push(`CONFLICT: multiple selections target ${sel.targetPath}`);
     }

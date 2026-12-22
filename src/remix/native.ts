@@ -45,13 +45,19 @@ export function detectAssetManifestShape(data: Record<string, unknown> | null | 
 
 export function resolveCutAt(
   editDecisions: Record<string, unknown> | null | undefined,
-  options: { ordinal?: number; sceneId?: string; logicalSceneId?: string },
+  options: { ordinal?: number; explicitCut?: boolean; sceneId?: string; logicalSceneId?: string },
 ): { cut: Record<string, unknown>; index: number; durationSeconds?: number; startSeconds?: number; shape: ArtifactShape } | null {
   if (!editDecisions || !Array.isArray(editDecisions.cuts)) return null;
   const cuts = editDecisions.cuts as Array<Record<string, unknown>>;
   const shape = detectEditDecisionsShape(editDecisions);
   let idx = -1;
-  if (options.ordinal !== undefined && options.ordinal >= 1 && options.ordinal <= cuts.length) {
+  // Ordinal indexing is only allowed when explicitly requested (e.g. --cut N)
+  if (
+    options.explicitCut === true &&
+    options.ordinal !== undefined &&
+    options.ordinal >= 1 &&
+    options.ordinal <= cuts.length
+  ) {
     idx = options.ordinal - 1;
   } else if (options.sceneId || options.logicalSceneId) {
     idx = cuts.findIndex(

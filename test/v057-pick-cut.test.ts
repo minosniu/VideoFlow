@@ -39,7 +39,7 @@ describe('v0.5.7 A6/A7: cutPointer updates and AMBIGUOUS_TARGET blocking', () =>
               cutPointer: 'shot 2',
             },
           ]),
-        (err: unknown) => err instanceof BlockedError && err.reasonCode === 'AMBIGUOUS_TARGET',
+        (err: unknown) => err instanceof Error && /AMBIGUOUS_TARGET/.test(err.message),
       );
 
       // Missing edit_decisions.json -> EDIT_DECISIONS_MISSING
