@@ -742,6 +742,8 @@
       <input id="vf-v057-asset" type="text" placeholder="asset path (e.g. assets/a.mp4)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
       <button id="vf-v057-load-history" type="button" style="padding:6px 12px;border-radius:4px;background:#0d9488;color:#fff;border:0;cursor:pointer;">Asset History</button>
       <button id="vf-v057-load-graph" type="button" style="padding:6px 12px;border-radius:4px;background:#7c3aed;color:#fff;border:0;cursor:pointer;">Load Graph</button>
+      <button id="vf-v057-preview-picks" type="button" style="padding:6px 12px;border-radius:4px;background:#d97706;color:#fff;border:0;cursor:pointer;">Preview Picks</button>
+      <button id="vf-v057-apply-picks" type="button" style="padding:6px 12px;border-radius:4px;background:#16a34a;color:#fff;border:0;cursor:pointer;">Apply Picks</button>
     </div>
     <div id="vf-v057-output" style="font-size:12px;background:#020617;padding:12px;border-radius:6px;max-height:320px;overflow:auto;">Ready.</div>
     <div id="vf-v057-picks" style="margin-top:8px;font-size:12px;color:#94a3b8;">Pick list: empty</div>
@@ -783,6 +785,27 @@
         const nodes = (data.nodes || []).map((n) => `<li><strong>${esc(n.shortSha)}</strong> ${esc(n.subject)} ${n.tags && n.tags.length ? `[${esc(n.tags.join(', '))}]` : ''}</li>`).join('');
         const edges = (data.edges || []).map((e) => `<li>${esc(e.from.slice(0, 7))} → ${esc(e.to.slice(0, 7))} <em>(${esc(e.kind)}${e.path ? `: ${esc(e.path)}` : ''})</em></li>`).join('');
         out.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><strong>Nodes (${(data.nodes || []).length})</strong><ul>${nodes}</ul></div><div><strong>Edges (${(data.edges || []).length})</strong><ul>${edges}</ul></div></div>`;
+      });
+      document.getElementById('vf-v057-preview-picks').addEventListener('click', async () => {
+        const baseRef = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
+        const res = await fetch('/api/remix/plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ baseRef, selections: picks }),
+        });
+        const data = await res.json();
+        out.innerHTML = `<div><strong>Preview (replaced=${picks.length}, kept=${(data.keptPaths || []).length})</strong></div>` +
+          `<div style="margin-top:6px;">${esc((data.conflicts || []).join(' | ') || 'No conflicts')}</div>`;
+      });
+      document.getElementById('vf-v057-apply-picks').addEventListener('click', async () => {
+        const baseRef = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
+        const res = await fetch('/api/remix/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ baseRef, selections: picks }),
+        });
+        const data = await res.json();
+        out.innerHTML = `<div><strong>Apply result:</strong> ${esc(data.sha || data.error || 'done')}</div>`;
       });
     })();
   </script>
