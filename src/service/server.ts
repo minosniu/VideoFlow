@@ -9,7 +9,6 @@ import { readCommitSummaries } from '../git/snapshots.js';
 import { projectStateDir } from '../state/paths.js';
 import { readGeneration } from '../state/store.js';
 import { parseByteRange } from '../gui/range.js';
-import { loadDerivedSnapshots } from '../index/store.js';
 import { listAssets } from '../relations/query.js';
 import { buildSnapshotGraph, showAssetHistory, showSnapshot } from '../relations/show.js';
 import {
@@ -19,7 +18,6 @@ import {
 } from '../relations/release-graph.js';
 import { applyPickRemix, planPickRemix, type PickSelection } from '../remix/pick-plan.js';
 import { applyRemix, confirmRemix, planRemix, traceRemixSource, type RemixIntent, type RemixPlan } from '../remix/index.js';
-import { startAttempt } from '../workspaces/attempt.js';
 import { readActiveWorkspace, SwitchCommittedLogError, switchToRelease, switchWorkspace } from '../workspaces/switch.js';
 
 export interface LocalServerOptions {
@@ -106,8 +104,7 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/snapshots') {
-        const graph = loadDerivedSnapshots({ homeDir, repoDir, projectId, env });
-        sendJson(res, 200, graph);
+        sendJson(res, 200, buildSnapshotGraph(repoDir, env));
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/releases/graph') {

@@ -24,5 +24,8 @@ describe('v0.5.7 A8: retired legacy commands exit with VALIDATION and deleted fi
     assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/diagnostics.ts')), false);
     assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/remix/evidence-import.ts')), false);
     assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/pipeline')), false);
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/workspaces/attempt.ts')), false);
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/index/store.ts')), false);
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/remix/candidate.ts')), false);
   });
 });

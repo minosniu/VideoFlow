@@ -51,7 +51,6 @@ import {
 } from './relations/release-graph.js';
 import { analyzeImpact, type ImpactRequest } from './relations/impact.js';
 import { listSnapshots, resolveParentSha } from './git/snapshots.js';
-import { dropDerivedIndex, loadDerivedSnapshots, rebuildDerivedIndex } from './index/store.js';
 import { switchWorkspace } from './workspaces/switch.js';
 import {
   allocateApprovalShortCode,
@@ -64,10 +63,7 @@ import { assertReworkGate } from './archive/rework.js';
 import {
   applyRemix,
   confirmRemix,
-  createCandidateRecord,
-  invalidateCandidate,
   planRemix,
-  readCandidateRecord,
   recordRemixResult,
   reopenRemix,
   recoverOpLog,
@@ -83,7 +79,6 @@ import { listAttempts, listReleases, traceSceneHistory } from './relations/histo
 import { diffSnapshots } from './relations/diff.js';
 import { beginChange, type ChangeBeginOptions } from './archive/change.js';
 import { reworkNext, reworkReverify } from './archive/rework.js';
-import { abandonAttempt, getAttemptStatus, pauseAttempt, startAttempt } from './workspaces/attempt.js';
 import { resolveCommitSha } from './git/index.js';
 import type { ReleaseApproval } from './contract/types.js';
 import {
@@ -947,25 +942,11 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             throw new VideoFlowError('BLOCKED MANAGED_FLAG_REQUIRED: --candidate is required in managed mode', EXIT_CODE.BLOCKED, 'BLOCKED');
           }
           const snapshotSha = requireFlag(parsed.flags.at, '--at');
-          const cand = readCandidateRecord(repo, parsed.flags.candidate);
-          if (!cand) {
-            throw new VideoFlowError(`BLOCKED CANDIDATE_NOT_FOUND: ${parsed.flags.candidate}`, EXIT_CODE.BLOCKED, 'BLOCKED');
-          }
-          if (cand.invalidated) {
-            throw new VideoFlowError(`BLOCKED CANDIDATE_INVALIDATED: ${parsed.flags.candidate}`, EXIT_CODE.BLOCKED, 'BLOCKED');
-          }
-          if (cand.snapshotSha !== snapshotSha || cand.attemptId !== parsed.flags.attempt || cand.resultId !== parsed.flags.remixResult) {
-            throw new VideoFlowError(`BLOCKED CANDIDATE_MISMATCH: candidate ${parsed.flags.candidate} does not match release inputs`, EXIT_CODE.BLOCKED, 'BLOCKED');
-          }
-          // Verify change record exists and rework todo[] is completely cleared before release
-          if (!readChangeRecord(repo, cand.changeId)) {
-            throw new VideoFlowError(
-              `BLOCKED CHANGE_NOT_FOUND: change record ${cand.changeId} not found for candidate ${parsed.flags.candidate}`,
-              EXIT_CODE.BLOCKED,
-              'BLOCKED',
-            );
-          }
-          assertReworkGate({ repoDir: repo, changeId: cand.changeId, stage: 'release' });
+          throw new VideoFlowError(
+            'BLOCKED CANDIDATE_RETIRED: managed candidate records were retired in v0.5.7; use vf publish.',
+            EXIT_CODE.VALIDATION,
+            'VALIDATION',
+          );
           // Verify native publish review is completed and approved
           const publishCheckpoint = verifyNativeCheckpoint(repo, 'publish');
           if (publishCheckpoint.status !== 'completed' || publishCheckpoint.human_approved !== true) {
@@ -990,7 +971,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           const snapshotTree = listTree(repo, snapshotSha, env);
           const matchedResultPath = snapshotTree.find(
             (p) => p.startsWith('videoflow/remixes/') && p.includes('/results/') && p.endsWith(`/${parsed.flags.remixResult}.json`),
-          );
+          ) ?? '';
           if (!matchedResultPath) {
             throw new VideoFlowError(
               `BLOCKED REMIX_RESULT_NOT_FOUND: remix result ${parsed.flags.remixResult} not found in snapshot ${snapshotSha}`,
@@ -1073,17 +1054,19 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
                 'BLOCKED',
               );
             }
-            const realDir = fs.existsSync(protectedCredDir) ? fs.realpathSync(protectedCredDir) : path.resolve(protectedCredDir);
-            const realCred = fs.existsSync(pendingCredentialPath) ? fs.realpathSync(pendingCredentialPath) : pendingCredentialPath;
+            const safeProtectedDir = protectedCredDir!;
+            const safePendingCred = pendingCredentialPath!;
+            const realDir = fs.existsSync(safeProtectedDir) ? fs.realpathSync(safeProtectedDir) : path.resolve(safeProtectedDir);
+            const realCred = fs.existsSync(safePendingCred) ? fs.realpathSync(safePendingCred) : safePendingCred;
             if (!realCred.startsWith(`${realDir}${path.sep}`)) {
               throw new VideoFlowError(
-                `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${protectedCredDir}`,
+                `BLOCKED APPROVAL_CREDENTIAL_PATH_FORBIDDEN: credential file must be inside protected dir ${safeProtectedDir}`,
                 EXIT_CODE.BLOCKED,
                 'BLOCKED',
               );
             }
             const verifiedCred = verifyApprovalCredential({
-              credentialPath: pendingCredentialPath,
+              credentialPath: safePendingCred,
               authorizedAuthors: authors,
               issueRef,
               taskId,
@@ -1152,56 +1135,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         };
       }
       throw new VideoFlowError('Usage: vf release create|verify', EXIT_CODE.VALIDATION, 'VALIDATION');
-    }
-
-    if (parsed.command === 'attempt') {
-      const projectId = requireFlag(parsed.flags.project, '--project');
-      const attemptId = requireFlag(parsed.flags.attempt, '--attempt');
-      if (parsed.subcommand === 'start') {
-        const result = startAttempt({
-          repoDir: path.resolve(requireFlag(parsed.flags.repo, '--repo')),
-          homeDir,
-          projectId,
-          attemptId,
-          from: requireFlag(parsed.flags.from, '--from'),
-          taskId: requireFlag(parsed.flags.task, '--task'),
-          issueRef: parsed.flags.issue,
-          requirementFile: parsed.flags.requirementFile
-            ? path.resolve(parsed.flags.requirementFile)
-            : undefined,
-          env,
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson({ ok: true, ...result }) : `${result.attempt.worktreePath}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'status') {
-        const attempt = getAttemptStatus(homeDir, projectId, attemptId);
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson({ ok: true, attempt }) : `${attempt.status}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'pause') {
-        const attempt = pauseAttempt(homeDir, projectId, attemptId, parsed.flags.reason);
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson({ ok: true, attempt }) : `${attempt.status}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'abandon') {
-        const attempt = abandonAttempt(homeDir, projectId, attemptId, parsed.flags.reason);
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson({ ok: true, attempt }) : `${attempt.status}\n`,
-          stderr: '',
-        };
-      }
-      throw new VideoFlowError('Usage: vf attempt start|status|pause|abandon', EXIT_CODE.VALIDATION, 'VALIDATION');
     }
 
     if (parsed.command === 'impact') {
@@ -1340,14 +1273,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
 
     if (parsed.command === 'snapshots') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-      const result = parsed.flags.project
-        ? loadDerivedSnapshots({
-            homeDir,
-            repoDir: repo,
-            projectId: parsed.flags.project,
-            env,
-          })
-        : listSnapshots(repo, env);
+      const result = listSnapshots(repo, env);
       return {
         exitCode: 0,
         stdout: parsed.flags.json ? printJson(result) : `${result.snapshots.length}\n`,
@@ -1355,36 +1281,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       };
     }
 
-    if (parsed.command === 'index') {
-      const projectId = requireFlag(parsed.flags.project, '--project');
-      if (parsed.subcommand === 'rebuild') {
-        const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-        const info = rebuildDerivedIndex({
-          homeDir,
-          repoDir: repo,
-          projectId,
-          env,
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(info) : `${info.backend}:${info.snapshotCount}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'drop') {
-        const dropped = dropDerivedIndex(homeDir, projectId);
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(dropped) : `${dropped.removed.length}\n`,
-          stderr: '',
-        };
-      }
-      throw new VideoFlowError(
-        `Unknown index subcommand "${parsed.subcommand ?? ''}". Use rebuild or drop.`,
-        EXIT_CODE.VALIDATION,
-        'VALIDATION',
-      );
-    }
 
     if (parsed.command === 'switch') {
       const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
@@ -1783,35 +1679,12 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           stderr: '',
         };
       }
-      if (parsed.subcommand === 'candidate-create') {
-        const res = createCandidateRecord({
-          repoDir: repo,
-          candidateId: requireFlag(parsed.flags.candidate, '--candidate'),
-          attemptId: requireFlag(parsed.flags.attempt, '--attempt'),
-          planDigest: requireFlag(parsed.flags.planDigest ?? parsed.flags.planFile, '--plan-digest'),
-          resultId: requireFlag(parsed.flags.remixResult, '--remix-result'),
-          snapshotSha: requireFlag(parsed.flags.at, '--at'),
-          finalPath: requireFlag(parsed.flags.finalPath, '--final-path'),
-          finalSha256: requireFlag(parsed.flags.finalSha256 ?? parsed.flags.authorization, '--final-sha256'),
-          changeId: requireFlag(parsed.flags.change, '--change'),
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(res) : `${res.record.candidateId}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'candidate-invalidate') {
-        const res = invalidateCandidate({
-          repoDir: repo,
-          candidateId: requireFlag(parsed.flags.candidate, '--candidate'),
-          reason: requireFlag(parsed.flags.reason, '--reason'),
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(res) : `${res.candidateId}\n`,
-          stderr: '',
-        };
+      if (parsed.subcommand === 'candidate-create' || parsed.subcommand === 'candidate-invalidate') {
+        throw new VideoFlowError(
+          `Unknown remix subcommand "${parsed.subcommand}". Retired in v0.5.7.`,
+          EXIT_CODE.VALIDATION,
+          'VALIDATION',
+        );
       }
       if (parsed.subcommand === 'code-alloc') {
         const projectId = requireFlag(parsed.flags.project, '--project');
