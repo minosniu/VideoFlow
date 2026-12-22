@@ -77,8 +77,6 @@ import {
   type RemixPlan,
   type RemixResultEntry,
 } from './remix/index.js';
-import { runPipelinePrepare } from './pipeline/prepare.js';
-import { runPipelineRelease } from './pipeline/release.js';
 import { toErrorJson } from './errors.js';
 import { startLocalServer } from './service/server.js';
 import { listAttempts, listReleases, traceSceneHistory } from './relations/history.js';
@@ -2042,41 +2040,6 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         EXIT_CODE.VALIDATION,
         'VALIDATION',
       );
-    }
-
-    if (parsed.command === 'pipeline') {
-      const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-      const projectId = requireFlag(parsed.flags.project, '--project');
-      if (parsed.subcommand === 'prepare') {
-        const specPath = path.resolve(requireFlag(parsed.flags.file, '--file'));
-        const result = runPipelinePrepare({ repoDir: repo, homeDir, projectId, specPath, env });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(result) : `${result.candidate}\n`,
-          stderr: '',
-        };
-      }
-      if (parsed.subcommand === 'release') {
-        const candidate = requireFlag(parsed.flags.candidate, '--candidate');
-        const releaseId = parsed.flags.release ?? 'auto';
-        const approvalRef = parsed.flags.authorization ?? 'auth-001';
-        const result = runPipelineRelease({
-          repoDir: repo,
-          homeDir,
-          projectId,
-          candidate,
-          releaseId,
-          approvalRef,
-          ...(parsed.flags.approvalComment ? { commentId: parsed.flags.approvalComment } : {}),
-          env,
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(result) : `${result.tagObjectId}\n`,
-          stderr: '',
-        };
-      }
-      throw new VideoFlowError('Usage: vf pipeline prepare|release', EXIT_CODE.VALIDATION, 'VALIDATION');
     }
 
     if (RESERVED_COMMANDS.has(parsed.command)) {
