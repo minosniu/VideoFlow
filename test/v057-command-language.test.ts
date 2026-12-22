@@ -70,6 +70,13 @@ test('conflicting renamed and legacy flags are rejected before execution', async
   const r2 = await runCli(['hand-off-task', '--from', 'alice', '--from-owner', 'bob']);
   assert.equal(r2.exitCode, 4);
   assert.ok(r2.stderr.includes('Conflicting flags'));
+
+  const r3 = await runCli(['get-release-graph', '--repo', '.', '--project', 'demo', '--mermaid', '--format', 'json']);
+  assert.equal(r3.exitCode, 4);
+
+  const r4 = await runCli(['releases', '--repo', '.', '--project', 'demo', '--mermaid', '--json']);
+  assert.equal(r4.exitCode, 4);
+  assert.ok(r4.stderr.includes('--mermaid cannot be combined with --json'));
 });
 
 test('new and legacy aliases match across two independent equivalent repos and get-release-graph composes with list-assets', async () => {
@@ -117,12 +124,16 @@ test('new and legacy aliases match across two independent equivalent repos and g
     assert.equal(graphRes.exitCode, 0);
     const graph = JSON.parse(graphRes.stdout) as {
       nodes: Array<{ releaseId: string; snapshotSha: string }>;
+      solidEdges: unknown[];
+      dashedEdges: unknown[];
       diagnostics: unknown[];
       generation: number;
       current: unknown;
       active: unknown;
     };
     assert.ok(Array.isArray(graph.nodes) && graph.nodes.length >= 2);
+    assert.ok(Array.isArray(graph.solidEdges));
+    assert.ok(Array.isArray(graph.dashedEdges));
     assert.ok(typeof graph.generation === 'number');
     assert.ok('current' in graph);
     assert.ok(Array.isArray(graph.diagnostics));

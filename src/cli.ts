@@ -542,8 +542,11 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       if (fmt === 'mermaid' && parsed.flags.json) {
         throw new VideoFlowError('--format mermaid cannot be combined with --json.', EXIT_CODE.VALIDATION, 'VALIDATION');
       }
+      if (parsed.flags.mermaid && fmt && fmt !== 'mermaid') {
+        throw new VideoFlowError('--mermaid cannot be combined with --format json.', EXIT_CODE.VALIDATION, 'VALIDATION');
+      }
       const graph = buildReleaseGraph({ repoDir, projectId, env });
-      if (fmt === 'mermaid') {
+      if (fmt === 'mermaid' || parsed.flags.mermaid) {
         return {
           exitCode: 0,
           stdout: formatReleaseGraphMermaid(graph),
@@ -573,6 +576,8 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         projectId,
         mermaid: formatReleaseGraphMermaid(graph),
         nodes,
+        solidEdges: graph.solidEdges,
+        dashedEdges: graph.dashedEdges,
         diagnostics: graph.diagnostics,
         generation,
         active,
