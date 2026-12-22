@@ -178,6 +178,12 @@ export function renderHelp(version = VERSION): string {
 Usage:
   vf --help
   vf --version
+  vf save --repo <project> --paths <a,b> [--message <msg>] [--json]
+  vf show [ref] [--ref <ref>] [--repo <project>] [--json]
+  vf show --asset <path> [--repo <project>] [--json]
+  vf show graph [--repo <project>] [--json]
+  vf publish <tag> --repo <project> --project-id <id> --at <sha> --final-path <rel> --final-digest <sha256> --approval-ref <ref> --authorizer <who> [--json]
+  vf clone <url> <dir> [--json]
   vf preflight [--json]
   vf project init --repo <project> --project <id> [--issue <ref>] [--json]
   vf receipt begin|end --repo <project> --project <id> --file <receipt.json> [--json]
