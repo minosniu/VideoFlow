@@ -74,24 +74,42 @@ describe('v0.5.7 A2: CLI vf save / show / show --ref / show --asset / show graph
     }
   });
 
-  it('blocks vf save when spentMillionths + reservedMillionths exceeds capMillionths', () => {
+  it('blocks vf save when spentMillionths + reservedMillionths exceeds authorized cap', () => {
     const repoDir = initTempGitRepo();
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v057-bhome-'));
     try {
-      const vfDir = path.join(repoDir, 'videoflow');
-      fs.mkdirSync(vfDir, { recursive: true });
+      const nestedDir = path.join(repoDir, 'videoflow', 'receipts', 'run-budget');
+      fs.mkdirSync(nestedDir, { recursive: true });
       fs.writeFileSync(
-        path.join(vfDir, 'budget.json'),
-        JSON.stringify({ capMillionths: 1000, spentMillionths: 800, reservedMillionths: 300 }),
+        path.join(nestedDir, 'op-1.json'),
+        JSON.stringify({
+          format: 1,
+          projectId: 'proj-b',
+          runId: 'run-budget',
+          opId: 'op-1',
+          tool: 'gen',
+          inputs: [],
+          outputs: [],
+          provider: 'openai',
+          status: 'succeeded',
+          cost: { status: 'known', currency: 'USD', amountMillionths: 1500 },
+          actualCost: { status: 'known', currency: 'USD', amountMillionths: 1500 },
+          startedAt: '2026-01-01T00:00:00.000Z',
+          endedAt: '2026-01-01T00:00:01.000Z',
+        }),
         'utf8',
       );
       fs.writeFileSync(path.join(repoDir, 'z.txt'), 'hello\n', 'utf8');
-      const res = spawnSync('node', [CLI_BIN, 'save', '--repo', repoDir, '--paths', 'z.txt'], {
-        encoding: 'utf8',
-      });
+      const res = spawnSync(
+        'node',
+        [CLI_BIN, 'save', '--repo', repoDir, '--paths', 'z.txt', '--project', 'proj-b', '--budget-cap-millionths', '1000'],
+        { encoding: 'utf8', env: { ...process.env, VIDEOFLOW_HOME: homeDir } },
+      );
       assert.equal(res.status, 28);
       assert.match(res.stderr, /BUDGET_EXCEEDED/);
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
+      fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });
 });

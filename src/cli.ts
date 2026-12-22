@@ -16,7 +16,9 @@ import { archiveStage, initProject, recoverTaskFromStageRecord, saveSnapshot } f
 import {
   assertBeginBudget,
   reserveBeginBudget,
+  reservedMillionths,
   settleBeginBudget,
+  spentMillionths,
 } from './archive/budget-gate.js';
 import { assertRepoProjectId, verifyReceiptAuthorization } from './archive/providers.js';
 import {
@@ -601,32 +603,16 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           }
         };
         const checkBudget = () => {
-          const budgetFile = path.join(repoDir, 'videoflow', 'budget.json');
-          if (!fs.existsSync(budgetFile)) return;
-          const b = JSON.parse(fs.readFileSync(budgetFile, 'utf8')) as {
-            capMillionths?: number;
-            spentMillionths?: number;
-            reservedMillionths?: number;
-            authorizedUsd?: number;
-            spentUsd?: number;
-          };
-          if (typeof b.capMillionths === 'number') {
-            const total = (b.spentMillionths ?? 0) + (b.reservedMillionths ?? 0);
-            if (total > b.capMillionths) {
-              throw new VideoFlowError(
-                `BLOCKED BUDGET_EXCEEDED: spent+reserved ${total} exceeds cap ${b.capMillionths} millionths`,
-                EXIT_CODE.BLOCKED,
-                'BLOCKED',
-              );
-            }
-          }
-          if (
-            typeof b.authorizedUsd === 'number' &&
-            typeof b.spentUsd === 'number' &&
-            b.spentUsd > b.authorizedUsd
-          ) {
+          const projId = readArgFlag('project');
+          if (!projId) return;
+          const capFlag = readArgFlag('budget-cap-millionths');
+          if (capFlag === undefined) return;
+          const cap = Number(capFlag);
+          if (!Number.isFinite(cap)) return;
+          const total = spentMillionths(homeDir, projId, repoDir) + reservedMillionths(homeDir, projId, repoDir);
+          if (total > cap) {
             throw new VideoFlowError(
-              `BLOCKED BUDGET_EXCEEDED: spent ${b.spentUsd} exceeds authorized ${b.authorizedUsd}`,
+              `BLOCKED BUDGET_EXCEEDED: spent+reserved ${total} exceeds authorized cap ${cap} millionths`,
               EXIT_CODE.BLOCKED,
               'BLOCKED',
             );
