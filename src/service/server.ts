@@ -18,7 +18,7 @@ import {
 } from '../relations/release-graph.js';
 import { applyRemix, confirmRemix, planRemix, traceRemixSource, type RemixIntent, type RemixPlan } from '../remix/index.js';
 import { startAttempt } from '../workspaces/attempt.js';
-import { readActiveWorkspace, switchWorkspace } from '../workspaces/switch.js';
+import { readActiveWorkspace, SwitchCommittedLogError, switchToRelease, switchWorkspace } from '../workspaces/switch.js';
 
 export interface LocalServerOptions {
   homeDir: string;
@@ -52,6 +52,24 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const text = Buffer.concat(chunks).toString('utf8');
   return text.trim() ? JSON.parse(text) : {};
 }
+
+async function readJsonBodyBounded(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new SyntaxError('Request body too large');
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text.trim() ? JSON.parse(text) : {};
+}
+
+const RELEASE_SWITCH_ID_RE = /^V[1-9][0-9]*$/;
+const RELEASE_SWITCH_SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
 export function startLocalServer(options: LocalServerOptions): Promise<RunningLocalServer> {
   const { homeDir, repoDir, projectId, env } = options;
@@ -210,6 +228,66 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         fs.createReadStream(abs).pipe(res);
         return;
       }
+      if (req.method === 'POST' && url.pathname === '/api/releases/switch') {
+        const addr = server.address();
+        const boundPort = addr && typeof addr !== 'string' ? addr.port : 0;
+        const expectedHost = `127.0.0.1:${boundPort}`;
+        const expectedOrigin = `http://${expectedHost}`;
+        if (req.headers.origin !== expectedOrigin || req.headers.host !== expectedHost) {
+          sendJson(res, 403, { error: 'Forbidden origin or host', code: 'FORBIDDEN_ORIGIN' });
+          return;
+        }
+        const ct = req.headers['content-type'] ?? '';
+        if (!ct.toLowerCase().startsWith('application/json')) {
+          sendJson(res, 400, { error: 'Content-Type must be application/json', code: 'BAD_REQUEST' });
+          return;
+        }
+        const raw = await readJsonBodyBounded(req, 4096);
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          sendJson(res, 400, { error: 'Body must be a JSON object', code: 'BAD_REQUEST' });
+          return;
+        }
+        const obj = raw as Record<string, unknown>;
+        const keys = Object.keys(obj).sort();
+        if (
+          keys.length !== 3 ||
+          keys[0] !== 'expectedGeneration' ||
+          keys[1] !== 'expectedSnapshotSha' ||
+          keys[2] !== 'releaseId'
+        ) {
+          sendJson(res, 400, {
+            error: 'Body keys must be exactly releaseId, expectedSnapshotSha, expectedGeneration',
+            code: 'BAD_REQUEST',
+          });
+          return;
+        }
+        const { releaseId, expectedSnapshotSha, expectedGeneration } = obj;
+        if (
+          typeof releaseId !== 'string' ||
+          !RELEASE_SWITCH_ID_RE.test(releaseId) ||
+          typeof expectedSnapshotSha !== 'string' ||
+          !RELEASE_SWITCH_SHA_RE.test(expectedSnapshotSha) ||
+          typeof expectedGeneration !== 'number' ||
+          !Number.isSafeInteger(expectedGeneration)
+        ) {
+          sendJson(res, 400, { error: 'Invalid field values', code: 'BAD_REQUEST' });
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          switchToRelease({
+            homeDir,
+            repoDir,
+            projectId,
+            releaseId,
+            expectedSnapshotSha,
+            expectedGeneration,
+            env,
+          }),
+        );
+        return;
+      }
       if (req.method === 'POST' && url.pathname === '/api/switch') {
         const body = (await readJsonBody(req)) as { at: string; expectedGeneration?: number };
         sendJson(
@@ -302,6 +380,17 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
       }
       sendJson(res, 404, { error: 'Not found', path: url.pathname });
     } catch (err) {
+      if (err instanceof SwitchCommittedLogError) {
+        sendJson(res, 500, {
+          committed: true,
+          opId: err.opId,
+          active: err.record,
+          code: err.code,
+          error: err.message,
+          recovery: `vf recover --project ${projectId}`,
+        });
+        return;
+      }
       if (err instanceof BlockedError) {
         sendJson(res, 409, { error: err.message, code: err.reasonCode, items: err.items });
         return;

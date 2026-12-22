@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BlockedError } from '../errors.js';
 import { runGit } from '../git/exec.js';
+import { resolveTagOid } from '../git/repo.js';
+import { verifyReleaseAtOid } from '../release/release.js';
+import { admitRelease } from '../relations/release-graph.js';
 import { acquireWriteLock, releaseWriteLock } from '../state/lock.js';
 import { activeWorkspacePath, opLogPath, projectStateDir } from '../state/paths.js';
 import { readGeneration } from '../state/store.js';
@@ -79,11 +82,49 @@ export function readUnfinishedOps(homeDir: string, projectId: string): OpLogEntr
   return [...started.values()];
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
+export class SwitchCommittedLogError extends Error {
+  readonly code = 'SWITCH_COMMITTED_LOG_FAILED';
+  readonly record: ActiveWorkspaceRecord;
+  readonly opId: string;
+  constructor(record: ActiveWorkspaceRecord, opId: string, cause: unknown) {
+    const msg = cause instanceof Error ? cause.message : String(cause);
+    super(`SWITCH_COMMITTED_LOG_FAILED: switched to ${record.ref} (${record.snapshotSha}) but failed to write completed op-log: ${msg}`);
+    this.name = 'SwitchCommittedLogError';
+    this.record = record;
+    this.opId = opId;
+  }
+}
+
+export interface SwitchHooks {
+  afterTagResolved?: () => void;
+  duringLfs?: () => void;
+  beforeCommit?: () => void;
+}
+
+function maybeInjectFault(tag: string, env?: NodeJS.ProcessEnv): void {
+  const configured = env?.VF_TEST_FAULT ?? process.env.VF_TEST_FAULT;
+  if (configured === tag) {
+    throw new Error(`Injected test fault: ${tag}`);
+  }
+}
+
+function writeJsonAtomic(filePath: string, data: unknown, env?: NodeJS.ProcessEnv): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-  fs.renameSync(tmp, filePath);
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
+    maybeInjectFault('switch:active-write', env);
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    if (fs.existsSync(tmp)) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    throw err;
+  }
 }
 
 export function readActiveWorkspace(
@@ -225,8 +266,29 @@ export interface SwitchWorkspaceOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspaceRecord {
-  const { homeDir, repoDir, projectId, at, expectedGeneration, env } = options;
+export interface SwitchToReleaseOptions {
+  homeDir: string;
+  repoDir: string;
+  projectId: string;
+  releaseId: string;
+  expectedSnapshotSha: string;
+  expectedGeneration: number;
+  env?: NodeJS.ProcessEnv;
+  hooks?: SwitchHooks;
+}
+
+function runSwitch(options: {
+  homeDir: string;
+  repoDir: string;
+  projectId: string;
+  refLabel: string;
+  expectedGeneration?: number;
+  env?: NodeJS.ProcessEnv;
+  hooks?: SwitchHooks;
+  resolveTarget: () => { snapshotSha: string; ref: string };
+  recheckBeforeCommit?: (resolved: { snapshotSha: string; ref: string }) => void;
+}): ActiveWorkspaceRecord {
+  const { homeDir, repoDir, projectId, expectedGeneration, env, hooks } = options;
   fs.mkdirSync(projectStateDir(homeDir, projectId), { recursive: true });
 
   const lock = acquireWriteLock(homeDir, projectId, 'switchWorkspace');
@@ -269,16 +331,8 @@ export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspac
       }
     }
 
-    let snapshotSha: string;
-    try {
-      snapshotSha = runGit(['rev-parse', '--verify', `${at}^{commit}`], { cwd: repoDir, env }).stdout.trim();
-    } catch {
-      throw new BlockedError(
-        'REF_NOT_FOUND',
-        [at],
-        `BLOCKED REF_NOT_FOUND: cannot resolve ref ${at} to a commit`,
-      );
-    }
+    const resolved = options.resolveTarget();
+    const { snapshotSha, ref } = resolved;
 
     const worktreeDir = path.join(
       homeDir,
@@ -292,11 +346,12 @@ export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspac
       opId,
       op: 'switch',
       phase: 'started',
-      ref: at,
+      ref,
       snapshotSha,
       worktreeDir,
     });
 
+    let committedRecord: ActiveWorkspaceRecord | null = null;
     try {
       if (fs.existsSync(worktreeDir)) {
         const wtHead = runGit(['rev-parse', 'HEAD'], { cwd: worktreeDir, env }).stdout.trim();
@@ -328,6 +383,9 @@ export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspac
       }
 
       verifyAndMaterializeLfs(worktreeDir, snapshotSha, env);
+      hooks?.duringLfs?.();
+      hooks?.beforeCommit?.();
+      options.recheckBeforeCommit?.(resolved);
 
       const generation = readGeneration(homeDir, projectId);
       const record: ActiveWorkspaceRecord = {
@@ -335,34 +393,151 @@ export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspac
         projectId,
         mode: 'readonly',
         snapshotSha,
-        ref: at,
+        ref,
         worktreeDir,
         generation,
         updatedAt: new Date().toISOString(),
       };
-      writeJsonAtomic(activeWorkspacePath(homeDir, projectId), record);
-      appendOpLog(homeDir, projectId, {
-        opId,
-        op: 'switch',
-        phase: 'completed',
-        ref: at,
-        snapshotSha,
-        worktreeDir,
-      });
-      return record;
+      writeJsonAtomic(activeWorkspacePath(homeDir, projectId), record, env);
+      committedRecord = record;
     } catch (err) {
       appendOpLog(homeDir, projectId, {
         opId,
         op: 'switch',
         phase: 'failed',
-        ref: at,
+        ref,
         snapshotSha,
         worktreeDir,
         error: err instanceof Error ? err.message : String(err),
       });
       throw err;
     }
+
+    try {
+      maybeInjectFault('switch:completed-log', env);
+      appendOpLog(homeDir, projectId, {
+        opId,
+        op: 'switch',
+        phase: 'completed',
+        ref,
+        snapshotSha,
+        worktreeDir,
+      });
+    } catch (err) {
+      throw new SwitchCommittedLogError(committedRecord, opId, err);
+    }
+    return committedRecord;
   } finally {
     releaseWriteLock(homeDir, projectId, lock.token);
   }
+}
+
+export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspaceRecord {
+  const { homeDir, repoDir, projectId, at, expectedGeneration, env } = options;
+  return runSwitch({
+    homeDir,
+    repoDir,
+    projectId,
+    refLabel: at,
+    ...(expectedGeneration !== undefined ? { expectedGeneration } : {}),
+    env,
+    resolveTarget: () => {
+      let snapshotSha: string;
+      try {
+        snapshotSha = runGit(['rev-parse', '--verify', `${at}^{commit}`], { cwd: repoDir, env }).stdout.trim();
+      } catch {
+        throw new BlockedError(
+          'REF_NOT_FOUND',
+          [at],
+          `BLOCKED REF_NOT_FOUND: cannot resolve ref ${at} to a commit`,
+        );
+      }
+      return { snapshotSha, ref: at };
+    },
+  });
+}
+
+const RELEASE_ID_STRICT_RE = /^V[1-9][0-9]*$/;
+
+export function switchToRelease(options: SwitchToReleaseOptions): ActiveWorkspaceRecord {
+  const {
+    homeDir,
+    repoDir,
+    projectId,
+    releaseId,
+    expectedSnapshotSha,
+    expectedGeneration,
+    env,
+    hooks,
+  } = options;
+
+  let resolvedTagOid: string | null = null;
+  return runSwitch({
+    homeDir,
+    repoDir,
+    projectId,
+    refLabel: releaseId,
+    expectedGeneration,
+    env,
+    hooks,
+    resolveTarget: () => {
+      if (!RELEASE_ID_STRICT_RE.test(releaseId)) {
+        throw new BlockedError(
+          'RELEASE_STALE',
+          [releaseId, 'invalid release id'],
+          `BLOCKED RELEASE_STALE: invalid release id ${releaseId}`,
+        );
+      }
+      const oid = resolveTagOid(repoDir, releaseId, env);
+      if (!oid) {
+        throw new BlockedError(
+          'RELEASE_STALE',
+          [releaseId, 'tag missing'],
+          `BLOCKED RELEASE_STALE: release tag ${releaseId} does not exist`,
+        );
+      }
+      resolvedTagOid = oid;
+      hooks?.afterTagResolved?.();
+      let verified;
+      try {
+        verified = verifyReleaseAtOid({ repoDir, releaseId, tagOid: oid, env });
+      } catch (err) {
+        throw new BlockedError(
+          'RELEASE_STALE',
+          [releaseId, err instanceof Error ? err.message : String(err)],
+          `BLOCKED RELEASE_STALE: ${releaseId} failed verification`,
+        );
+      }
+      const admission = admitRelease({
+        projectId,
+        releaseId,
+        verified: { body: verified.body, snapshotSha: verified.snapshotSha },
+      });
+      if (!admission.ok) {
+        throw new BlockedError(
+          'RELEASE_STALE',
+          [releaseId, admission.message],
+          `BLOCKED RELEASE_STALE: ${admission.message}`,
+        );
+      }
+      if (verified.snapshotSha !== expectedSnapshotSha) {
+        throw new BlockedError(
+          'RELEASE_STALE',
+          [releaseId, expectedSnapshotSha, verified.snapshotSha],
+          `BLOCKED RELEASE_STALE: ${releaseId} snapshot ${verified.snapshotSha} does not match expected ${expectedSnapshotSha}`,
+        );
+      }
+      return { snapshotSha: verified.snapshotSha, ref: releaseId };
+    },
+    recheckBeforeCommit: () => {
+      const currentOid = resolveTagOid(repoDir, releaseId, env);
+      if (!currentOid || currentOid !== resolvedTagOid) {
+        throw new BlockedError(
+          'RELEASE_STALE',
+          [releaseId, String(resolvedTagOid), String(currentOid)],
+          `BLOCKED RELEASE_STALE: ${releaseId} changed before commit`,
+        );
+      }
+    },
+  });
 }

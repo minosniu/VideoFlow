@@ -183,6 +183,58 @@ export function createAnnotatedTag(
   return gitStdout(['rev-parse', tag], { cwd: repoDir, env });
 }
 
+export function resolveTagOid(
+  repoDir: string,
+  tag: string,
+  env?: NodeJS.ProcessEnv,
+): string | null {
+  const exists = runGit(['rev-parse', '-q', '--verify', `refs/tags/${tag}`], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  if (exists.status !== 0) {
+    return null;
+  }
+  const oid = exists.stdout.trim();
+  return oid ? oid : null;
+}
+
+export function readTagObject(
+  repoDir: string,
+  oid: string,
+  expectedTagName?: string,
+  env?: NodeJS.ProcessEnv,
+): { objectId: string; targetSha: string; tagName: string; body: string } | null {
+  const typeRes = runGit(['cat-file', '-t', oid], { cwd: repoDir, env, allowFail: true });
+  if (typeRes.status !== 0 || typeRes.stdout.trim() !== 'tag') {
+    return null;
+  }
+  const rawRes = runGit(['cat-file', 'tag', oid], { cwd: repoDir, env, allowFail: true });
+  if (rawRes.status !== 0) {
+    return null;
+  }
+  const raw = rawRes.stdout;
+  const sepIdx = raw.indexOf('\n\n');
+  const headerPart = sepIdx >= 0 ? raw.slice(0, sepIdx) : raw;
+  const body = sepIdx >= 0 ? raw.slice(sepIdx + 2) : '';
+  let targetSha = '';
+  let targetType = '';
+  let tagName = '';
+  for (const line of headerPart.split('\n')) {
+    if (line.startsWith('object ')) targetSha = line.slice('object '.length).trim();
+    else if (line.startsWith('type ')) targetType = line.slice('type '.length).trim();
+    else if (line.startsWith('tag ')) tagName = line.slice('tag '.length).trim();
+  }
+  if (!targetSha || targetType !== 'commit' || !tagName) {
+    return null;
+  }
+  if (expectedTagName !== undefined && tagName !== expectedTagName) {
+    return null;
+  }
+  return { objectId: oid, targetSha, tagName, body };
+}
+
 export function readTag(
   repoDir: string,
   tag: string,
