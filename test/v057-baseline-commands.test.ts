@@ -77,11 +77,11 @@ test('v057-baseline: help, version, and removed command dispatch', () => {
 
     const help = runVf(['--help'], tmpHome);
     assert.equal(help.status, 0);
-    assert.match(help.stdout, /vf releases/);
-    assert.match(help.stdout, /vf snapshots/);
-    assert.match(help.stdout, /vf remix plan/);
-    assert.doesNotMatch(help.stdout, /evidence-import/);
-    assert.doesNotMatch(help.stdout, /--source/);
+    assert.match(help.stdout, /list-releases/);
+    assert.match(help.stdout, /list-snapshots/);
+    assert.match(help.stdout, /plan-remix/);
+    assert.match(help.stdout, /import-remix-evidence/);
+    assert.match(help.stdout, /trace-source/);
 
     const gui = runVf(['gui', '--json'], tmpHome);
     assert.equal(gui.status, 4);

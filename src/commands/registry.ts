@@ -838,6 +838,7 @@ export const COMMAND_REGISTRY: readonly CommandDefinition[] = [
     params: [
       '--repo <project>',
       '--project <id>',
+      '--issue <ref>',
       '--task <id>',
       '--at <sha>',
       '[--comment-id <id>]',
