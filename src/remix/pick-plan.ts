@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +17,8 @@ export interface PickSelection {
   targetPath: string;
   uses?: EvidencePointerRef[];
   adoptCut?: boolean;
+  /** Optional explicit JSON Pointer when updating edit_decisions.json */
+  cutPointer?: string;
 }
 
 export interface PickPlanItem {
@@ -24,13 +27,30 @@ export interface PickPlanItem {
   sourceBlobSha: string;
   sourceContentId: string;
   targetExisted: boolean;
+  targetBlobShaBefore: string | null;
 }
 
 export interface PickPlanResult {
   baseSha: string;
+  planDigest: string;
   items: PickPlanItem[];
   keptPaths: string[];
   conflicts: string[];
+}
+
+function computePlanDigest(baseSha: string, items: PickPlanItem[]): string {
+  const payload = JSON.stringify({
+    baseSha,
+    items: items.map((i) => ({
+      sourceSha: i.sourceSha,
+      sourcePath: i.selection.sourcePath,
+      sourceBlobSha: i.sourceBlobSha,
+      targetPath: i.selection.targetPath,
+      targetBlobShaBefore: i.targetBlobShaBefore,
+      mode: i.selection.mode,
+    })),
+  });
+  return createHash('sha256').update(payload).digest('hex');
 }
 
 /**
@@ -51,11 +71,13 @@ export function planPickRemix(
   const conflicts: string[] = [];
   const seenTargets = new Set<string>();
   const items: PickPlanItem[] = [];
-  const basePaths = new Set(baseTree.map((e) => e.path));
+  const baseMap = new Map(baseTree.map((e) => [e.path, e]));
 
   for (const sel of selections) {
     if (sel.mode === 'replace' && !caps.canRemixReplace) {
-      conflicts.push(`Target ${base.sha.slice(0, 7)} does not support replace: ${caps.reasons.map((r) => r.message).join('; ')}`);
+      conflicts.push(
+        `Target ${base.sha.slice(0, 7)} does not support replace: ${caps.reasons.map((r) => r.message).join('; ')}`,
+      );
     }
     if (seenTargets.has(sel.targetPath)) {
       conflicts.push(`CONFLICT: multiple selections target ${sel.targetPath}`);
@@ -70,12 +92,14 @@ export function planPickRemix(
       continue;
     }
     const contentId = srcEntry.lfs?.oid ?? createHash('sha256').update(srcEntry.blobSha).digest('hex');
+    const existing = baseMap.get(sel.targetPath);
     items.push({
       selection: sel,
       sourceSha: src.sha,
       sourceBlobSha: srcEntry.blobSha,
       sourceContentId: contentId,
-      targetExisted: basePaths.has(sel.targetPath),
+      targetExisted: existing !== undefined,
+      targetBlobShaBefore: existing?.blobSha ?? null,
     });
   }
 
@@ -86,45 +110,80 @@ export function planPickRemix(
 
   return {
     baseSha: base.sha,
+    planDigest: computePlanDigest(base.sha, items),
     items,
     keptPaths,
     conflicts,
   };
 }
 
+export interface ApplyPickRemixOptions {
+  /** If provided, apply rejects if the target base or any target blob changed since preview. */
+  expectedPlanDigest?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
 /**
- * Apply a planned pick remix: re-checks conflicts, copies source blobs into target paths,
- * writes videoflow/picks/<opId>.json evidence, and commits via saveSnapshot.
+ * Apply a planned pick remix:
+ * - Re-checks conflicts and optional expectedPlanDigest before any write.
+ * - Copies source blobs as raw binary Buffers (never utf8-decoded).
+ * - Pins each source commit under refs/videoflow/sources/<opId>/<idx>.
+ * - Writes videoflow/picks/<opId>.json evidence and commits via saveSnapshot.
  */
 export function applyPickRemix(
   repoDir: string,
   baseRef: string,
   selections: PickSelection[],
-  env?: NodeJS.ProcessEnv,
-): { sha: string; opId: string; pickRecords: PickRecord[] } {
+  envOrOptions?: NodeJS.ProcessEnv | ApplyPickRemixOptions,
+): { sha: string; opId: string; pickRecords: PickRecord[]; pinnedRefs: string[] } {
+  const opts: ApplyPickRemixOptions =
+    envOrOptions && ('expectedPlanDigest' in envOrOptions || 'env' in envOrOptions)
+      ? (envOrOptions as ApplyPickRemixOptions)
+      : { env: envOrOptions as NodeJS.ProcessEnv | undefined };
+  const env = opts.env;
+
   const plan = planPickRemix(repoDir, baseRef, selections, env);
   if (plan.conflicts.length > 0) {
     throw new ConflictError(`CONFLICT REMIX_PLAN: ${plan.conflicts.join(' | ')}`);
   }
+  if (opts.expectedPlanDigest && plan.planDigest !== opts.expectedPlanDigest) {
+    throw new ConflictError(
+      `CONFLICT TARGET_CHANGED: plan digest changed since preview (expected ${opts.expectedPlanDigest}, got ${plan.planDigest})`,
+    );
+  }
+
   const opId = `pick-${randomUUID().slice(0, 12)}`;
   const pathsToSave: string[] = [];
   const evidence: Array<{ path: string; content: string }> = [];
   const pickRecords: PickRecord[] = [];
+  const pinnedRefs: string[] = [];
 
   for (let i = 0; i < plan.items.length; i += 1) {
     const item = plan.items[i]!;
-    const blobRes = runGit(['cat-file', 'blob', item.sourceBlobSha], { cwd: repoDir, env, allowFail: true });
-    if (blobRes.status !== 0) {
+    let rawBuf: Buffer;
+    try {
+      rawBuf = execFileSync('git', ['cat-file', 'blob', item.sourceBlobSha], {
+        cwd: repoDir,
+        env: env ? { ...process.env, ...env } : process.env,
+        maxBuffer: 64 * 1024 * 1024,
+      });
+    } catch {
       throw new BlockedError(
         'SOURCE_UNREADABLE',
         [item.selection.sourcePath],
         `Cannot read blob ${item.sourceBlobSha} for ${item.selection.sourcePath}`,
       );
     }
+
     const targetAbs = path.resolve(repoDir, item.selection.targetPath);
     fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
-    fs.writeFileSync(targetAbs, blobRes.stdout, 'utf8');
+    fs.writeFileSync(targetAbs, rawBuf);
     pathsToSave.push(item.selection.targetPath);
+
+    // Pin source ref so non-ancestor sources stay reachable
+    const pinRef = `refs/videoflow/sources/${opId}/${i}`;
+    runGit(['update-ref', pinRef, item.sourceSha], { cwd: repoDir, env });
+    pinnedRefs.push(pinRef);
 
     const pickRec = validatePickRecord({
       format: PICK_RECORD_FORMAT,
@@ -157,5 +216,5 @@ export function applyPickRemix(
     env,
   });
 
-  return { sha: saved.sha, opId, pickRecords };
+  return { sha: saved.sha, opId, pickRecords, pinnedRefs };
 }

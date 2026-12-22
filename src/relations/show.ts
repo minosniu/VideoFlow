@@ -1,6 +1,7 @@
 import { validatePickRecord, validateProducedRecord } from '../contract/evidence.js';
 import type { PickRecord, ProducedRecord } from '../contract/evidence.js';
 import { runGit } from '../git/exec.js';
+import { findCommitIntroducing } from '../git/repo.js';
 import { checkSnapshotCapabilities } from './capabilities.js';
 import type { SnapshotCapabilities } from './capabilities.js';
 import { readNativeAt, readTreeAt, resolveSnapshot } from './snapshot.js';
@@ -105,6 +106,9 @@ function loadPicksAt(repoDir: string, sha: string, tree: SnapshotTreeEntry[], en
   const picks: PickRecord[] = [];
   for (const e of tree) {
     if (!e.path.startsWith('videoflow/picks/') || !e.path.endsWith('.json')) continue;
+    // Only picks first introduced in this snapshot apply to this snapshot
+    const introduced = findCommitIntroducing(repoDir, e.path, env);
+    if (introduced !== null && introduced !== sha) continue;
     const res = runGit(['show', `${sha}:${e.path}`], { cwd: repoDir, env, allowFail: true });
     if (res.status !== 0) continue;
     try {

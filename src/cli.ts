@@ -12,7 +12,7 @@ import {
 } from './contract/index.js';
 import { readJsonFile } from './contract/json.js';
 import { EXIT_CODE, NotImplementedError, VideoFlowError } from './errors.js';
-import { archiveStage, initProject, recoverTaskFromStageRecord } from './archive/index.js';
+import { archiveStage, initProject, recoverTaskFromStageRecord, saveSnapshot } from './archive/index.js';
 import {
   assertBeginBudget,
   reserveBeginBudget,
@@ -39,10 +39,11 @@ import {
 import { readTaskStatus } from './archive/status.js';
 import { redactValue, validateReceipt } from './contract/index.js';
 import { runOpenMontagePreflight, resolveOpenMontageRevision, computeManifestDigest } from './openmontage.js';
-import { createRelease, verifyRelease } from './release/index.js';
+import { createRelease, publishSnapshot, verifyRelease } from './release/index.js';
 import { restoreCheck, restoreRelease } from './release/restore.js';
 import { measureCoverage } from './relations/coverage.js';
 import { listAssets, tracePath, type AssetRelationFilter } from './relations/query.js';
+import { buildSnapshotGraph, showAssetHistory, showSnapshot } from './relations/show.js';
 import {
   buildReleaseGraph,
   formatReleaseGraphDiagnostics,
@@ -1955,6 +1956,92 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         };
       }
       throw new VideoFlowError('Usage: vf pipeline prepare|release', EXIT_CODE.VALIDATION, 'VALIDATION');
+    }
+
+    const readArgFlag = (name: string): string | undefined => {
+      const idx = argv.indexOf(`--${name}`);
+      if (idx >= 0 && idx + 1 < argv.length) return argv[idx + 1];
+      const prefix = `--${name}=`;
+      const hit = argv.find((a) => a.startsWith(prefix));
+      return hit ? hit.slice(prefix.length) : undefined;
+    };
+
+    if (parsed.command === 'save') {
+      const repoDir = readArgFlag('repo') ?? process.cwd();
+      const pathsArg = readArgFlag('paths') ?? '';
+      const paths = pathsArg
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const message = readArgFlag('message');
+      const res = saveSnapshot({ repoDir, paths, ...(message ? { message } : {}) });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json ? printJson(res) : `${res.status}: ${res.sha}\n${res.summary}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'show') {
+      const repoDir = readArgFlag('repo') ?? process.cwd();
+      const assetFlag = readArgFlag('asset');
+      if (parsed.subcommand === 'graph') {
+        const graph = buildSnapshotGraph(repoDir);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json
+            ? printJson(graph)
+            : `nodes=${graph.nodes.length} edges=${graph.edges.length}\n`,
+          stderr: '',
+        };
+      }
+      if (assetFlag) {
+        const hist = showAssetHistory(repoDir, assetFlag);
+        return {
+          exitCode: 0,
+          stdout: parsed.flags.json
+            ? printJson(hist)
+            : `asset=${hist.asset} rows=${hist.rows.length} refs=${hist.coverage.refsScanned.length}\n`,
+          stderr: '',
+        };
+      }
+      const ref = parsed.subcommand ?? readArgFlag('ref') ?? 'HEAD';
+      const view = showSnapshot(repoDir, ref);
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json
+          ? printJson(view)
+          : `snapshot=${view.sha} assets=${view.allAssets.length} sources=${view.directSources.length}\n`,
+        stderr: '',
+      };
+    }
+
+    if (parsed.command === 'publish') {
+      const repoDir = readArgFlag('repo') ?? process.cwd();
+      const tag = parsed.subcommand ?? readArgFlag('tag') ?? '';
+      const projectId = readArgFlag('project-id') ?? '';
+      const snapshotSha = readArgFlag('at') ?? '';
+      const finalPath = readArgFlag('final-path') ?? '';
+      const expectedFinalDigest = readArgFlag('final-digest') ?? '';
+      const approvalRef = readArgFlag('approval-ref') ?? '';
+      const authorizer = readArgFlag('authorizer') ?? '';
+      const pub = publishSnapshot({
+        repoDir,
+        tag,
+        projectId,
+        snapshotSha,
+        finalPath,
+        expectedFinalDigest,
+        approvalRef,
+        authorizer,
+      });
+      return {
+        exitCode: 0,
+        stdout: parsed.flags.json
+          ? printJson(pub)
+          : `published ${pub.tag} at ${pub.snapshotSha} (${pub.finalDigest.slice(0, 12)})\n`,
+        stderr: '',
+      };
     }
 
     if (RESERVED_COMMANDS.has(parsed.command)) {
