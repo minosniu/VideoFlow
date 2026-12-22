@@ -11,61 +11,61 @@
 | `--help` / `-h` / `help` | 帮助已列 | `--help` | Q | `read` | 纯文本帮助 | 0 | — |
 | `--version` / `-v` | 帮助已列 | `--version` | Q | `read` | 纯文本版本号 `0.5.6` | 0 | — |
 | `gui` / `tui` / `REMOVED_COMMANDS`（`run`, `create`, `snap`, `snaps`, `checkout`, `init`, `resume`, `next`, `workflows`, `import-openmontage`, `gc`, `budget`, `costs`, `openmontage`） | 未列（已移除命令分发分支，`src/cli.ts:146,541`） | 已移除（不迁移） | Q | `read` | `ok`, `error` | 4 | `VALIDATION` |
-| `preflight` | 帮助已列 | `check-environment` | Q | `read` | `ok`, `openmontageDir`, `projectsDir`, `pipelineName`, `omRevision`, `manifestDigest`, `pythonBin`, `ffmpegBin`, `ffprobeBin`, `gitLfsBin` | 0 / 非 0 | `VALIDATION` / 环境缺失 |
-| `contract check` | 帮助已列 | `check-contract` | Q | `read` | `ok` 及契约检查报告字段 | 0 / 非 0 | `VALIDATION` / 契约错误 |
-| `project init` | 帮助已列 | `init-project` | W | `write-repository`, `write-project-state` | `ok`, `attemptSha`, ... | 0 / 非 0 | `VALIDATION`, `GIT` |
-| `receipt begin` | 帮助已列 | `start-receipt` | W | `write-repository`, `write-project-state` | `ok`, `path`, `receipt`, `reused?` | 0 / 非 0 | `VALIDATION`, `BLOCKED` (`RECEIPT_EXISTS`, `BUDGET_RETRY_MISMATCH`) |
-| `receipt end` | 帮助已列 | `finish-receipt` | W | `write-repository`, `write-project-state` | `ok`, `path`, `receipt` | 0 / 非 0 | `VALIDATION`, `BLOCKED` (`BUDGET_CURRENCY`, `COST_UNKNOWN`) |
-| `archive` | 帮助已列 | `archive-stage` | W | `write-repository`, `write-project-state` | `ok`, `snapshotSha`, ... | 0 / 非 0 | `VALIDATION`, `BLOCKED`, `CONFLICT` |
-| `status` | 帮助已列 | `get-archive-status` | Q | `read` | `ok`, `taskId`, `snapshotSha`, `runId?`, `recovered?` | 0 / 非 0 | `VALIDATION` / 未找到任务 |
-| `release create` | 帮助已列 | `create-release` | W | `write-repository`, `write-project-state` | `ok`, `tagObjectId`, ... | 0 / 非 0 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`, `CANDIDATE_*`, `REMIX_*`, `APPROVAL_*`), `CONFLICT` (`RELEASE_REQUEST_CONFLICT`) |
-| `release verify` | 帮助已列 | `verify-release` | Q | `read` | `ok`, `snapshotSha`, ... | 0 / 非 0 | `VALIDATION` / 标签校验失败 |
-| `attempt start` | 帮助已列 | `start-attempt` | W | `write-workspace`, `write-project-state` | `ok`, `attempt` | 0 / 非 0 | `VALIDATION`, `CONFLICT` |
-| `attempt status` | 帮助已列 | `get-attempt-status` | Q | `read` | `ok`, `attempt` | 0 / 非 0 | `VALIDATION` / 未找到尝试 |
-| `attempt pause` | 帮助已列 | `pause-attempt` | W | `write-project-state` | `ok`, `attempt` | 0 / 非 0 | `VALIDATION` / 状态非法 |
-| `attempt abandon` | 帮助已列 | `abandon-attempt` | W | `write-project-state` | `ok`, `attempt` | 0 / 非 0 | `VALIDATION` / 状态非法 |
-| `impact` | 帮助已列 | `analyze-impact` | Q | `read` | `todo`, ... | 0 / 非 0 | `VALIDATION` |
-| `change begin` | 帮助已列 | `start-change` | W | `write-repository` | `ok`, `path`, ... | 0 / 非 0 | `VALIDATION` |
-| `rework next` | 帮助已列 | `get-next-rework-stage` | Q | `read` | `next`, ... | 0 / 非 0 | `VALIDATION` |
-| `rework reverify` | 帮助已列 | `record-reverification` | W | `write-repository` | `ok`, `path`, ... | 0 / 非 0 | `VALIDATION` |
-| `releases` | 帮助已列 | `list-releases` | Q | `read` | `items`, ... | 0 / 非 0 | `VALIDATION` |
-| `releases --mermaid` | 帮助已列 | `get-release-graph --format mermaid` | Q | `read` | 不支持与 `--json` 同用；stdout 为 Mermaid 文本，stderr 为诊断 | 0 / 非 0 | `VALIDATION` (`--mermaid cannot be combined with --json`) |
-| `attempts` | 帮助已列 | `list-attempts` | Q | `read` | `items`, ... | 0 / 非 0 | `VALIDATION` |
-| `diff --from ... --to ...` | 帮助已列 | `diff` | Q | `read` | `items`, ... | 0 / 非 0 | `VALIDATION` |
-| `diff --at ... --parent <n>` | **隐藏模式**（帮助未列） | `diff` | Q | `read` | `items`, ... | 0 / 非 0 | `VALIDATION` (`--parent must be a positive integer`) |
-| `snapshots`（无 `--project`） | 帮助已列 | `list-snapshots` | Q | `read` | `format`, `repoDir`, `snapshots`, `edges` | 0 / 非 0 | `VALIDATION` |
-| `snapshots --project <id>` | 帮助已列 | `list-snapshots` | Q | `read`（见暗写发现 #1） | `format`, `repoDir`, `snapshots`, `edges` | 0 / 非 0 | `VALIDATION` |
-| `index rebuild` | 帮助已列 | `rebuild-index` | W | `write-derived` | `backend`, `path`, `projectId`, `snapshotCount`, `edgeCount`, `refsDigest`, `rebuiltAt`, `sqliteError?` | 0 / 非 0 | `VALIDATION` |
-| `index drop` | 帮助已列 | `drop-index` | W | `write-derived` | `removed` | 0 / 非 0 | `VALIDATION` |
-| `switch` | 帮助已列 | `switch-workspace` | W | `write-workspace`, `write-project-state` | `worktreeDir`, `generation`, ... | 0 / 非 0 | `VALIDATION`, `CONFLICT` |
-| `restore` | 帮助已列 | `restore-project` | W | `write-external` | `ok`, `destDir`, ... | 0 / 非 0 | `VALIDATION` |
-| `restore-check` | 帮助已列 | `restore-snapshot` | W | `write-external` | `ok`, ... | 0 / 非 0 | `VALIDATION` |
-| `trace --path` | 帮助已列 | `trace-asset` | Q | `read`（见暗写发现 #1） | `snapshotSha`, ... | 0 / 非 0 | `VALIDATION` |
-| `trace --scene ... --history` | 帮助已列 | `trace-scene` | Q | `read` | `items`, ... | 0 / 非 0 | `VALIDATION` |
-| `trace --source <q>` | **隐藏模式**（帮助未列） | `trace-source` | Q | `read`（见暗写发现 #1） | `format`, `source`, `hits` | 0 / 非 0 | `VALIDATION` |
-| `trace --source <q> [--direction] [--depth]` | **隐藏模式**（帮助未列） | `trace-source` | Q | `read`（见暗写发现 #1） | `levels`, ... | 0 / 非 0 | `VALIDATION` |
-| `assets` | 帮助已列 | `list-assets` | Q | `read`（见暗写发现 #1） | `items`, ... | 0 / 非 0 | `VALIDATION` |
+| `preflight` | 帮助已列 | `check-environment` | Q | `read` | `ok`, `openmontageDir`, `projectsDir`, `pipelineName`, `omRevision`, `manifestDigest`, `pythonBin`, `ffmpegBin`, `ffprobeBin`, `gitLfsBin` | 0 / 4 | `VALIDATION` / 环境缺失 |
+| `contract check` | 帮助已列 | `check-contract` | Q | `read` | `ok` 及契约检查报告字段 | 0 / 4 | `VALIDATION` / 契约错误 |
+| `project init` | 帮助已列 | `init-project` | W | `write-repository`, `write-project-state` | `ok`, `attemptSha`, ... | 0 / 4 | `VALIDATION`, `GIT` |
+| `receipt begin` | 帮助已列 | `start-receipt` | W | `write-repository`, `write-project-state` | `ok`, `path`, `receipt`, `reused?` | 0 / 4 / 28 | `VALIDATION`, `BLOCKED` (`RECEIPT_EXISTS`, `BUDGET_RETRY_MISMATCH`) |
+| `receipt end` | 帮助已列 | `finish-receipt` | W | `write-repository`, `write-project-state` | `ok`, `path`, `receipt` | 0 / 4 / 28 | `VALIDATION`, `BLOCKED` (`BUDGET_CURRENCY`, `COST_UNKNOWN`) |
+| `archive` | 帮助已列 | `archive-stage` | W | `write-repository`, `write-project-state` | `ok`, `snapshotSha`, ... | 0 / 4 / 28 / 30 | `VALIDATION`, `BLOCKED`, `CONFLICT` |
+| `status` | 帮助已列 | `get-archive-status` | Q | `read` | `ok`, `taskId`, `snapshotSha`, `runId?`, `recovered?` | 0 / 4 | `VALIDATION` / 未找到任务 |
+| `release create` | 帮助已列 | `create-release` | W | `write-repository`, `write-project-state` | `ok`, `tagObjectId`, ... | 0 / 4 / 28 / 30 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`, `CANDIDATE_*`, `REMIX_*`, `APPROVAL_*`), `CONFLICT` (`RELEASE_REQUEST_CONFLICT`) |
+| `release verify` | 帮助已列 | `verify-release` | Q | `read` | `ok`, `snapshotSha`, ... | 0 / 4 | `VALIDATION` / 标签校验失败 |
+| `attempt start` | 帮助已列 | `start-attempt` | W | `write-workspace`, `write-project-state` | `ok`, `attempt` | 0 / 4 | `VALIDATION`, `CONFLICT` |
+| `attempt status` | 帮助已列 | `get-attempt-status` | Q | `read` | `ok`, `attempt` | 0 / 4 | `VALIDATION` / 未找到尝试 |
+| `attempt pause` | 帮助已列 | `pause-attempt` | W | `write-project-state` | `ok`, `attempt` | 0 / 4 | `VALIDATION` / 状态非法 |
+| `attempt abandon` | 帮助已列 | `abandon-attempt` | W | `write-project-state` | `ok`, `attempt` | 0 / 4 | `VALIDATION` / 状态非法 |
+| `impact` | 帮助已列 | `analyze-impact` | Q | `read` | `todo`, ... | 0 / 4 | `VALIDATION` |
+| `change begin` | 帮助已列 | `start-change` | W | `write-repository` | `ok`, `path`, ... | 0 / 4 | `VALIDATION` |
+| `rework next` | 帮助已列 | `get-next-rework-stage` | Q | `read` | `next`, ... | 0 / 4 | `VALIDATION` |
+| `rework reverify` | 帮助已列 | `record-reverification` | W | `write-repository` | `ok`, `path`, ... | 0 / 4 | `VALIDATION` |
+| `releases` | 帮助已列 | `list-releases` | Q | `read` | `items`, ... | 0 / 4 | `VALIDATION` |
+| `releases --mermaid` | 帮助已列 | `get-release-graph --format mermaid` | Q | `read` | 不支持与 `--json` 同用；stdout 为 Mermaid 文本，stderr 为诊断 | 0 / 4 | `VALIDATION` (`--mermaid cannot be combined with --json`) |
+| `attempts` | 帮助已列 | `list-attempts` | Q | `read` | `items`, ... | 0 / 4 | `VALIDATION` |
+| `diff --from ... --to ...` | 帮助已列 | `diff` | Q | `read` | `items`, ... | 0 / 4 | `VALIDATION` |
+| `diff --at ... --parent <n>` | **隐藏模式**（帮助未列） | `diff` | Q | `read` | `items`, ... | 0 / 4 | `VALIDATION` (`--parent must be a positive integer`) |
+| `snapshots`（无 `--project`） | 帮助已列 | `list-snapshots` | Q | `read` | `format`, `repoDir`, `snapshots`, `edges` | 0 / 4 | `VALIDATION` |
+| `snapshots --project <id>` | 帮助已列 | `list-snapshots` | Q | `read`（见暗写发现 #1） | `format`, `repoDir`, `snapshots`, `edges` | 0 / 4 | `VALIDATION` |
+| `index rebuild` | 帮助已列 | `rebuild-index` | W | `write-derived` | `backend`, `path`, `projectId`, `snapshotCount`, `edgeCount`, `refsDigest`, `rebuiltAt`, `sqliteError?` | 0 / 4 | `VALIDATION` |
+| `index drop` | 帮助已列 | `drop-index` | W | `write-derived` | `removed` | 0 / 4 | `VALIDATION` |
+| `switch` | 帮助已列 | `switch-workspace` | W | `write-workspace`, `write-project-state` | `worktreeDir`, `generation`, ... | 0 / 4 | `VALIDATION`, `CONFLICT` |
+| `restore` | 帮助已列 | `restore-project` | W | `write-external` | `ok`, `destDir`, ... | 0 / 4 | `VALIDATION` |
+| `restore-check` | 帮助已列 | `restore-snapshot` | W | `write-external` | `ok`, ... | 0 / 4 | `VALIDATION` |
+| `trace --path` | 帮助已列 | `trace-asset` | Q | `read`（见暗写发现 #1） | `snapshotSha`, ... | 0 / 4 | `VALIDATION` |
+| `trace --scene ... --history` | 帮助已列 | `trace-scene` | Q | `read` | `items`, ... | 0 / 4 | `VALIDATION` |
+| `trace --source <q>` | **隐藏模式**（帮助未列） | `trace-source` | Q | `read`（见暗写发现 #1） | `format`, `source`, `hits` | 0 / 4 | `VALIDATION` |
+| `trace --source <q> [--direction] [--depth]` | **隐藏模式**（帮助未列） | `trace-source` | Q | `read`（见暗写发现 #1） | `levels`, ... | 0 / 4 | `VALIDATION` |
+| `assets` | 帮助已列 | `list-assets` | Q | `read`（见暗写发现 #1） | `items`, ... | 0 / 4 | `VALIDATION` |
 | `assets --coverage` | 帮助已列 | `list-assets --coverage` | Q | `read` | `format`, `ratio`, `missing`, ... | 0 / `BLOCKED` | `COVERAGE_INCOMPLETE` |
-| `serve` | 帮助已列 | `serve` | S | `read`, `listen-local`, `long-running` | stdout 首行 JSON `{ ok, host, port, url }` | 0 / 非 0 | `VALIDATION` |
-| `recover` | 帮助已列 | `recover-operation` | W | `write-project-state` | `recovered`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix plan` | 帮助已列 | `plan-remix` | Q | `read` | `planId`, `planDigest`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix confirm` | 帮助已列 | `confirm-remix` | W | `write-project-state` | `planId`, ... | 0 / 非 0 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`, `APPROVAL_*`) |
-| `remix apply` | 帮助已列 | `apply-remix` | W | `write-repository`, `write-workspace`, `write-project-state` | `recordPath`, ... | 0 / 非 0 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`) |
-| `remix reopen` | 帮助已列 | `reopen-remix` | W | `write-repository`, `write-project-state` | `changeRecordPath`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix task-init` | 帮助已列 | `init-task` | W | `write-project-state` | `taskId`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix op` | 帮助已列 | `record-external-operation` | W | `write-project-state` | `op`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix candidate-create` | 帮助已列 | `create-candidate` | W | `write-repository` | `record`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix candidate-invalidate` | 帮助已列 | `invalidate-candidate` | W | `write-repository` | `candidateId`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix code-alloc` | 帮助已列 | `allocate-approval-code` | W | `write-project-state` | `code`, `issueRef`, `prefix`, `digest?` | 0 / 非 0 | `VALIDATION` (`INVALID_PREFIX`) |
-| `remix checkpoint-verify` | 帮助已列 | `consume-checkpoint-approval` | W | `write-project-state`（direct 模式写审批账本；managed 模式消费凭证） | `ok`, `mode`, `code`, `taskId`, `snapshotSha`, `commentId`（direct）或 `consumed`（managed） | 0 / 非 0 | `VALIDATION`, `BLOCKED` (`APPROVAL_*`) |
-| `remix lock-takeover` | 帮助已列 | `take-over-lock` | W | `write-project-state` | `token`, ... | 0 / 非 0 | `VALIDATION`, `CONFLICT` |
-| `remix status` | 帮助已列 | `get-remix-status` | Q | `read` | `taskId`, `step`, `owner`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix handoff` | 帮助已列 | `hand-off-task` | W | `write-project-state` | `task`, ... | 0 / 非 0 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`) |
-| `remix accept` | 帮助已列 | `accept-task` | W | `write-project-state` | `task`, ... | 0 / 非 0 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`) |
-| `remix result` | 帮助已列 | `record-remix-result` | W | `write-repository`, `write-project-state` | `recordPath`, ... | 0 / 非 0 | `VALIDATION` |
-| `remix evidence-import` | **隐藏模式**（帮助未列） | `import-remix-evidence` | W | `write-repository`, `write-project-state` | `status`, `commitSha`, ... | 0 / 非 0 | `VALIDATION` |
-| `pipeline prepare` | 帮助已列 | `prepare-pipeline` | W | `write-repository`, `write-project-state` | `candidate`, ... | 0 / 非 0 | `VALIDATION` |
-| `pipeline release` | 帮助已列 | `publish-candidate` | W | `write-repository`, `write-project-state` | `tagObjectId`, ... | 0 / 非 0 | `VALIDATION`, `BLOCKED` |
+| `serve` | 帮助已列 | `serve` | S | `read`, `listen-local`, `long-running` | stdout 首行 JSON `{ ok, host, port, url }` | 0 / 4 | `VALIDATION` |
+| `recover` | 帮助已列 | `recover-operation` | W | `write-project-state` | `recovered`, ... | 0 / 4 | `VALIDATION` |
+| `remix plan` | 帮助已列 | `plan-remix` | Q | `read` | `planId`, `planDigest`, ... | 0 / 4 | `VALIDATION` |
+| `remix confirm` | 帮助已列 | `confirm-remix` | W | `write-project-state` | `planId`, ... | 0 / 4 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`, `APPROVAL_*`) |
+| `remix apply` | 帮助已列 | `apply-remix` | W | `write-repository`, `write-workspace`, `write-project-state` | `recordPath`, ... | 0 / 4 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`) |
+| `remix reopen` | 帮助已列 | `reopen-remix` | W | `write-repository`, `write-project-state` | `changeRecordPath`, ... | 0 / 4 | `VALIDATION` |
+| `remix task-init` | 帮助已列 | `init-task` | W | `write-project-state` | `taskId`, ... | 0 / 4 | `VALIDATION` |
+| `remix op` | 帮助已列 | `record-external-operation` | W | `write-project-state` | `op`, ... | 0 / 4 | `VALIDATION` |
+| `remix candidate-create` | 帮助已列 | `create-candidate` | W | `write-repository` | `record`, ... | 0 / 4 | `VALIDATION` |
+| `remix candidate-invalidate` | 帮助已列 | `invalidate-candidate` | W | `write-repository` | `candidateId`, ... | 0 / 4 | `VALIDATION` |
+| `remix code-alloc` | 帮助已列 | `allocate-approval-code` | W | `write-project-state` | `code`, `issueRef`, `prefix`, `digest?` | 0 / 4 | `VALIDATION` (`INVALID_PREFIX`) |
+| `remix checkpoint-verify` | 帮助已列 | `consume-checkpoint-approval` | W | `write-project-state`（direct 模式写审批账本；managed 模式消费凭证） | `ok`, `mode`, `code`, `taskId`, `snapshotSha`, `commentId`（direct）或 `consumed`（managed） | 0 / 4 | `VALIDATION`, `BLOCKED` (`APPROVAL_*`) |
+| `remix lock-takeover` | 帮助已列 | `take-over-lock` | W | `write-project-state` | `token`, ... | 0 / 4 | `VALIDATION`, `CONFLICT` |
+| `remix status` | 帮助已列 | `get-remix-status` | Q | `read` | `taskId`, `step`, `owner`, ... | 0 / 4 | `VALIDATION` |
+| `remix handoff` | 帮助已列 | `hand-off-task` | W | `write-project-state` | `task`, ... | 0 / 4 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`) |
+| `remix accept` | 帮助已列 | `accept-task` | W | `write-project-state` | `task`, ... | 0 / 4 | `VALIDATION`, `BLOCKED` (`MANAGED_FLAG_REQUIRED`) |
+| `remix result` | 帮助已列 | `record-remix-result` | W | `write-repository`, `write-project-state` | `recordPath`, ... | 0 / 4 | `VALIDATION` |
+| `remix evidence-import` | **隐藏模式**（帮助未列） | `import-remix-evidence` | W | `write-repository`, `write-project-state` | `status`, `commitSha`, ... | 0 / 4 | `VALIDATION` |
+| `pipeline prepare` | 帮助已列 | `prepare-pipeline` | W | `write-repository`, `write-project-state` | `candidate`, ... | 0 / 4 | `VALIDATION` |
+| `pipeline release` | 帮助已列 | `publish-candidate` | W | `write-repository`, `write-project-state` | `tagObjectId`, ... | 0 / 4 | `VALIDATION`, `BLOCKED` |
 
 ### 帮助未列出的隐藏模式汇总
 
@@ -110,7 +110,8 @@
 
 - **冷启动 / 缺索引**（`releases`, `releases --mermaid`, `snapshots --project`, `assets`, `diff --at ... --parent 1`, `trace --source`, `trace --source --direction both --depth 2`）：`VIDEOFLOW_HOME` 与 `.git` 快照前后一致，**未观察到持久写入**。
 - **过期索引**（`index rebuild` 后新增 tag 再执行 `snapshots --project`）：`VIDEOFLOW_HOME` 与 `.git` 快照前后一致，**未观察到持久写入**。
-- **损坏索引**（`index.json` 写入非法 JSON 后执行 `snapshots --project`）：`VIDEOFLOW_HOME` 快照前后一致，**未观察到持久写入**。
+- **损坏索引**（`index.json` 写入非法 JSON、`index.sqlite` 写入非 SQLite 字节后执行 `snapshots --project`）：均以退出码 `1`（`GENERIC`）退出，且 `VIDEOFLOW_HOME` 快照前后一致，**未观察到持久写入**。
+- **未在 `v057-baseline-commands.test.ts` 中覆盖的命令说明**：`status`、`remix status`、`rework next`、`impact`、`trace --path`、`remix evidence-import` 依赖额外的任务/变更/证据夹具文件（`make-release-graph.mjs` 默认不生成对应 spec 与任务状态），其现有回归测试分别在 `test/v054-pipeline.test.ts`、`test/evidence-import.test.ts` 等文件中覆盖。
 - **失败路径**（`releases --mermaid --json`、`diff --at ... --parent 0`、`assets --relation invalid`、`attempt status` 缺失、`gui`、`tui`）：返回退出码 `4`（或未找到时非 0），`VIDEOFLOW_HOME` 与 `.git` **未观察到持久写入**。
 - **SQLite 索引日志模式**：经实测，`index rebuild` 生成的 `index.sqlite` 使用 `journal_mode=delete`（而非 WAL）；执行 `snapshots --project`、`trace --source`、`assets` 后目录内仅有 `index.sqlite`，**未观察到 `-wal`/`-shm` 文件**。将索引目录设为只读后执行 `snapshots --project` 仍退出 `0`。
 

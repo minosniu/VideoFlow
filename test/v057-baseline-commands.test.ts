@@ -125,6 +125,15 @@ test('v057-baseline: query commands, hidden modes, and zero-write snapshots acro
       const assetsRes = runVf(['assets', '--repo', fx.repoDir, '--project', fx.projectId, '--at', target, '--json'], coldHome);
       assert.equal(assetsRes.status, 0, assetsRes.stderr);
 
+      const verifyRes = runVf(['release', 'verify', '--repo', fx.repoDir, '--release', target, '--json'], coldHome);
+      assert.equal(verifyRes.status, 0, verifyRes.stderr);
+
+      const sceneRes = runVf(
+        ['trace', '--repo', fx.repoDir, '--project', fx.projectId, '--scene', 'scene-01', '--history', '--json'],
+        coldHome,
+      );
+      assert.equal(sceneRes.status, 0, sceneRes.stderr);
+
       // Hidden mode: diff --at <ref> --parent 1
       const diffRes = runVf(
         ['diff', '--repo', fx.repoDir, '--project', fx.projectId, '--at', target, '--parent', '1', '--json'],
@@ -186,17 +195,23 @@ test('v057-baseline: query commands, hidden modes, and zero-write snapshots acro
     assert.deepEqual(snapshotTree(fx.homeDir), homeBeforeStale, 'stale-index snapshots must not write to VIDEOFLOW_HOME');
     assert.deepEqual(snapshotTree(gitDir), gitBeforeStale, 'stale-index snapshots must not write to .git');
 
-    // 4. Corrupt index scenario (write garbage to index.sqlite & index.json)
+    // 4. Corrupt index scenario (invalid index.json & invalid index.sqlite)
     const corruptHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v057-corrupt-'));
     try {
       const corruptDir = path.join(corruptHome, 'projects', fx.projectId);
       fs.mkdirSync(corruptDir, { recursive: true });
       fs.writeFileSync(path.join(corruptDir, 'index.json'), '{not valid json', 'utf8');
-      const corruptHomeBefore = snapshotTree(corruptHome);
-      const corruptRes = runVf(['snapshots', '--repo', fx.repoDir, '--project', fx.projectId, '--json'], corruptHome);
-      // Either gracefully falls back or fails with non-0; must not write to VIDEOFLOW_HOME
-      assert.ok(corruptRes.status === 0 || corruptRes.status === 1);
-      assert.deepEqual(snapshotTree(corruptHome), corruptHomeBefore, 'corrupt index query must not write to VIDEOFLOW_HOME');
+      const corruptJsonBefore = snapshotTree(corruptHome);
+      const corruptJsonRes = runVf(['snapshots', '--repo', fx.repoDir, '--project', fx.projectId, '--json'], corruptHome);
+      assert.equal(corruptJsonRes.status, 1, 'corrupt index.json exits with GENERIC (1) in v0.5.6');
+      assert.deepEqual(snapshotTree(corruptHome), corruptJsonBefore, 'corrupt index.json query must not write to VIDEOFLOW_HOME');
+
+      fs.rmSync(path.join(corruptDir, 'index.json'), { force: true });
+      fs.writeFileSync(path.join(corruptDir, 'index.sqlite'), 'not a sqlite database', 'utf8');
+      const corruptSqliteBefore = snapshotTree(corruptHome);
+      const corruptSqliteRes = runVf(['snapshots', '--repo', fx.repoDir, '--project', fx.projectId, '--json'], corruptHome);
+      assert.equal(corruptSqliteRes.status, 1, 'corrupt index.sqlite exits with GENERIC (1) in v0.5.6');
+      assert.deepEqual(snapshotTree(corruptHome), corruptSqliteBefore, 'corrupt index.sqlite query must not write to VIDEOFLOW_HOME');
     } finally {
       fs.rmSync(corruptHome, { recursive: true, force: true });
     }
