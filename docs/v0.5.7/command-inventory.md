@@ -10,6 +10,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `--help` / `-h` / `help` | 帮助已列 | `--help` | Q | `read` | 纯文本帮助 | 0 | — |
 | `--version` / `-v` | 帮助已列 | `--version` | Q | `read` | 纯文本版本号 `0.5.6` | 0 | — |
+| `gui` / `tui` / `REMOVED_COMMANDS`（`run`, `create`, `snap`, `snaps`, `checkout`, `init`, `resume`, `next`, `workflows`, `import-openmontage`, `gc`, `budget`, `costs`, `openmontage`） | 未列（已移除命令分发分支，`src/cli.ts:146,541`） | 已移除（不迁移） | Q | `read` | `ok`, `error` | 4 | `VALIDATION` |
 | `preflight` | 帮助已列 | `check-environment` | Q | `read` | `ok`, `openmontageDir`, `projectsDir`, `pipelineName`, `omRevision`, `manifestDigest`, `pythonBin`, `ffmpegBin`, `ffprobeBin`, `gitLfsBin` | 0 / 非 0 | `VALIDATION` / 环境缺失 |
 | `contract check` | 帮助已列 | `check-contract` | Q | `read` | `ok` 及契约检查报告字段 | 0 / 非 0 | `VALIDATION` / 契约错误 |
 | `project init` | 帮助已列 | `init-project` | W | `write-repository`, `write-project-state` | `ok`, `attemptSha`, ... | 0 / 非 0 | `VALIDATION`, `GIT` |
@@ -81,20 +82,39 @@
    - `remix result`: `--mix-path`
    - `pipeline release`: `--authorization`
 
-## 2. 暗写发现
+## 2. 暗写发现与实测结论
 
-本任务仅记录并补特征测试，**不修改产品代码**（由后续只读修复切片 ISSUE-125 处理）。
+本任务仅记录并补特征测试，**不修改产品代码**（后续只读加固由 ISSUE-125 处理）。
 
-### 发现 #1：SQLite 索引未以只读模式打开
+### 实测退出码映射（`src/errors.ts` `EXIT_CODE`）
 
-- **涉及代码**：`src/index/store.ts` 中 `loadDerivedSnapshots`、`getDerivedIndexCounts`、`readCachedRemixResults`、`readCachedGraph`。
-- **触发命令**：`snapshots --project <id>`、`assets`、`trace --path`、`trace --source`。
-- **触发场景**：`VIDEOFLOW_HOME/projects/<projectId>/index.sqlite` 存在（尤其是索引处于 WAL 模式或目标目录只读）时执行上述 Q 命令。
-- **问题现象**：代码调用 `new DatabaseSync(dbPath)` 而未传入 `{ readOnly: true }`。在只读目录上可能失败，或在 WAL 模式下触碰/创建 `index.sqlite-wal`、`index.sqlite-shm` 附属文件。
-- **特征测试覆盖**：`test/v057-baseline-commands.test.ts` 已在冷启动、缺索引、过期索引场景下验证 Q 命令返回与仓库/索引基线行为。
+| 错误码 | 退出码 |
+| --- | --- |
+| 成功 | `0` |
+| `GENERIC`（未分类异常） | `1` |
+| `HOME_INSIDE_REPO` | `2` |
+| `CONFIG` | `3` |
+| `VALIDATION` / `INVALID_ID` / `INVALID_PATH` | `4` |
+| `GIT` | `10` |
+| `PROJECT_NOT_FOUND` | `12` |
+| `PROJECT_EXISTS` | `13` |
+| `RECONCILIATION_REQUIRED` | `24` |
+| `LEDGER_CORRUPT` | `25` |
+| `OPENMONTAGE_PREFLIGHT` | `26` |
+| `LOCKED` | `27` |
+| `BLOCKED` | `28` |
+| `NOT_IMPLEMENTED` | `29` |
+| `CONFLICT` | `30` |
 
-### 已核查的只读保护项（未发现暗写）
+### 实测暗写结果（v0.5.6）
 
-- **Git 可选锁**：`src/git/exec.ts` 的 `gitEnv()` 已统一设置 `GIT_OPTIONAL_LOCKS: '0'` 与 `GIT_TERMINAL_PROMPT: '0'`。
-- **索引缺失/过期回退**：`loadDerivedSnapshots` 在 `index.sqlite` 与 `index.json` 缺失或 `refsDigest` 不匹配时直接回退至 `listSnapshots()`，不会自动调用 `rebuildDerivedIndex()` 落盘。
-- **失败路径**：`releases --mermaid --json`、`diff --at ... --parent 0`、`assets --relation invalid`、`remix plan` 缺参等校验失败均在进入领域写入前返回非 0 退出码与 JSON 错误结构。
+- **冷启动 / 缺索引**（`releases`, `releases --mermaid`, `snapshots --project`, `assets`, `diff --at ... --parent 1`, `trace --source`, `trace --source --direction both --depth 2`）：`VIDEOFLOW_HOME` 与 `.git` 快照前后一致，**未观察到持久写入**。
+- **过期索引**（`index rebuild` 后新增 tag 再执行 `snapshots --project`）：`VIDEOFLOW_HOME` 与 `.git` 快照前后一致，**未观察到持久写入**。
+- **损坏索引**（`index.json` 写入非法 JSON 后执行 `snapshots --project`）：`VIDEOFLOW_HOME` 快照前后一致，**未观察到持久写入**。
+- **失败路径**（`releases --mermaid --json`、`diff --at ... --parent 0`、`assets --relation invalid`、`attempt status` 缺失、`gui`、`tui`）：返回退出码 `4`（或未找到时非 0），`VIDEOFLOW_HOME` 与 `.git` **未观察到持久写入**。
+- **SQLite 索引日志模式**：经实测，`index rebuild` 生成的 `index.sqlite` 使用 `journal_mode=delete`（而非 WAL）；执行 `snapshots --project`、`trace --source`、`assets` 后目录内仅有 `index.sqlite`，**未观察到 `-wal`/`-shm` 文件**。将索引目录设为只读后执行 `snapshots --project` 仍退出 `0`。
+
+### 风险备注（未触发暗写，建议 ISSUE-125 加固）
+
+- `src/index/store.ts` 中 `loadDerivedSnapshots`、`getDerivedIndexCounts`、`readCachedRemixResults`、`readCachedGraph` 调用 `new DatabaseSync(dbPath)` 未传入 `{ readOnly: true }`。当前 `journal_mode=delete` 下未观察到附属文件写入，但若未来切为 WAL 模式或外部工具修改了日志模式，仍可能产生写入或只读失败风险。
+- `src/git/exec.ts` 的 `gitEnv()` 已统一设置 `GIT_OPTIONAL_LOCKS: '0'` 与 `GIT_TERMINAL_PROMPT: '0'`。
