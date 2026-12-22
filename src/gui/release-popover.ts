@@ -34,9 +34,11 @@ export interface PopoverController {
   destroy(): void;
 }
 
-export function extractReleaseIdFromNodeId(nodeId: string): string | null {
-  const m = nodeId.match(/flowchart-(V[1-9][0-9]*)-\d+$/);
-  return m ? m[1]! : null;
+export function extractReleaseIdFromNodeId(nodeId: string, dataId: string | null = null): string | null {
+  const legacyId = nodeId.match(/flowchart-(V[1-9][0-9]*)-\d+$/)?.[1];
+  if (dataId === null) return legacyId ?? null;
+  if (!/^V[1-9][0-9]*$/.test(dataId) || (legacyId && legacyId !== dataId)) return null;
+  return dataId;
 }
 
 export function createPopoverController(options: PopoverControllerOptions = {}): PopoverController {

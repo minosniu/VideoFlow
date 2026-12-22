@@ -516,7 +516,7 @@
     function updateCurrentMarker() {
       const curId = getCurrentReleaseId();
       svgHost.querySelectorAll('g.node').forEach((g) => {
-        const rid = extractReleaseIdFromNodeId(g.id || '');
+        const rid = extractReleaseIdFromNodeId(g.id, g.getAttribute('data-id'));
         if (curId && rid === curId) {
           g.classList.add('vf-current');
         } else {
@@ -527,7 +527,7 @@
 
     function bindNodeEvents(ctrl) {
       svgHost.querySelectorAll('g.node').forEach((g) => {
-        const rid = extractReleaseIdFromNodeId(g.id || '');
+        const rid = extractReleaseIdFromNodeId(g.id, g.getAttribute('data-id'));
         if (!rid || !findNodeData(rid)) return;
         g.setAttribute('tabindex', '0');
         g.setAttribute('role', 'button');

@@ -30,7 +30,13 @@ function createFakeTimers() {
   };
 }
 
-test('extractReleaseIdFromNodeId matches Mermaid 13 flowchart node ids', () => {
+test('release nodes use Mermaid data-id and reject invalid or conflicting identities', () => {
+  assert.equal(extractReleaseIdFromNodeId('', 'V2'), 'V2');
+  assert.equal(extractReleaseIdFromNodeId('', 'V0'), null);
+  assert.equal(extractReleaseIdFromNodeId('flowchart-V2-0', 'V3'), null);
+});
+
+test('extractReleaseIdFromNodeId supports legacy Mermaid flowchart node ids', () => {
   assert.equal(extractReleaseIdFromNodeId('flowchart-V2-0'), 'V2');
   assert.equal(extractReleaseIdFromNodeId('flowchart-V12-42'), 'V12');
   assert.equal(extractReleaseIdFromNodeId('flowchart-other-1'), null);
