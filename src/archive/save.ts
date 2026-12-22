@@ -164,6 +164,22 @@ export function saveSnapshot(options: SaveSnapshotOptions): SaveSnapshotResult {
     }
   }
 
+  const lockPath = path.join(repoDir, '.git', 'videoflow-save.lock');
+  const acquireLocalLock = options.useWriteLock !== false && fs.existsSync(path.join(repoDir, '.git'));
+  if (acquireLocalLock) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      fs.writeFileSync(fd, `${process.pid}\n${new Date().toISOString()}\n`, 'utf8');
+      fs.closeSync(fd);
+    } catch {
+      throw new BlockedError(
+        'LOCKED',
+        [lockPath],
+        `BLOCKED LOCKED: another saveSnapshot holds ${lockPath}`,
+      );
+    }
+  }
+
   const parentSha = getHeadOrNull(repoDir, env);
   const branchRef = getCurrentBranchRef(repoDir, env);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-save-idx-'));
@@ -245,5 +261,8 @@ export function saveSnapshot(options: SaveSnapshotOptions): SaveSnapshotResult {
     };
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (acquireLocalLock && fs.existsSync(lockPath)) {
+      fs.rmSync(lockPath, { force: true });
+    }
   }
 }

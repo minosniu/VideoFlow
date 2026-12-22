@@ -6,6 +6,23 @@ Use snapshot, attempt, and release. `V1` is a release ID. `v0.4.2` is a software
 
 ## Commands
 
+### v0.5.7 Commands
+
+```sh
+vf save --repo <project> --paths <a,b> [--message <msg>] [--json]
+vf show [ref] [--ref <ref>] [--repo <project>] [--json]
+vf show --asset <path> [--repo <project>] [--json]
+vf show graph [--repo <project>] [--json]
+vf publish <tag> --repo <project> --project-id <id> --at <sha> --final-path <rel> --final-digest <sha256> --approval-ref <ref> --authorizer <who> [--json]
+vf clone <url> <dir> [--json]
+```
+
+### §3.1 Save Rule
+
+- Save every independent result before it can be overwritten; if the save fails, stop before overwriting.
+
+### Legacy Commands
+
 ```sh
 vf preflight --json
 vf project init --repo <project> --project <id> --json

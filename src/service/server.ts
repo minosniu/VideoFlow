@@ -320,20 +320,9 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/attempt') {
-        const body = (await readJsonBody(req)) as { attemptId: string; from: string; taskId?: string };
-        sendJson(
-          res,
-          200,
-          startAttempt({
-            homeDir,
-            repoDir,
-            projectId,
-            attemptId: body.attemptId,
-            from: body.from,
-            taskId: body.taskId ?? body.attemptId,
-            env,
-          }),
-        );
+        sendJson(res, 410, {
+          error: 'GONE: /api/attempt was removed in v0.5.7; use /api/show, /api/asset-history, /api/graph.',
+        });
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/plan') {

@@ -14,6 +14,19 @@ It does not launch agents. OpenMontage produces native artifacts. VideoFlow stor
 
 Software numbers such as `v0.4.2` are not release IDs.
 
+## v0.5.7 Commands
+
+```sh
+vf save --repo <project> --paths <a,b> [--message <msg>] [--json]
+vf show [ref] [--ref <ref>] [--repo <project>] [--json]
+vf show --asset <path> [--repo <project>] [--json]
+vf show graph [--repo <project>] [--json]
+vf publish <tag> --repo <project> --project-id <id> --at <sha> --final-path <rel> --final-digest <sha256> --approval-ref <ref> --authorizer <who> [--json]
+vf clone <url> <dir> [--json]
+```
+
+See [docs/v0.5.7-migration.md](docs/v0.5.7-migration.md) for the v0.5.7 summary.
+
 ## Commands
 
 ```sh
