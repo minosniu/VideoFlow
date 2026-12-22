@@ -77,7 +77,6 @@ import {
   type RemixPlan,
   type RemixResultEntry,
 } from './remix/index.js';
-import { importEvidence } from './remix/evidence-import.js';
 import { runPipelinePrepare } from './pipeline/prepare.js';
 import { runPipelineRelease } from './pipeline/release.js';
 import { toErrorJson } from './errors.js';
@@ -2038,27 +2037,8 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           stderr: '',
         };
       }
-      if (parsed.subcommand === 'evidence-import') {
-        const repo = path.resolve(requireFlag(parsed.flags.repo, '--repo'));
-        const projectId = requireFlag(parsed.flags.project, '--project');
-        const planId = requireFlag(parsed.flags.plan, '--plan');
-        const specFile = path.resolve(requireFlag(parsed.flags.file, '--file'));
-        const result = importEvidence({
-          repoDir: repo,
-          homeDir,
-          projectId,
-          planId,
-          specFile,
-          env,
-        });
-        return {
-          exitCode: 0,
-          stdout: parsed.flags.json ? printJson(result) : `${result.status} ${result.commitSha}\n`,
-          stderr: '',
-        };
-      }
       throw new VideoFlowError(
-        `Unknown remix subcommand "${parsed.subcommand ?? ''}". Use plan, confirm, apply, result, or evidence-import.`,
+        `Unknown remix subcommand "${parsed.subcommand ?? ''}". Use plan, confirm, apply, or result.`,
         EXIT_CODE.VALIDATION,
         'VALIDATION',
       );

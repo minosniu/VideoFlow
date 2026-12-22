@@ -22,5 +22,6 @@ describe('v0.5.7 A8: retired legacy commands exit with VALIDATION and deleted fi
 
   it('confirms deleted legacy source files do not exist', () => {
     assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/diagnostics.ts')), false);
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'src/remix/evidence-import.ts')), false);
   });
 });
