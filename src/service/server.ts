@@ -11,6 +11,7 @@ import { readGeneration } from '../state/store.js';
 import { parseByteRange } from '../gui/range.js';
 import { loadDerivedSnapshots } from '../index/store.js';
 import { listAssets } from '../relations/query.js';
+import { buildSnapshotGraph, showAssetHistory, showSnapshot } from '../relations/show.js';
 import {
   buildReleaseGraph,
   formatReleaseGraphMermaid,
@@ -87,6 +88,20 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       if (req.method === 'GET' && url.pathname === '/api/health') {
         sendJson(res, 200, { ok: true, projectId, host: '127.0.0.1' });
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/show') {
+        const ref = url.searchParams.get('ref') ?? 'HEAD';
+        sendJson(res, 200, showSnapshot(repoDir, ref, env));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/asset-history') {
+        const asset = url.searchParams.get('asset') ?? '';
+        sendJson(res, 200, showAssetHistory(repoDir, asset, env));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/graph') {
+        sendJson(res, 200, buildSnapshotGraph(repoDir, env));
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/snapshots') {

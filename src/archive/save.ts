@@ -1,17 +1,35 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BlockedError } from '../errors.js';
+import { PRODUCED_RECORD_FORMAT, validateProducedRecord } from '../contract/evidence.js';
+import { BlockedError, ConflictError } from '../errors.js';
 import { runGit } from '../git/exec.js';
 import { isLfsPath, isSecretPath, parseLfsPointer, sha256File } from '../git/lfs.js';
 import { headSha } from '../git/repo.js';
 import { assertPosixRelativePath } from '../paths.js';
+
+export interface SaveCandidateInput {
+  path: string;
+  runRef: string;
+  contentId: string;
+  candidateGroup?: string;
+}
 
 export interface SaveSnapshotOptions {
   repoDir: string;
   paths: string[];
   message?: string;
   evidence?: Array<{ path: string; content: string }>;
+  /** Optional candidate outputs: writes one ProducedRecord per candidate. */
+  candidates?: SaveCandidateInput[];
+  /** Optional pending versions per path: if >1 indistinguishable versions exist, throws CONFLICT AMBIGUOUS_VERSION. */
+  pendingVersions?: Record<string, string[]>;
+  /** Optional budget check hook (throws BlockedError on insufficient budget). */
+  checkBudget?: () => void;
+  /** Optional unsettled receipt check hook (throws BlockedError on unfinished receipt). */
+  checkReceipts?: () => void;
+  /** Optional write lock directory (defaults to repoDir/.git/videoflow-save.lock). */
+  useWriteLock?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -55,6 +73,42 @@ export function saveSnapshot(options: SaveSnapshotOptions): SaveSnapshotResult {
     path: assertPosixRelativePath(e.path),
     content: e.content,
   }));
+
+  // AMBIGUOUS_VERSION gate: refuse to silently pick when multiple pending versions exist for one path
+  if (options.pendingVersions) {
+    for (const [relPath, versions] of Object.entries(options.pendingVersions)) {
+      if (versions.length > 1) {
+        throw new ConflictError(
+          `CONFLICT AMBIGUOUS_VERSION: ${versions.length} pending versions for ${relPath}; user must choose explicitly`,
+        );
+      }
+    }
+  }
+
+  // Budget & receipt gates
+  if (options.checkBudget) options.checkBudget();
+  if (options.checkReceipts) options.checkReceipts();
+
+  // Per-candidate ProducedRecord generation (each candidate independently pickable)
+  if (options.candidates && options.candidates.length > 0) {
+    for (let i = 0; i < options.candidates.length; i += 1) {
+      const cand = options.candidates[i]!;
+      const opId = `prod-${Date.now()}-${i}`;
+      const rec = validateProducedRecord({
+        format: PRODUCED_RECORD_FORMAT,
+        opId,
+        runRef: cand.runRef,
+        outputs: [{ path: assertPosixRelativePath(cand.path), contentId: cand.contentId }],
+        ...(cand.candidateGroup ? { candidateGroup: cand.candidateGroup } : {}),
+        createdAt: new Date().toISOString(),
+      });
+      evidenceItems.push({
+        path: `videoflow/produced/${opId}.json`,
+        content: `${JSON.stringify(rec, null, 2)}\n`,
+      });
+    }
+  }
+
   const evidencePaths = evidenceItems.map((e) => e.path);
 
   const allPaths = [...new Set([...normalizedPaths, ...evidencePaths])];

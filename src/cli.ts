@@ -39,7 +39,7 @@ import {
 import { readTaskStatus } from './archive/status.js';
 import { redactValue, validateReceipt } from './contract/index.js';
 import { runOpenMontagePreflight, resolveOpenMontageRevision, computeManifestDigest } from './openmontage.js';
-import { createRelease, publishSnapshot, verifyRelease } from './release/index.js';
+import { cloneSnapshotRepo, createRelease, publishSnapshot, verifyRelease } from './release/index.js';
 import { restoreCheck, restoreRelease } from './release/restore.js';
 import { measureCoverage } from './relations/coverage.js';
 import { listAssets, tracePath, type AssetRelationFilter } from './relations/query.js';
@@ -531,7 +531,7 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       }
     }
 
-    if (argv[0] === 'save' || argv[0] === 'show' || argv[0] === 'publish') {
+    if (argv[0] === 'save' || argv[0] === 'show' || argv[0] === 'publish' || argv[0] === 'clone') {
       const cmd = argv[0];
       const wantsJson = argv.includes('--json');
       const readArgFlag = (name: string): string | undefined => {
@@ -606,6 +606,19 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
             stderr: '',
           };
         }
+      }
+
+      if (cmd === 'clone') {
+        const url = positionalArgs[0] ?? '';
+        const targetDir = positionalArgs[1] ?? '';
+        const cloned = cloneSnapshotRepo({ url, targetDir });
+        return {
+          exitCode: 0,
+          stdout: wantsJson
+            ? printJson(cloned)
+            : `cloned ${cloned.url} -> ${cloned.targetDir} (refs=${cloned.fetchedRefs.length})\n`,
+          stderr: '',
+        };
       }
 
       if (cmd === 'publish') {
