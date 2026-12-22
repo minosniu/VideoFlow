@@ -5,13 +5,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BlockedError, ConflictError, LockedError } from '../errors.js';
 import { isLfsPath, lfsObjectPath, parseLfsPointer, pathExistsAt, showFileAt } from '../git/index.js';
+import { readCommitSummaries } from '../git/snapshots.js';
 import { projectStateDir } from '../state/paths.js';
+import { readGeneration } from '../state/store.js';
 import { parseByteRange } from '../gui/range.js';
 import { loadDerivedSnapshots } from '../index/store.js';
 import { listAssets } from '../relations/query.js';
+import {
+  buildReleaseGraph,
+  formatReleaseGraphMermaid,
+  resolveCurrentView,
+} from '../relations/release-graph.js';
 import { applyRemix, confirmRemix, planRemix, traceRemixSource, type RemixIntent, type RemixPlan } from '../remix/index.js';
 import { startAttempt } from '../workspaces/attempt.js';
-import { switchWorkspace } from '../workspaces/switch.js';
+import { readActiveWorkspace, switchWorkspace } from '../workspaces/switch.js';
 
 export interface LocalServerOptions {
   homeDir: string;
@@ -67,6 +74,38 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
       if (req.method === 'GET' && url.pathname === '/api/snapshots') {
         const graph = loadDerivedSnapshots({ homeDir, repoDir, projectId, env });
         sendJson(res, 200, graph);
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/releases/graph') {
+        const graph = buildReleaseGraph({ repoDir, projectId, env });
+        const summaries = readCommitSummaries(
+          repoDir,
+          graph.nodes.map((n) => n.snapshotSha),
+          env,
+        );
+        const nodes = graph.nodes.map((n) => {
+          const sum = summaries.get(n.snapshotSha);
+          return {
+            releaseId: n.releaseId,
+            snapshotSha: n.snapshotSha,
+            attemptId: n.attemptId,
+            subject: sum?.subject ?? '',
+            committedAt: sum?.committedAt ?? '',
+          };
+        });
+        const generation = readGeneration(homeDir, projectId);
+        const active = readActiveWorkspace(homeDir, projectId);
+        const current = resolveCurrentView(nodes, active, projectId);
+        sendJson(res, 200, {
+          format: 1,
+          projectId,
+          mermaid: formatReleaseGraphMermaid(graph),
+          nodes,
+          diagnostics: graph.diagnostics,
+          generation,
+          active,
+          current,
+        });
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/assets') {
