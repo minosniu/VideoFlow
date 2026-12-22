@@ -149,55 +149,16 @@
     }
 
     async function initRemixControls() {
-      if (!document.getElementById('sel-base')) return;
-      try {
-        const res = await fetch('/api/snapshots');
-        const data = await res.json();
-        const snaps = Array.isArray(data.snapshots) ? data.snapshots : [];
-        const relSet = new Set();
-        for (const s of snaps) {
-          for (const r of (s.releases || [])) {
-            if (/^V[1-9][0-9]*$/.test(r)) relSet.add(r);
-          }
-        }
-        if (data.projectId) detectedProjectId = data.projectId;
-        availableReleases = Array.from(relSet).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-      } catch {
-        availableReleases = [];
-      }
-      const opts = availableReleases.length > 0 ? availableReleases : ['HEAD'];
-      const latest = opts[opts.length - 1];
-      const pick = (name) => opts.includes(name) ? name : latest;
-      fillSelect('sel-base', opts, latest);
-      fillSelect('sel-shot1', opts, latest);
-      fillSelect('sel-shot2', opts, pick('V2'));
-      fillSelect('sel-shot3', opts, pick('V3'));
-      fillSelect('sel-narration', opts, pick('V1'));
-      fillSelect('sel-music', opts, latest);
-      lastIntent = buildIntent();
       remixInitialized = true;
     }
 
     function buildIntent() {
-      const baseRef = document.getElementById('sel-base').value || 'HEAD';
-      return {
-        format: 1,
-        projectId: detectedProjectId,
-        baseRef,
-        selections: [
-          { kind: 'shotClip', target: 'scene-01', sourceRef: document.getElementById('sel-shot1').value || baseRef, sourceSelector: { ordinal: 1 } },
-          { kind: 'shotClip', target: 'scene-02', sourceRef: document.getElementById('sel-shot2').value || baseRef, sourceSelector: { ordinal: 2 } },
-          { kind: 'shotClip', target: 'scene-03', sourceRef: document.getElementById('sel-shot3').value || baseRef, sourceSelector: { ordinal: 3 } },
-          { kind: 'fullNarration', target: 'narration', sourceRef: document.getElementById('sel-narration').value || baseRef },
-          { kind: 'music', target: 'music', sourceRef: document.getElementById('sel-music').value || baseRef },
-        ],
-      };
+      return { baseRef: 'HEAD', selections: [] };
     }
 
     async function onIntentChange() {
       lastConfirmedPlanId = null;
       lastIntent = buildIntent();
-      await refreshPlan();
     }
 
     function mediaEl(path, sha) {
