@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BlockedError } from '../errors.js';
@@ -21,6 +21,7 @@ export interface ActiveWorkspaceRecord {
 }
 
 export interface OpLogEntry {
+  opId?: string;
   op: string;
   phase: 'started' | 'completed' | 'failed';
   ref?: string;
@@ -28,6 +29,18 @@ export interface OpLogEntry {
   worktreeDir?: string;
   error?: string;
   timestamp: string;
+}
+
+export function opLogKey(e: {
+  opId?: unknown;
+  op?: unknown;
+  snapshotSha?: unknown;
+  worktreeDir?: unknown;
+}): string {
+  if (typeof e.opId === 'string' && e.opId.length > 0) {
+    return `opId:${e.opId}`;
+  }
+  return `${String(e.op ?? '')}:${String(e.snapshotSha ?? '')}:${String(e.worktreeDir ?? '')}`;
 }
 
 function appendOpLog(
@@ -56,7 +69,7 @@ export function readUnfinishedOps(homeDir: string, projectId: string): OpLogEntr
     } catch {
       continue;
     }
-    const key = `${e.op}:${e.snapshotSha ?? ''}:${e.worktreeDir ?? ''}`;
+    const key = opLogKey(e);
     if (e.phase === 'started') {
       started.set(key, e);
     } else {
@@ -274,7 +287,9 @@ export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspac
       `readonly-${snapshotSha.slice(0, 12)}`,
     );
 
+    const opId = randomUUID();
     appendOpLog(homeDir, projectId, {
+      opId,
       op: 'switch',
       phase: 'started',
       ref: at,
@@ -327,6 +342,7 @@ export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspac
       };
       writeJsonAtomic(activeWorkspacePath(homeDir, projectId), record);
       appendOpLog(homeDir, projectId, {
+        opId,
         op: 'switch',
         phase: 'completed',
         ref: at,
@@ -336,10 +352,12 @@ export function switchWorkspace(options: SwitchWorkspaceOptions): ActiveWorkspac
       return record;
     } catch (err) {
       appendOpLog(homeDir, projectId, {
+        opId,
         op: 'switch',
         phase: 'failed',
         ref: at,
         snapshotSha,
+        worktreeDir,
         error: err instanceof Error ? err.message : String(err),
       });
       throw err;
