@@ -545,6 +545,14 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       }
     }
 
+    if (argv[0] === 'remix' && argv[1] === 'evidence-import') {
+      throw new VideoFlowError(
+        'Unknown command "remix evidence-import". Retired in v0.5.7; use videoflow/picks/*.json and videoflow/produced/*.json.',
+        EXIT_CODE.VALIDATION,
+        'VALIDATION',
+      );
+    }
+
     if (argv[0] === 'save' || argv[0] === 'show' || argv[0] === 'publish' || argv[0] === 'clone') {
       const cmd = argv[0];
       const wantsJson = argv.includes('--json');

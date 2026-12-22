@@ -14,5 +14,8 @@ describe('v0.5.7 A8: retired legacy commands exit with VALIDATION', () => {
       assert.equal(res.status, EXIT_CODE.VALIDATION, `expected VALIDATION for vf ${cmd}, got ${res.status}`);
       assert.match(res.stderr, /Unknown command/);
     }
+    const ev = spawnSync('node', [CLI_BIN, 'remix', 'evidence-import'], { encoding: 'utf8' });
+    assert.equal(ev.status, EXIT_CODE.VALIDATION, `expected VALIDATION for vf remix evidence-import, got ${ev.status}`);
+    assert.match(ev.stderr, /Unknown command/);
   });
 });
