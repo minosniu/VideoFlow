@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { saveSnapshot } from '../src/archive/save.js';
 import { BlockedError } from '../src/errors.js';
-import { applyPickRemix } from '../src/remix/pick-plan.js';
+import { applyPickRemix, planPickRemix } from '../src/remix/pick-plan.js';
 import { resolveCutAt } from '../src/remix/native.js';
 
 function initTempGitRepo(): string {
@@ -119,5 +119,36 @@ describe('v0.5.7 A6/A7: cutPointer updates and AMBIGUOUS_TARGET blocking', () =>
     const explicit = resolveCutAt(ed, { ordinal: 1, explicitCut: true });
     assert.ok(explicit);
     assert.equal(explicit.index, 0);
+  });
+
+  it('planPickRemix filters AMBIGUOUS_TARGET candidates by scene_id and falls back to all cuts for unknown scene', () => {
+    const repoDir = initTempGitRepo();
+    try {
+      fs.mkdirSync(path.join(repoDir, 'assets'), { recursive: true });
+      fs.writeFileSync(path.join(repoDir, 'assets/a.mp4'), 'a', 'utf8');
+      fs.writeFileSync(
+        path.join(repoDir, 'edit_decisions.json'),
+        JSON.stringify({
+          cuts: [
+            { scene_id: 'scene-01', source: 'assets/a.mp4' },
+            { scene_id: 'scene-02', source: 'assets/a.mp4' },
+          ],
+        }),
+        'utf8',
+      );
+      const snap = saveSnapshot({ repoDir, paths: ['assets/a.mp4', 'edit_decisions.json'], message: 'S1' });
+
+      const matched = planPickRemix(repoDir, snap.sha, [
+        { sourceRef: snap.sha, sourcePath: 'assets/a.mp4', mode: 'import', targetPath: 'assets/a.mp4', cutPointer: 'scene-02' },
+      ]);
+      assert.ok(matched.conflicts.some((c) => c.includes('AMBIGUOUS_TARGET') && c.includes('candidates: /cuts/1') && !c.includes('/cuts/0')));
+
+      const unknown = planPickRemix(repoDir, snap.sha, [
+        { sourceRef: snap.sha, sourcePath: 'assets/a.mp4', mode: 'import', targetPath: 'assets/a.mp4', cutPointer: 'scene-99' },
+      ]);
+      assert.ok(unknown.conflicts.some((c) => c.includes('AMBIGUOUS_TARGET') && c.includes('/cuts/0, /cuts/1')));
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 });

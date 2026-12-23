@@ -133,4 +133,25 @@ describe('v0.5.7 A2: CLI vf save / show / show --ref / show --asset / show graph
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
   });
+
+  it('blocks vf save when a non-local receipt has unknown cost', () => {
+    const repoDir = initTempGitRepo();
+    try {
+      const nestedDir = path.join(repoDir, 'videoflow', 'receipts', 'run-unk');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(nestedDir, 'op-unk.json'),
+        JSON.stringify({ receiptId: 'r-unk', status: 'succeeded', provider: 'openai', cost: { status: 'unknown' } }),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(repoDir, 'u.txt'), 'hello\n', 'utf8');
+      const res = spawnSync('node', [CLI_BIN, 'save', '--repo', repoDir, '--paths', 'u.txt'], {
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 28);
+      assert.match(res.stderr, /COST_UNKNOWN/);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });

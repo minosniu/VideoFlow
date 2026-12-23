@@ -15,6 +15,7 @@ import { EXIT_CODE, NotImplementedError, VideoFlowError } from './errors.js';
 import { archiveStage, initProject, recoverTaskFromStageRecord, saveSnapshot } from './archive/index.js';
 import {
   assertBeginBudget,
+  isLocalProvider,
   reserveBeginBudget,
   reservedMillionths,
   settleBeginBudget,
@@ -607,9 +608,12 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
                 'BLOCKED',
               );
             }
-            if (parsedReceipt.cost?.status === 'unknown' && parsedReceipt.provider !== 'local' && parsedReceipt.provider !== 'local-ffmpeg') {
+            if (
+              (parsedReceipt.cost?.status === 'unknown' || parsedReceipt.cost?.status === 'unsettled') &&
+              !isLocalProvider(parsedReceipt.provider)
+            ) {
               throw new VideoFlowError(
-                `BLOCKED COST_UNKNOWN: receipt ${parsedReceipt.receiptId ?? path.relative(receiptsDir, file)} has unknown cost`,
+                `BLOCKED COST_UNKNOWN: receipt ${parsedReceipt.receiptId ?? path.relative(receiptsDir, file)} has ${parsedReceipt.cost.status} cost`,
                 EXIT_CODE.BLOCKED,
                 'BLOCKED',
               );
