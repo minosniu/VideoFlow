@@ -127,7 +127,7 @@ describe('createReleaseTag & POST /api/release', () => {
   it('rejects invalid tag names and invalid commits (#3, #4)', async () => {
     const repo = makeTempRepo();
     try {
-      const badTags = ['', '-bad', 'v1..0', 'v1.lock', 'v1/', 'v 1', 'v^1', 'v:1', 'v?1', 'v*1', 'v[1'];
+      const badTags = ['', '-bad', 'v1..0', 'v1.lock', 'v1/', 'v 1', 'v^1', 'v:1', 'v?1', 'v*1', 'v[1', 'v\\1', 'v\u00011'];
       for (const bad of badTags) {
         await assert.rejects(
           () => createReleaseTag(repo.dir, { workspaceId: repo.workspaceId, sha: repo.sha, tag: bad }, { env: TEST_ENV }),
@@ -136,10 +136,16 @@ describe('createReleaseTag & POST /api/release', () => {
         );
       }
 
-      await assert.rejects(
-        () => createReleaseTag(repo.dir, { workspaceId: repo.workspaceId, sha: 'not-a-sha', tag: 'v1.0.0' }, { env: TEST_ENV }),
-        (err: unknown) => err instanceof ReleaseError && err.code === 'INVALID_COMMIT' && err.httpStatus === 400,
-      );
+      const blobSha = git(repo.dir, ['hash-object', '-w', '--stdin'], 'just a blob\n');
+      const missingSha = repo.sha.replace(/^./, repo.sha[0] === '0' ? '1' : '0');
+      const upperSha = repo.sha.toUpperCase();
+      for (const badSha of ['not-a-sha', missingSha, blobSha, upperSha]) {
+        await assert.rejects(
+          () => createReleaseTag(repo.dir, { workspaceId: repo.workspaceId, sha: badSha, tag: 'v1.0.0' }, { env: TEST_ENV }),
+          (err: unknown) => err instanceof ReleaseError && err.code === 'INVALID_COMMIT' && err.httpStatus === 400,
+          `expected INVALID_COMMIT for ${JSON.stringify(badSha)}`,
+        );
+      }
 
       await assert.rejects(
         () => createReleaseTag(
@@ -165,6 +171,33 @@ describe('createReleaseTag & POST /api/release', () => {
       const failed = r1.status === 409 ? r1 : r2;
       const body = await failed.json() as { code: string };
       assert.equal(body.code, 'TAG_EXISTS');
+    } finally {
+      await srv.close();
+      repo.cleanup();
+    }
+  });
+
+  it('rejects existing annotated and lightweight tags with 409 TAG_EXISTS (#4)', async () => {
+    const repo = makeTempRepo();
+    const srv = await startServer(repo.dir, { port: 0, env: TEST_ENV });
+    try {
+      git(repo.dir, ['tag', '-a', 'v-annotated', '-m', 'existing annotated']);
+      git(repo.dir, ['tag', 'v-light']);
+
+      for (const tag of ['v-annotated', 'v-light']) {
+        const res = await postRelease(srv.url, { workspaceId: repo.workspaceId, sha: repo.sha, tag });
+        assert.equal(res.status, 409);
+        assert.equal(((await res.json()) as { code: string }).code, 'TAG_EXISTS');
+      }
+
+      const extraRes = await postRelease(srv.url, {
+        workspaceId: repo.workspaceId,
+        sha: repo.sha,
+        tag: 'v-extra',
+        unexpected: true,
+      });
+      assert.equal(extraRes.status, 400);
+      assert.equal(((await extraRes.json()) as { code: string }).code, 'INVALID_REQUEST');
     } finally {
       await srv.close();
       repo.cleanup();
