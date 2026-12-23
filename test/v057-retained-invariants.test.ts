@@ -70,6 +70,9 @@ describe('v0.5.7 retained invariants (migrated onto saveSnapshot / showSnapshot)
     assert.deepEqual(productNameHits(help, 'help'), []);
     assert.deepEqual(productNameHits(skill, 'SKILL.md'), []);
     assert.doesNotMatch(skill, /\b(launches agents|launch an agent)\b/i);
+    for (const retired of ['vf archive', 'vf pipeline', 'vf attempt', 'vf attempts', 'vf change', 'vf rework', 'vf index', 'vf impact']) {
+      assert.equal(skill.includes(retired), false, `SKILL.md must not reference retired command: ${retired}`);
+    }
 
     const repoDir = initTempGitRepo();
     try {
