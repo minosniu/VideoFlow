@@ -244,14 +244,75 @@ describe('v0.5.10 graph-layout', () => {
     assert.notEqual(ac.corridorLane, bd.corridorLane);
   });
 
-  it('v0.5.11 releaseGraphToSnapshots converts branch/merge DAG to 4 segments', async () => {
-    const { layoutGraph, releaseGraphToSnapshots } = await loadGraphLayout();
-    const graph = {
+  it('v0.5.17 U1: merges two adjacent releases with 2 tags each', async () => {
+    const { buildUnifiedGraph } = await loadGraphLayout();
+    const commits = [
+      { sha: 's2', parents: ['s1'], subject: 'second' },
+      { sha: 's1', parents: [], subject: 'first' },
+    ];
+    const releaseData = {
       nodes: [
-        { id: 'n0', tag: 'V1', sha: 's1' },
-        { id: 'n1', tag: 'V2', sha: 's2' },
-        { id: 'n2', tag: 'V3', sha: 's3' },
-        { id: 'n3', tag: 'V4', sha: 's4' },
+        { id: 'n0', tag: 'v1.0', sha: 's1', tagOid: 'o0' },
+        { id: 'n1', tag: 'v1.0-rc', sha: 's1', tagOid: 'o1' },
+        { id: 'n2', tag: 'v2.0', sha: 's2', tagOid: 'o2' },
+        { id: 'n3', tag: 'v2.0-final', sha: 's2', tagOid: 'o3' },
+      ],
+      ancestryEdges: [
+        { from: 'n0', to: 'n2' },
+        { from: 'n0', to: 'n3' },
+        { from: 'n1', to: 'n2' },
+        { from: 'n1', to: 'n3' },
+      ],
+      reuseEdges: [],
+      diagnostics: [],
+    };
+    const u = buildUnifiedGraph(commits, releaseData, 'releases');
+    assert.deepEqual(u.commits.map((c: { sha: string }) => c.sha), ['s2', 's1']);
+    assert.deepEqual(u.commits[0].parents, ['s1']);
+    assert.deepEqual(u.tagsBySha.get('s1'), [
+      { tag: 'v1.0', tagOid: 'o0' },
+      { tag: 'v1.0-rc', tagOid: 'o1' },
+    ]);
+  });
+
+  it('v0.5.17 U2: connects releases across hidden intermediates with solid segments', async () => {
+    const { buildUnifiedGraph, layoutGraph } = await loadGraphLayout();
+    const commits = [
+      { sha: 'c4', parents: ['c3'] },
+      { sha: 'c3', parents: ['c2'] },
+      { sha: 'c2', parents: ['c1'] },
+      { sha: 'c1', parents: [] },
+    ];
+    const releaseData = {
+      nodes: [
+        { id: 'n0', tag: 'v1', sha: 'c2', tagOid: 'o0' },
+        { id: 'n1', tag: 'v2', sha: 'c4', tagOid: 'o1' },
+      ],
+      ancestryEdges: [{ from: 'n0', to: 'n1' }],
+      reuseEdges: [],
+      diagnostics: [],
+    };
+    const u = buildUnifiedGraph(commits, releaseData, 'releases');
+    assert.deepEqual(u.commits.map((c: { sha: string }) => c.sha), ['c4', 'c2']);
+    assert.deepEqual(u.commits[0].parents, ['c2']);
+    const laid = layoutGraph(u.commits, { headSha: 'c4' });
+    assert.ok(laid.segments.every((s: { kind: string }) => s.kind === 'solid'));
+  });
+
+  it('v0.5.17 U3: branch and merge across releases', async () => {
+    const { buildUnifiedGraph, layoutGraph } = await loadGraphLayout();
+    const commits = [
+      { sha: 's4', parents: ['s2', 's3'] },
+      { sha: 's3', parents: ['s1'] },
+      { sha: 's2', parents: ['s1'] },
+      { sha: 's1', parents: [] },
+    ];
+    const releaseData = {
+      nodes: [
+        { id: 'n0', tag: 'V1', sha: 's1', tagOid: 'o0' },
+        { id: 'n1', tag: 'V2', sha: 's2', tagOid: 'o1' },
+        { id: 'n2', tag: 'V3', sha: 's3', tagOid: 'o2' },
+        { id: 'n3', tag: 'V4', sha: 's4', tagOid: 'o3' },
       ],
       ancestryEdges: [
         { from: 'n0', to: 'n1' },
@@ -259,26 +320,163 @@ describe('v0.5.10 graph-layout', () => {
         { from: 'n1', to: 'n3' },
         { from: 'n2', to: 'n3' },
       ],
+      reuseEdges: [],
+      diagnostics: [],
     };
-    const pseudo = releaseGraphToSnapshots(graph);
-    assert.equal(pseudo.length, 4);
-    assert.equal(pseudo[0]!.sha, 'n3');
-    const laid = layoutGraph(pseudo, {});
-    assert.equal(laid.rows.length, 4);
-    assert.ok(laid.segments.length >= 4);
+    const u = buildUnifiedGraph(commits, releaseData, 'releases');
+    assert.deepEqual(u.commits[0].parents, ['s2', 's3']);
+    const laid = layoutGraph(u.commits, { headSha: 's4' });
     assert.ok(laid.segments.every((s: { kind: string }) => s.kind === 'solid'));
   });
 
-  it('v0.5.11 index.html creates #graph-svg after both commits and releases branches in renderGraph', () => {
-    const html = fs.readFileSync(path.resolve(process.cwd(), 'src/gui/index.html'), 'utf8');
-    const fnStart = html.indexOf('function renderGraph()');
-    assert.ok(fnStart !== -1, 'renderGraph not found');
-    const fnSlice = html.slice(fnStart, fnStart + 6000);
-    const svgIdx = fnSlice.indexOf("svg.setAttribute('id', 'graph-svg')");
-    assert.ok(svgIdx !== -1, '#graph-svg creation missing in renderGraph');
-    const releasesBranchIdx = fnSlice.indexOf("state.graphMode === 'releases'");
-    assert.ok(releasesBranchIdx !== -1 && releasesBranchIdx < svgIdx);
-    const between = fnSlice.slice(releasesBranchIdx, svgIdx);
-    assert.equal(/\breturn\s*;/.test(between), false, 'releases branch must not return before creating #graph-svg');
+  it('v0.5.17 U4: merges reuse edges and dedupes items while removing self-loops', async () => {
+    const { buildUnifiedGraph } = await loadGraphLayout();
+    const commits = [
+      { sha: 's2', parents: ['s1'] },
+      { sha: 's1', parents: [] },
+    ];
+    const releaseData = {
+      nodes: [
+        { id: 'n0', tag: 'v1a', sha: 's1', tagOid: 'o0' },
+        { id: 'n1', tag: 'v1b', sha: 's1', tagOid: 'o1' },
+        { id: 'n2', tag: 'v2', sha: 's2', tagOid: 'o2' },
+      ],
+      ancestryEdges: [{ from: 'n0', to: 'n2' }],
+      reuseEdges: [
+        { from: 'n0', to: 'n2', items: [{ ownerSha: 's1', target: 'a.mp4', sourceTag: 'v1a' }] },
+        { from: 'n1', to: 'n2', items: [{ ownerSha: 's1', target: 'a.mp4', sourceTag: 'v1b' }, { ownerSha: 's1', target: 'b.mp4', sourceTag: 'v1b' }] },
+        { from: 'n0', to: 'n1', items: [{ ownerSha: 's1', target: 'self.mp4' }] },
+      ],
+      diagnostics: [],
+    };
+    const u = buildUnifiedGraph(commits, releaseData, 'releases');
+    assert.equal(u.reuseEdges.length, 1);
+    assert.equal(u.reuseEdges[0].from, 's1');
+    assert.equal(u.reuseEdges[0].to, 's2');
+    assert.equal(u.reuseEdges[0].items.length, 2);
+    assert.equal(u.reuseEdges[0].items[0].sourceTag, 'v1a');
+  });
+
+  it('v0.5.17 U5: omits reuse edge with invisible endpoint and keeps AMBIGUOUS_SOURCE_TAG', async () => {
+    const { buildUnifiedGraph } = await loadGraphLayout();
+    const commits = [{ sha: 's1', parents: [] }];
+    const releaseData = {
+      nodes: [
+        { id: 'n0', tag: 'v1', sha: 's1', tagOid: 'o0' },
+        { id: 'n1', tag: 'ghost', sha: 'missing', tagOid: 'o1' },
+      ],
+      ancestryEdges: [],
+      reuseEdges: [{ from: 'n1', to: 'n0', items: [] }],
+      diagnostics: [{ code: 'AMBIGUOUS_SOURCE_TAG', sha: 's1' }],
+    };
+    const u = buildUnifiedGraph(commits, releaseData, 'releases');
+    assert.equal(u.reuseEdges.length, 0);
+    assert.deepEqual(u.diagnostics, [{ code: 'AMBIGUOUS_SOURCE_TAG', sha: 's1' }]);
+  });
+
+  it('v0.5.17 U6: zero releases returns empty commits and headIndex -1', async () => {
+    const { buildUnifiedGraph, layoutGraph } = await loadGraphLayout();
+    const u = buildUnifiedGraph([{ sha: 's1', parents: [] }], { nodes: [], ancestryEdges: [], reuseEdges: [], diagnostics: [] }, 'releases');
+    assert.deepEqual(u.commits, []);
+    const laid = layoutGraph(u.commits, { headSha: 's1' });
+    assert.equal(laid.headIndex, -1);
+  });
+
+  it('v0.5.17 U7: attaches tags by full SHA even when 7-char prefixes collide', async () => {
+    const { buildUnifiedGraph } = await loadGraphLayout();
+    const sA = 'abcdef1aaaa';
+    const sB = 'abcdef1bbbb';
+    const u = buildUnifiedGraph(
+      [{ sha: sA, parents: [] }, { sha: sB, parents: [] }],
+      { nodes: [{ id: 'n0', tag: 'vA', sha: sA, tagOid: 'o0' }], ancestryEdges: [], reuseEdges: [], diagnostics: [] },
+      'all',
+    );
+    assert.equal(u.tagsBySha.get(sA)?.length, 1);
+    assert.equal(u.tagsBySha.get(sB), undefined);
+  });
+
+  it('v0.5.17 U8: pure function does not mutate inputs across toggles', async () => {
+    const { buildUnifiedGraph } = await loadGraphLayout();
+    const commits = [{ sha: 's2', parents: ['s1'] }, { sha: 's1', parents: [] }];
+    const releaseData = {
+      nodes: [{ id: 'n0', tag: 'v1', sha: 's1', tagOid: 'o0' }],
+      ancestryEdges: [],
+      reuseEdges: [],
+      diagnostics: [],
+      snapshotReuse: { edges: [], diagnostics: [] },
+    };
+    const origCommits = structuredClone(commits);
+    const origRel = structuredClone(releaseData);
+    const a1 = buildUnifiedGraph(commits, releaseData, 'all');
+    buildUnifiedGraph(commits, releaseData, 'releases');
+    const a2 = buildUnifiedGraph(commits, releaseData, 'all');
+    assert.deepEqual(commits, origCommits);
+    assert.deepEqual(releaseData, origRel);
+    assert.notEqual(a1.commits[0].parents, commits[0]!.parents);
+    assert.notEqual(a2.commits[0].parents, a1.commits[0].parents);
+  });
+
+  it('v0.5.17 U9: unreleased headSha yields headIndex -1 and mainlineConfirmed false', async () => {
+    const { buildUnifiedGraph, layoutGraph } = await loadGraphLayout();
+    const u = buildUnifiedGraph(
+      [{ sha: 'head', parents: ['s1'] }, { sha: 's1', parents: [] }],
+      { nodes: [{ id: 'n0', tag: 'v1', sha: 's1', tagOid: 'o0' }], ancestryEdges: [], reuseEdges: [], diagnostics: [] },
+      'releases',
+    );
+    const laid = layoutGraph(u.commits, { headSha: 'head' });
+    assert.equal(laid.headIndex, -1);
+    assert.equal(laid.mainlineConfirmed, false);
+  });
+
+  it('v0.5.17 U10: all mode keeps dangling snapshot reuse edge and corridor key', async () => {
+    const { buildUnifiedGraph, layoutReuseCorridor } = await loadGraphLayout();
+    const u = buildUnifiedGraph(
+      [{ sha: 's1', parents: [] }],
+      {
+        nodes: [],
+        snapshotReuse: {
+          edges: [{ from: 'missing', to: 's1', dangling: true, items: [] }],
+          diagnostics: [],
+        },
+      },
+      'all',
+    );
+    assert.equal(u.reuseEdges.length, 1);
+    assert.equal(u.reuseEdges[0].dangling, true);
+    const corridor = layoutReuseCorridor(new Map([['s1', 0]]), u.reuseEdges);
+    assert.equal(corridor.paths[0].edgeKey, 'missing->s1:dangling');
+  });
+
+  it('v0.5.17 static guards: unified render path, no graphMode/releaseGraphToSnapshots, refreshGraph guards', () => {
+    const guiDir = path.resolve(process.cwd(), 'src/gui');
+    for (const file of fs.readdirSync(guiDir)) {
+      if (!file.endsWith('.js') && !file.endsWith('.html')) continue;
+      const content = fs.readFileSync(path.join(guiDir, file), 'utf8');
+      assert.equal(content.includes('graphMode'), false, `${file} must not reference graphMode`);
+      assert.equal(content.includes('releaseGraphToSnapshots'), false, `${file} must not reference releaseGraphToSnapshots`);
+    }
+    const html = fs.readFileSync(path.join(guiDir, 'index.html'), 'utf8');
+    const renderStart = html.indexOf('function renderGraph()');
+    assert.ok(renderStart !== -1, 'renderGraph not found');
+    const renderEnd = html.indexOf('async function selectCommit', renderStart);
+    const renderSlice = html.slice(renderStart, renderEnd);
+    assert.equal((renderSlice.match(/buildUnifiedGraph\(/g) ?? []).length, 1);
+    assert.equal((renderSlice.match(/layoutGraph\(/g) ?? []).length, 1);
+    assert.equal((renderSlice.match(/svg\.setAttribute\('id', 'graph-svg'\)/g) ?? []).length, 1);
+
+    const drawStart = html.indexOf('function drawGraphSvg()');
+    const drawEnd = html.indexOf('function updateSelection', drawStart);
+    const drawSlice = html.slice(drawStart, drawEnd);
+    assert.equal(drawSlice.includes('currentReuseEdges[i]'), false, 'drawGraphSvg must not index currentReuseEdges[i]');
+
+    const modal = fs.readFileSync(path.join(guiDir, 'release-modal.js'), 'utf8');
+    assert.equal(modal.includes('loadSnapshots'), false);
+    assert.equal(modal.includes('loadReleases'), false);
+
+    assert.equal(html.includes('if (seq !== graphSeq)'), true, 'refreshGraph must check graphSeq');
+    const saveStart = html.indexOf("$('save-confirm').addEventListener");
+    const saveEnd = html.indexOf('async function refreshGraph', saveStart);
+    const saveSlice = html.slice(saveStart, saveEnd);
+    assert.equal(saveSlice.includes('refreshGraph('), true, 'save handler must call refreshGraph');
   });
 });

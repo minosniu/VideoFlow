@@ -13,8 +13,7 @@ export function initReleaseModal(deps) {
     api,
     showToast,
     getContext,
-    loadSnapshots,
-    loadReleases,
+    refreshGraph,
     renderGraph,
     drawGraphSvg,
   } = deps;
@@ -96,14 +95,11 @@ export function initReleaseModal(deps) {
     setReleaseBusy(true);
     try {
       const ctx = getContext();
-      const results = await Promise.allSettled([
-        loadSnapshots(ctx.selectedSha, { strict: true }),
-        loadReleases({ strict: true }),
-      ]);
-      renderGraph();
-      drawGraphSvg();
-      const failed = results.some((r) => r.status === 'rejected');
-      if (failed) {
+      const result = await refreshGraph({ selectSha: ctx.selectedSha, strict: true });
+      if (!result || result.stale) {
+        return;
+      }
+      if (!result.snapshotsOk || !result.releasesOk) {
         if (releaseDialog.open) releaseDialog.close();
         releaseBannerEl.innerHTML = '';
         const retryBtn = el('button', { type: 'button', style: 'margin-left:8px;' }, t('release.retryRefresh'));
@@ -116,6 +112,14 @@ export function initReleaseModal(deps) {
       releaseBannerEl.innerHTML = '';
       if (releaseDialog.open) releaseDialog.close();
       showToast(t('release.ok', { tag, sha: sha.slice(0, 7) }), 'ok');
+    } catch {
+      if (releaseDialog.open) releaseDialog.close();
+      releaseBannerEl.innerHTML = '';
+      const retryBtn = el('button', { type: 'button', style: 'margin-left:8px;' }, t('release.retryRefresh'));
+      retryBtn.addEventListener('click', () => { refreshAfterRelease(tag, sha); });
+      const banner = el('div', { class: 'banner warn' }, t('release.refreshFailed', { tag }));
+      banner.append(retryBtn);
+      releaseBannerEl.append(banner);
     } finally {
       setReleaseBusy(false);
     }
