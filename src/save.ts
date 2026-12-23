@@ -5,6 +5,7 @@ import path from 'node:path';
 import { appliedRecordKey, removeAppliedRecords } from './apply-records.js';
 import { applyCartLocked, CartRollbackError } from './cart.js';
 import { BlockedError, EXIT_CODE, SaveFailedError, VideoFlowError } from './errors.js';
+import { proposeDraftBranch, ZERO_OID } from './git/draft-branch.js';
 import { gitStdout, runGit } from './git/exec.js';
 import { checkObject, hashFile, isSecretPath, lfsAttr, parseLfsPointer } from './git/lfs.js';
 import { withWriteLock } from './git/lock.js';
@@ -24,9 +25,11 @@ export interface SaveResult {
   sha?: string;
   parent?: string;
   ref?: string;
+  createdBranch?: string;
+  detachedFrom?: string;
   targets?: string[];
   replayed?: boolean;
-  warning?: 'INDEX_SYNC_FAILED' | 'WORKTREE_SYNC_FAILED';
+  warning?: 'INDEX_SYNC_FAILED' | 'WORKTREE_SYNC_FAILED' | 'HEAD_ATTACH_FAILED';
   hint?: string;
 }
 
@@ -36,8 +39,10 @@ export interface SaveCartPlanOptions extends SaveCheckOptions {
   plan: SavePlanResult;
   planHash: string;
   env?: NodeJS.ProcessEnv;
+  now?: Date;
   beforePublish?: (target: string, tmpPath: string) => void | Promise<void>;
   beforeUpdateRef?: () => void | Promise<void>;
+  beforeAttachHead?: () => void | Promise<void>;
   afterUpdateRef?: () => void | Promise<void>;
 }
 
@@ -49,12 +54,14 @@ interface SaveJournal {
   planHash: string;
   targets: string[];
   state: 'pending' | 'committed';
+  createdBranch?: string;
 }
 
 export interface SaveRequestStatus {
   status: 'committed' | 'not_committed' | 'unknown';
   sha?: string;
   ref?: string;
+  createdBranch?: string;
   hint?: string;
 }
 
@@ -134,9 +141,17 @@ export function getSaveRequestStatus(
     return { status: 'not_committed' };
   }
   if (j.state === 'committed' || isAncestorOrEqual(repoDir, j.candidateSha, j.ref, env)) {
-    return { status: 'committed', sha: j.candidateSha, ref: j.ref };
+    return {
+      status: 'committed',
+      sha: j.candidateSha,
+      ref: j.ref,
+      ...(j.createdBranch ? { createdBranch: j.createdBranch } : {}),
+    };
   }
   const refRes = runGit(['rev-parse', '--verify', j.ref], { cwd: repoDir, env, allowFail: true });
+  if (j.state === 'pending' && j.createdBranch && refRes.status !== 0) {
+    return { status: 'not_committed', ref: j.ref };
+  }
   const currentRefSha = refRes.status === 0 ? refRes.stdout.trim() : '';
   if (j.state === 'pending' && currentRefSha === j.oldSha) {
     return { status: 'not_committed', ref: j.ref };
@@ -263,26 +278,61 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
       commitArgs.push('-m', opts.message);
       const newSha = gitStdout(commitArgs, { cwd: repoDir, env: opts.env });
 
-      const ref = getHeadRefOrHead(repoDir, opts.env);
-      const updateArgs = currentHead
-        ? ['update-ref', ref, newSha, currentHead]
-        : ['update-ref', ref, newSha];
-      runGit(updateArgs, { cwd: repoDir, env: opts.env });
+      const curRef = headRef(repoDir, opts.env);
+      let createdBranch: string | undefined;
+      let warning: SaveResult['warning'];
+      let hint: string | undefined;
+      if (currentHead && curRef === null) {
+        createdBranch = proposeDraftBranch(repoDir, currentHead, { env: opts.env });
+        const targetRef = `refs/heads/${createdBranch}`;
+        const createRes = runGit(
+          ['update-ref', '-m', 'videoflow: save on new branch', targetRef, newSha, ZERO_OID],
+          { cwd: repoDir, env: opts.env, allowFail: true },
+        );
+        if (createRes.status !== 0) {
+          throw new SaveFailedError(
+            `BRANCH_EXISTS: ${createdBranch} already exists`,
+            { phase: 'commit', rolledBack: [], leftBehind: [], targets: normalizedPaths, code: 'BRANCH_EXISTS', orphanObjects: true },
+          );
+        }
+        const stillDetached = headRef(repoDir, opts.env) === null;
+        const headNow = getHeadShaNullable(repoDir, opts.env);
+        if (!stillDetached || headNow !== currentHead) {
+          warning = 'HEAD_ATTACH_FAILED';
+          hint = `Run: git switch ${createdBranch}`;
+        } else {
+          const symRes = runGit(
+            ['symbolic-ref', '-m', `videoflow: attach HEAD to ${createdBranch}`, 'HEAD', targetRef],
+            { cwd: repoDir, env: opts.env, allowFail: true },
+          );
+          if (symRes.status !== 0) {
+            warning = 'HEAD_ATTACH_FAILED';
+            hint = `Run: git switch ${createdBranch}`;
+          }
+        }
+      } else {
+        const ref = curRef ?? 'HEAD';
+        const updateArgs = currentHead
+          ? ['update-ref', ref, newSha, currentHead]
+          : ['update-ref', ref, newSha];
+        runGit(updateArgs, { cwd: repoDir, env: opts.env });
+      }
 
       const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...normalizedPaths], {
         cwd: repoDir,
         env: opts.env,
         allowFail: true,
       });
-      if (resetRes.status !== 0) {
-        return {
-          status: 'saved',
-          sha: newSha,
-          warning: 'INDEX_SYNC_FAILED',
-          hint: `Run: git reset -q HEAD -- ${normalizedPaths.join(' ')}`,
-        };
+      if (resetRes.status !== 0 && !warning) {
+        warning = 'INDEX_SYNC_FAILED';
+        hint = `Run: git reset -q HEAD -- ${normalizedPaths.join(' ')}`;
       }
-      return { status: 'saved', sha: newSha };
+      return {
+        status: 'saved',
+        sha: newSha,
+        ...(createdBranch ? { createdBranch, detachedFrom: currentHead! } : {}),
+        ...(warning ? { warning, hint } : {}),
+      };
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -434,6 +484,7 @@ export async function saveCartPlan(
           sha: existing.candidateSha,
           parent: existing.oldSha,
           ref: existing.ref,
+          ...(existing.createdBranch ? { createdBranch: existing.createdBranch, detachedFrom: existing.oldSha } : {}),
           targets: existing.targets,
           replayed: true,
         };
@@ -443,6 +494,13 @@ export async function saveCartPlan(
         env: opts.env,
         allowFail: true,
       });
+      if (existing.state === 'pending' && existing.createdBranch && refRes.status !== 0) {
+        throw new VideoFlowError(
+          `REQUEST_ID_USED: ${opts.requestId} is pending and not committed.`,
+          EXIT_CODE.CONFLICT,
+          'REQUEST_ID_USED',
+        );
+      }
       const currentRefSha = refRes.status === 0 ? refRes.stdout.trim() : '';
       if (existing.state === 'pending' && currentRefSha === existing.oldSha) {
         throw new VideoFlowError(
@@ -463,10 +521,9 @@ export async function saveCartPlan(
     if (isBare === 'true') {
       throw new VideoFlowError('Repository is bare.', EXIT_CODE.VALIDATION, 'BARE_REPO');
     }
-    const currentRef = headRef(repoDir, opts.env);
-    if (!currentRef) {
-      throw new VideoFlowError('checkout a branch before saving.', EXIT_CODE.CONFLICT, 'DETACHED_HEAD');
-    }
+    const rawCurrentRef = headRef(repoDir, opts.env);
+    const detached = rawCurrentRef === null;
+    const effectiveCurrentRef = rawCurrentRef ?? 'HEAD';
     const currentHead = headSha(repoDir, opts.env);
 
     // Check target/oid conflict in incoming plan items
@@ -506,12 +563,17 @@ export async function saveCartPlan(
           oid: i.oid,
         })),
       },
-      { env: opts.env },
+      {
+        env: opts.env,
+        preferredNewBranch: opts.plan.newBranch,
+        now: opts.now,
+      },
     );
 
     if (
-      currentRef !== opts.plan.headRef ||
+      effectiveCurrentRef !== opts.plan.headRef ||
       currentHead !== opts.plan.headSha ||
+      (detached && opts.plan.newBranch !== freshPlan.newBranch) ||
       freshPlan.planHash !== opts.planHash
     ) {
       throw new PlanChangedError('PLAN_CHANGED: repository state changed since confirmation.', freshPlan);
@@ -674,14 +736,17 @@ export async function saveCartPlan(
       });
 
       // 7. Journal pending
+      const createdBranch = detached ? freshPlan.newBranch! : undefined;
+      const targetRef = createdBranch ? `refs/heads/${createdBranch}` : effectiveCurrentRef;
       const journal: SaveJournal = {
         requestId: opts.requestId,
-        ref: currentRef,
+        ref: targetRef,
         oldSha: currentHead,
         candidateSha,
         planHash: opts.planHash,
         targets,
         state: 'pending',
+        ...(createdBranch ? { createdBranch } : {}),
       };
       writeJournal(repoDir, journal, opts.env);
 
@@ -690,16 +755,53 @@ export async function saveCartPlan(
       }
 
       // 8. CAS update-ref
-      const updRes = runGit(['update-ref', currentRef, candidateSha, currentHead], {
-        cwd: repoDir,
-        env: opts.env,
-        allowFail: true,
-      });
-      if (updRes.status !== 0) {
-        throw new SaveFailedError(
-          `CAS update-ref failed for ${currentRef}: ${updRes.stderr.trim() || 'ref moved'}`,
-          { phase: 'commit', rolledBack: [], leftBehind: [], targets, code: 'CONFLICT', orphanObjects: true },
+      let warning: SaveResult['warning'];
+      let hint: string | undefined;
+      if (createdBranch) {
+        const updRes = runGit(
+          ['update-ref', '-m', 'videoflow: save on new branch', targetRef, candidateSha, ZERO_OID],
+          { cwd: repoDir, env: opts.env, allowFail: true },
         );
+        if (updRes.status !== 0) {
+          throw new SaveFailedError(
+            `Branch ${createdBranch} already exists: ${updRes.stderr.trim() || 'ref exists'}`,
+            { phase: 'commit', rolledBack: [], leftBehind: [], targets, code: 'BRANCH_EXISTS', orphanObjects: true },
+          );
+        }
+
+        if (opts.beforeAttachHead) {
+          await opts.beforeAttachHead();
+        }
+
+        // 8b. Re-check HEAD still detached at currentHead
+        const stillDetached = headRef(repoDir, opts.env) === null;
+        const headNow = getHeadShaNullable(repoDir, opts.env);
+        if (!stillDetached || headNow !== currentHead) {
+          warning = 'HEAD_ATTACH_FAILED';
+          hint = `Run: git switch ${createdBranch}`;
+        } else {
+          // 8c. Attach HEAD to the newly created branch
+          const symRes = runGit(
+            ['symbolic-ref', '-m', `videoflow: attach HEAD to ${createdBranch}`, 'HEAD', targetRef],
+            { cwd: repoDir, env: opts.env, allowFail: true },
+          );
+          if (symRes.status !== 0) {
+            warning = 'HEAD_ATTACH_FAILED';
+            hint = `Run: git switch ${createdBranch}`;
+          }
+        }
+      } else {
+        const updRes = runGit(['update-ref', targetRef, candidateSha, currentHead], {
+          cwd: repoDir,
+          env: opts.env,
+          allowFail: true,
+        });
+        if (updRes.status !== 0) {
+          throw new SaveFailedError(
+            `CAS update-ref failed for ${targetRef}: ${updRes.stderr.trim() || 'ref moved'}`,
+            { phase: 'commit', rolledBack: [], leftBehind: [], targets, code: 'CONFLICT', orphanObjects: true },
+          );
+        }
       }
 
       if (opts.afterUpdateRef) {
@@ -708,16 +810,14 @@ export async function saveCartPlan(
 
       writeJournal(repoDir, { ...journal, state: 'committed' }, opts.env);
 
-      // 8b. Pin untagged source SHAs
+      // 8d. Pin untagged source SHAs
       pinUntaggedSourceShas(
         repoDir,
         manifest.items.map((i) => i.sourceSha),
         opts.env,
       );
 
-      // 8c. Sync .videoflow/sources.json into the working tree so checkout sees a clean tree
-      let warning: SaveResult['warning'];
-      let hint: string | undefined;
+      // 8e. Sync .videoflow/sources.json into the working tree so checkout sees a clean tree
       const manifestAbs = path.join(repoDir, SOURCES_MANIFEST_PATH);
       const manifestTmp = `${manifestAbs}.vf-${randomBytes(6).toString('hex')}.tmp`;
       try {
@@ -732,8 +832,10 @@ export async function saveCartPlan(
         fs.renameSync(manifestTmp, manifestAbs);
       } catch {
         fs.rmSync(manifestTmp, { force: true });
-        warning = 'WORKTREE_SYNC_FAILED';
-        hint = `Run: git checkout HEAD -- ${SOURCES_MANIFEST_PATH}`;
+        if (!warning) {
+          warning = 'WORKTREE_SYNC_FAILED';
+          hint = `Run: git checkout HEAD -- ${SOURCES_MANIFEST_PATH}`;
+        }
       }
 
       // 9. Index sync
@@ -759,7 +861,8 @@ export async function saveCartPlan(
         status: 'saved',
         sha: candidateSha,
         parent: currentHead,
-        ref: currentRef,
+        ref: targetRef,
+        ...(createdBranch ? { createdBranch, detachedFrom: currentHead } : {}),
         targets,
         ...(warning ? { warning, hint } : {}),
       };

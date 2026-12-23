@@ -9,6 +9,7 @@ import {
   type PlannedCartItem,
 } from './cart.js';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
+import { proposeDraftBranch } from './git/draft-branch.js';
 import { runGit } from './git/exec.js';
 import { isSecretPath } from './git/lfs.js';
 import { headRef, headSha } from './git/snapshots.js';
@@ -31,6 +32,8 @@ export interface SavePlanResult {
   repo: string;
   headRef: string;
   headSha: string;
+  detached?: boolean;
+  newBranch?: string;
   items: PlannedCartItem[];
   blocking: SavePlanBlocking[];
   planHash: string;
@@ -125,7 +128,8 @@ export function validateSaveCommitRequest(body: unknown): SaveCommitRequest {
     typeof plan.headRef !== 'string' ||
     typeof plan.headSha !== 'string' ||
     !Array.isArray(plan.items) ||
-    plan.items.length === 0
+    plan.items.length === 0 ||
+    (plan.newBranch !== undefined && typeof plan.newBranch !== 'string')
   ) {
     throw new VideoFlowError('Invalid plan fields.', EXIT_CODE.VALIDATION, 'INVALID_REQUEST');
   }
@@ -141,34 +145,43 @@ export function computePlanHash(plan: {
   workspaceId: string;
   headRef: string;
   headSha: string;
+  newBranch?: string;
   items: Array<{ sourceSha: string; sourcePath: string; oid: string; target: string; action: string }>;
 }): string {
   const sortedItems = plan.items
     .map((i) => [i.sourceSha, i.sourcePath, i.oid, i.target, i.action] as const)
     .sort((a, b) => a.join('\0').localeCompare(b.join('\0')));
-  const canonical = JSON.stringify({
+  const payload: Record<string, unknown> = {
     workspaceId: plan.workspaceId,
     headRef: plan.headRef,
     headSha: plan.headSha,
+    ...(plan.newBranch !== undefined ? { newBranch: plan.newBranch } : {}),
     items: sortedItems,
-  });
+  };
+  const canonical = JSON.stringify(payload);
   return createHash('sha256').update(canonical).digest('hex');
 }
 
 export async function buildSavePlan(
   repoDir: string,
   req: SavePlanRequest,
-  opts: { env?: NodeJS.ProcessEnv } = {},
+  opts: { env?: NodeJS.ProcessEnv; preferredNewBranch?: string; now?: Date } = {},
 ): Promise<SavePlanResult> {
   const currentWs = computeWorkspaceId(repoDir, opts.env);
   if (req.workspaceId !== currentWs) {
     throw new VideoFlowError('workspaceId does not match server repo.', EXIT_CODE.CONFLICT, 'WORKSPACE_MISMATCH');
   }
-  const ref = headRef(repoDir, opts.env);
-  if (!ref) {
-    throw new VideoFlowError('checkout a branch before saving.', EXIT_CODE.CONFLICT, 'DETACHED_HEAD');
-  }
+  const rawRef = headRef(repoDir, opts.env);
+  const detached = rawRef === null;
   const sha = headSha(repoDir, opts.env);
+  const newBranch = detached
+    ? proposeDraftBranch(repoDir, sha, {
+        now: opts.now,
+        preferred: opts.preferredNewBranch,
+        env: opts.env,
+      })
+    : undefined;
+  const ref = rawRef ?? 'HEAD';
   const repo = fs.realpathSync(repoDir);
   const appliedRecords = readAppliedRecords(repoDir, opts.env);
 
@@ -246,6 +259,7 @@ export async function buildSavePlan(
     workspaceId: req.workspaceId,
     headRef: ref,
     headSha: sha,
+    ...(newBranch !== undefined ? { newBranch } : {}),
     items: cartPlan.items,
   });
 
@@ -254,6 +268,8 @@ export async function buildSavePlan(
     repo,
     headRef: ref,
     headSha: sha,
+    detached,
+    ...(newBranch !== undefined ? { newBranch } : {}),
     items: cartPlan.items,
     blocking,
     planHash,

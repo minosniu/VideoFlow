@@ -230,12 +230,12 @@ describe('P3: saveCartPlan, journal, and CLI --plan', () => {
         (err: unknown) => err instanceof PlanChangedError,
       );
 
-      // #13: DETACHED_HEAD
+      // #13: detached HEAD proposes a draft/* branch instead of throwing DETACHED_HEAD
       git(repo, ['checkout', '--detach', 'HEAD']);
-      await assert.rejects(
-        () => buildSavePlan(repo, { workspaceId: ws, items: [item] }),
-        (err: unknown) => err instanceof VideoFlowError && err.code === 'DETACHED_HEAD',
-      );
+      const detachedPlan = await buildSavePlan(repo, { workspaceId: ws, items: [item] });
+      assert.equal(detachedPlan.detached, true);
+      assert.equal(detachedPlan.headRef, 'HEAD');
+      assert.ok(detachedPlan.newBranch && detachedPlan.newBranch.startsWith('draft/'));
       git(repo, ['checkout', 'main']);
 
       // #6a: TARGET_IGNORED

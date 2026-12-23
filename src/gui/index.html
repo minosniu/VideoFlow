@@ -892,11 +892,28 @@
       return true;
     }
 
-    function renderSaveDialog(plan) {
+    function renderSaveDialog(plan, opts = {}) {
       state.currentPlan = plan;
-      $('save-meta').textContent = `repo: ${plan.repo}\nbranch: ${plan.headRef}\nHEAD: ${plan.headSha.slice(0, 12)}`;
+      const shortHead = plan.headSha.slice(0, 7);
+      const metaLine = plan.detached && plan.newBranch
+        ? t('save.metaNewBranch', { branch: plan.newBranch, sha: shortHead })
+        : `branch: ${plan.headRef}`;
+      $('save-meta').textContent = `repo: ${plan.repo}\n${metaLine}\nHEAD: ${plan.headSha.slice(0, 12)}`;
+      $('save-confirm').textContent = plan.detached && plan.newBranch
+        ? t('save.confirmNewBranch')
+        : t('save.confirm');
       const wrap = $('save-items');
       wrap.innerHTML = '';
+      if (plan.detached && plan.newBranch) {
+        wrap.append(el('div', { class: 'banner warn', style: 'margin-bottom:8px;' },
+          t('save.detachedNotice', { sha: shortHead, branch: plan.newBranch }),
+        ));
+        if (opts.branchRenamed) {
+          wrap.append(el('div', { class: 'banner warn', style: 'margin-bottom:8px;' },
+            t('save.branchRenamed', { branch: plan.newBranch }),
+          ));
+        }
+      }
       renderStaleAppliedNotice(plan.items, wrap, async (releaseData) => {
         const checked = cart.checkedItems();
         const planRes = await fetch('/api/save/plan', {
@@ -954,6 +971,7 @@
             status.append(
               el('span', {}, t('checkout.detachedStatus', { sha: shortSha })),
               el('span', { class: 'badge warn' }, t('checkout.detachedWarn')),
+              el('span', { class: 'muted', style: 'margin-left:6px;font-size:11px;' }, t('checkout.detachedSaveHint')),
             );
           }
         }
@@ -1097,16 +1115,22 @@
       });
       const data = await res.json();
       if (res.status === 409 && data.code === 'PLAN_CHANGED' && data.plan) {
+        const prevBranch = state.currentPlan && state.currentPlan.newBranch;
         localStorage.removeItem(PENDING_KEY);
         state.currentRequestId = crypto.randomUUID();
-        renderSaveDialog(data.plan);
+        renderSaveDialog(data.plan, {
+          branchRenamed: Boolean(prevBranch && data.plan.newBranch && prevBranch !== data.plan.newBranch),
+        });
         return;
       }
       $('save-dialog').close();
       $('cart-feedback').innerHTML = '';
       if (!res.ok) {
         localStorage.removeItem(PENDING_KEY);
-        const detail = [data.code, data.reasonCode, data.error].filter(Boolean).join(': ');
+        const errKey = data.code ? `save.err.${data.code}` : '';
+        const detail = errKey && t(errKey) !== errKey
+          ? t(errKey, { branch: (state.currentPlan && state.currentPlan.newBranch) || '' })
+          : [data.code, data.reasonCode, data.error].filter(Boolean).join(': ');
         $('cart-feedback').append(el('div', { class: 'banner error' }, detail));
         return;
       }
@@ -1118,9 +1142,19 @@
       const checked = cart.checkedItems();
       cart.removeMany(checked);
       renderCart();
-      $('cart-feedback').append(el('div', { class: 'banner ok' },
-        `Saved ${data.sha.slice(0, 7)}${data.warning ? ` (${data.warning})` : ''}`,
-      ));
+      const shortSha = data.sha.slice(0, 7);
+      let bannerMsg;
+      if (data.warning === 'HEAD_ATTACH_FAILED' && data.createdBranch) {
+        bannerMsg = t('save.warn.HEAD_ATTACH_FAILED', { branch: data.createdBranch, hint: data.hint || `git switch ${data.createdBranch}` });
+      } else if (data.createdBranch) {
+        bannerMsg = t('cart.savedNewBranch', { sha: shortSha, branch: data.createdBranch });
+      } else {
+        bannerMsg = t('cart.saved', { sha: shortSha, warning: data.warning ? ` (${data.warning})` : '' });
+      }
+      $('cart-feedback').append(el('div', { class: 'banner ok' }, bannerMsg));
+      if (data.createdBranch && typeof showToast === 'function') {
+        showToast(bannerMsg, data.warning ? 'warn' : 'ok');
+      }
       state.cartBaseSha = data.sha;
       await loadSnapshots(data.sha);
     });

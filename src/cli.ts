@@ -202,6 +202,9 @@ async function main(): Promise<void> {
       process.stdout.write('NO_CHANGE\n');
     } else {
       process.stdout.write(`${result.sha ?? ''}\n`);
+      if (result.createdBranch) {
+        process.stderr.write(`Created branch ${result.createdBranch}\n`);
+      }
       if (result.warning) {
         process.stderr.write(`${result.warning}: ${result.hint ?? ''}\n`);
       }

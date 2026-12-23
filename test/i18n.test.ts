@@ -75,4 +75,29 @@ describe('i18n module', () => {
     assert.match(msg, /1 item\(s\)/);
     assert.match(msg, /clip1\.bin/);
   });
+
+  it('v0.5.14: includes all detached-HEAD save keys and interpolates them', async () => {
+    const { MESSAGES, t } = await loadI18n();
+    const required = [
+      'checkout.detachedSaveHint',
+      'save.detachedNotice',
+      'save.metaNewBranch',
+      'save.confirmNewBranch',
+      'save.branchRenamed',
+      'cart.savedNewBranch',
+      'save.warn.HEAD_ATTACH_FAILED',
+      'save.err.BRANCH_NAME_UNAVAILABLE',
+      'save.err.BRANCH_EXISTS',
+    ];
+    for (const k of required) {
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['zh-CN'], k), `missing zh-CN: ${k}`);
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['en-US'], k), `missing en-US: ${k}`);
+    }
+    const notice = t('save.detachedNotice', { sha: 'abc1234', branch: 'draft/20261223-1200-abc1234' }, 'en-US');
+    assert.match(notice, /abc1234/);
+    assert.match(notice, /draft\/20261223-1200-abc1234/);
+    const saved = t('cart.savedNewBranch', { sha: 'def5678', branch: 'draft/20261223-1200-abc1234' }, 'zh-CN');
+    assert.match(saved, /def5678/);
+    assert.match(saved, /draft\/20261223-1200-abc1234/);
+  });
 });
