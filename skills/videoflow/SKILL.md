@@ -50,3 +50,9 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 - [publish-and-recovery.md](references/publish-and-recovery.md) — 6 个关键节点记录模板、发布步骤与异常处理表
 - [multica-setup.md](references/multica-setup.md) — Multica Agent 部署与依赖清单
 - [acceptance-template.md](references/acceptance-template.md) — §8.2 验收记录模板
+
+## v0.5.11 Sources Manifest & Release Graph
+
+- `saveCartPlan` records reused LFS assets in `.videoflow/sources.json` (version 1, raw JSON via `--no-filters`, increment-only).
+- Untagged `sourceSha` commits not reachable from any `refs/tags` or `refs/heads` are pinned to `refs/videoflow/sources/<sha>`.
+- Use `vf releases --repo <dir> [--mermaid|--json]` or `GET /api/graph/releases` to inspect release ancestry (`-->`) and LFS asset reuse (`-.->`) read-only.

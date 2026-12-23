@@ -178,6 +178,16 @@
     }
     .muted { color: var(--muted); }
     .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .view-toggle { display: flex; gap: 4px; margin-bottom: 6px; }
+    .view-toggle button { flex: 1; font-size: 11px; padding: 3px 6px; }
+    .view-toggle button.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+    .reuse-edge { cursor: pointer; opacity: 0.35; transition: opacity 0.12s; }
+    .reuse-edge:hover, .reuse-edge.active { opacity: 1; }
+    #graph-legend { font-size: 11px; color: #8b949e; margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
+    #diag-details { margin-top: 4px; font-size: 11px; color: #d29922; }
+    #diag-details summary { cursor: pointer; }
+    #diag-list { margin: 4px 0 0; padding-left: 16px; max-height: 120px; overflow: auto; }
+    #reuse-popover { position: fixed; z-index: 60; background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; font-size: 11px; max-width: 360px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); display: none; }
   </style>
 </head>
 <body>
@@ -188,9 +198,21 @@
   <main>
     <section id="col-graph">
       <h2>Commits</h2>
+      <div class="view-toggle">
+        <button id="btn-view-commits" class="active">提交图</button>
+        <button id="btn-view-releases">发布关系图</button>
+      </div>
       <div id="mainline-hint">主线未确认</div>
       <div id="reconcile-banner"></div>
       <div id="graph-list"></div>
+      <div id="graph-legend">
+        <span>── git 祖先</span>
+        <span>╌╌ LFS 素材复用</span>
+      </div>
+      <details id="diag-details" style="display:none;">
+        <summary id="diag-summary">诊断 (0)</summary>
+        <ul id="diag-list"></ul>
+      </details>
     </section>
     <section id="col-assets">
       <h2>Assets <span id="selected-sha" class="muted mono"></span></h2>
@@ -216,6 +238,14 @@
     <div id="pop-body"></div>
   </div>
 
+  <div id="reuse-popover" role="dialog" aria-label="Reuse edge details">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+      <strong id="reuse-pop-title">复用明细</strong>
+      <button id="reuse-pop-close" aria-label="Close">✕</button>
+    </div>
+    <div id="reuse-pop-body" class="mono"></div>
+  </div>
+
   <dialog id="save-dialog">
     <h3 style="margin:0 0 8px;">确认保存</h3>
     <div id="save-meta" class="muted mono" style="font-size:11px;margin-bottom:8px;"></div>
@@ -232,7 +262,7 @@
 
   <script type="module">
     import { createCartState } from '/gui/cart-state.js';
-    import { layoutGraph } from '/gui/graph-layout.js';
+    import { layoutGraph, layoutReuseCorridor, releaseGraphToSnapshots } from '/gui/graph-layout.js';
     import { createPreviewState } from '/gui/preview-state.js';
 
     const PENDING_KEY = 'vf_pending_save_v059';
@@ -248,6 +278,8 @@
       selectedSha: '',
       currentPlan: null,
       currentRequestId: '',
+      graphMode: 'commits',
+      releaseData: null,
     };
 
     let openTimer = null;
@@ -369,15 +401,65 @@
       return lane * GRAPH_LANE_W + 9;
     }
 
+    function showReusePopover(edge, ev) {
+      const pop = $('reuse-popover');
+      const body = $('reuse-pop-body');
+      body.innerHTML = '';
+      const items = edge.items || [];
+      for (const it of items) {
+        const srcLabel = it.sourceTag ? it.sourceTag : String(it.sourceSha || '').slice(0, 7);
+        body.append(
+          el('div', { style: 'margin:2px 0;' },
+            `${srcLabel}:${it.sourcePath} → ${it.target} (${it.kind}, ${fmtSize(it.size)})`,
+          ),
+        );
+      }
+      if (items.length === 0) {
+        body.append(el('div', { class: 'muted' }, '来源不在历史'));
+      }
+      pop.style.left = `${Math.min(ev.clientX + 10, window.innerWidth - 380)}px`;
+      pop.style.top = `${Math.min(ev.clientY + 10, window.innerHeight - 160)}px`;
+      pop.style.display = 'block';
+    }
+
+    $('reuse-pop-close').addEventListener('click', () => {
+      $('reuse-popover').style.display = 'none';
+    });
+
+    function renderDiagnostics(diags) {
+      const det = $('diag-details');
+      const sum = $('diag-summary');
+      const ul = $('diag-list');
+      ul.innerHTML = '';
+      if (!diags || diags.length === 0) {
+        det.style.display = 'none';
+        return;
+      }
+      det.style.display = 'block';
+      sum.textContent = `诊断 (${diags.length})`;
+      for (const d of diags) {
+        const extra = Object.entries(d)
+          .filter(([k]) => k !== 'code')
+          .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+          .join(' ');
+        ul.append(el('li', { class: 'mono' }, extra ? `${d.code} ${extra}` : d.code));
+      }
+    }
+
+    let currentCorridor = { corridorLanes: 0, paths: [] };
+    let currentReuseEdges = [];
+
     function drawGraphSvg() {
       const wrap = $('graph-list');
       const svg = $('graph-svg');
       if (!wrap || !svg || !graphLayoutState || graphRowEls.length === 0) return;
 
       const { rows, segments, width } = graphLayoutState;
+      const corridorW = (currentCorridor.corridorLanes || 0) * GRAPH_LANE_W;
+      const laneX = (lane) => corridorW + graphLaneX(lane);
       const svgNS = 'http://www.w3.org/2000/svg';
       const totalH = Math.max(wrap.scrollHeight, wrap.offsetHeight, 1);
-      const svgW = Math.max(width * GRAPH_LANE_W + GRAPH_PAD, 24);
+      const svgW = Math.max(corridorW + width * GRAPH_LANE_W + GRAPH_PAD, 24);
       svg.setAttribute('width', String(svgW));
       svg.setAttribute('height', String(totalH));
       svg.innerHTML = '';
@@ -387,13 +469,63 @@
         return elRow ? elRow.offsetTop + elRow.offsetHeight / 2 : 0;
       };
 
+      // Dashed reuse corridor edges
+      if (currentCorridor.paths && currentCorridor.paths.length > 0) {
+        const gReuse = document.createElementNS(svgNS, 'g');
+        gReuse.setAttribute('class', 'reuse-edges');
+        for (let i = 0; i < currentCorridor.paths.length; i++) {
+          const p = currentCorridor.paths[i];
+          const edge = currentReuseEdges[i];
+          const xCorridor = Math.max(6, (p.corridorLane + 0.5) * GRAPH_LANE_W);
+          const yTo = yc(p.toRow);
+          const toRowObj = rows[p.toRow];
+          const xTo = toRowObj ? laneX(toRowObj.lane) : corridorW + GRAPH_PAD;
+          const path = document.createElementNS(svgNS, 'path');
+          if (p.dangling) {
+            const d = `M ${xCorridor} ${yTo - 10} C ${xCorridor} ${yTo - 2}, ${xCorridor + 6} ${yTo}, ${xTo} ${yTo}`;
+            path.setAttribute('d', d);
+            const lbl = document.createElementNS(svgNS, 'text');
+            lbl.setAttribute('x', String(xCorridor));
+            lbl.setAttribute('y', String(yTo - 12));
+            lbl.setAttribute('fill', '#d29922');
+            lbl.setAttribute('font-size', '9');
+            lbl.textContent = '来源不在历史';
+            gReuse.appendChild(lbl);
+          } else {
+            const yFrom = yc(p.fromRow);
+            const fromRowObj = rows[p.fromRow];
+            const xFrom = fromRowObj ? laneX(fromRowObj.lane) : corridorW + GRAPH_PAD;
+            const d = `M ${xFrom} ${yFrom} C ${xCorridor} ${yFrom}, ${xCorridor} ${yTo}, ${xTo} ${yTo}`;
+            path.setAttribute('d', d);
+          }
+          path.setAttribute('fill', 'none');
+          path.setAttribute('stroke', p.dangling ? '#d29922' : '#bc8cff');
+          path.setAttribute('stroke-width', '1.6');
+          path.setAttribute('stroke-dasharray', '5 4');
+          path.setAttribute('class', 'reuse-edge');
+          if (edge) {
+            const endpointHit =
+              (toRowObj && toRowObj.sha === state.selectedSha) ||
+              (rows[p.fromRow] && rows[p.fromRow].sha === state.selectedSha) ||
+              (edge.items || []).some((it) => it.sourceSha === state.selectedSha || it.ownerSha === state.selectedSha);
+            if (endpointHit) path.classList.add('active');
+            path.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              showReusePopover(edge, ev);
+            });
+          }
+          gReuse.appendChild(path);
+        }
+        svg.appendChild(gReuse);
+      }
+
       const gEdges = document.createElementNS(svgNS, 'g');
       gEdges.setAttribute('class', 'edges');
       for (const s of segments) {
         const line = document.createElementNS(svgNS, 'line');
-        const x1 = graphLaneX(s.fromLane);
+        const x1 = laneX(s.fromLane);
         const y1 = yc(s.fromRow);
-        const x2 = graphLaneX(s.toLane);
+        const x2 = laneX(s.toLane);
         const y2 = s.kind === 'dangling'
           ? (graphRowEls[s.toRow] ? (y1 + yc(s.toRow)) / 2 : y1 + 14)
           : yc(s.toRow);
@@ -414,7 +546,7 @@
       for (let i = 0; i < rows.length; i++) {
         const r = rows[i];
         const dot = document.createElementNS(svgNS, 'circle');
-        dot.setAttribute('cx', String(graphLaneX(r.lane)));
+        dot.setAttribute('cx', String(laneX(r.lane)));
         dot.setAttribute('cy', String(yc(i)));
         dot.setAttribute('r', r.sha === state.headSha ? '4.5' : '3.8');
         dot.setAttribute('fill', GRAPH_COLORS[r.colorId] || '#58a6ff');
@@ -438,6 +570,7 @@
     function updateSelection(sha) {
       if (!graphLayoutState) return;
       const { rows } = graphLayoutState;
+      const corridorW = (currentCorridor.corridorLanes || 0) * GRAPH_LANE_W;
       let selIdx = -1;
       for (let i = 0; i < graphRowEls.length; i++) {
         const isSel = rows[i] && rows[i].sha === sha;
@@ -448,7 +581,7 @@
       if (!ring) return;
       if (selIdx !== -1 && graphRowEls[selIdx]) {
         const r = rows[selIdx];
-        ring.setAttribute('cx', String(graphLaneX(r.lane)));
+        ring.setAttribute('cx', String(corridorW + graphLaneX(r.lane)));
         ring.setAttribute('cy', String(graphRowEls[selIdx].offsetTop + graphRowEls[selIdx].offsetHeight / 2));
         ring.style.display = 'inline';
       } else {
@@ -459,7 +592,52 @@
     function renderGraph() {
       const wrap = $('graph-list');
       wrap.innerHTML = '';
+      $('btn-view-commits').classList.toggle('active', state.graphMode === 'commits');
+      $('btn-view-releases').classList.toggle('active', state.graphMode === 'releases');
+
+      if (state.graphMode === 'releases' && state.releaseData) {
+        const pseudo = releaseGraphToSnapshots(state.releaseData);
+        graphLayoutState = layoutGraph(pseudo, {});
+        const nodeById = new Map((state.releaseData.nodes || []).map((n) => [n.id, n]));
+        const rowIndexById = new Map(pseudo.map((p, idx) => [p.sha, idx]));
+        currentReuseEdges = state.releaseData.reuseEdges || [];
+        currentCorridor = layoutReuseCorridor(rowIndexById, currentReuseEdges);
+        renderDiagnostics(state.releaseData.diagnostics || []);
+        graphRowEls = [];
+        const hint = $('mainline-hint');
+        if (hint) hint.style.display = 'none';
+        const padLeft = Math.max(currentCorridor.corridorLanes * GRAPH_LANE_W + graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD, 24);
+        for (let i = 0; i < pseudo.length; i++) {
+          const n = nodeById.get(pseudo[i].sha);
+          if (!n) continue;
+          const isSelected = n.sha === state.selectedSha;
+          const item = el(
+            'div',
+            {
+              class: `snap-row${isSelected ? ' selected' : ''}`,
+              style: `padding-left:${padLeft}px;`,
+              onclick: () => selectCommit(n.sha),
+            },
+            el(
+              'div',
+              { style: 'min-width:140px;flex:1;' },
+              el('div', { style: 'display:flex;gap:4px;align-items:center;' },
+                el('strong', {}, n.tag),
+                el('span', { class: 'mono muted' }, n.sha.slice(0, 7)),
+              ),
+            ),
+          );
+          graphRowEls.push(item);
+          wrap.append(item);
+        }
+        return;
+      }
+
       graphLayoutState = layoutGraph(state.snapshots, { headSha: state.headSha });
+      const rowIndexBySha = new Map(state.snapshots.map((s, idx) => [s.sha, idx]));
+      currentReuseEdges = state.releaseData?.snapshotReuse?.edges || [];
+      currentCorridor = layoutReuseCorridor(rowIndexBySha, currentReuseEdges);
+      renderDiagnostics(state.releaseData?.snapshotReuse?.diagnostics || []);
       graphRowEls = [];
 
       const hint = $('mainline-hint');
@@ -467,7 +645,7 @@
         hint.style.display = graphLayoutState.mainlineConfirmed ? 'none' : 'block';
       }
 
-      const padLeft = Math.max(graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD, 24);
+      const padLeft = Math.max(currentCorridor.corridorLanes * GRAPH_LANE_W + graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD, 24);
       for (let i = 0; i < state.snapshots.length; i++) {
         const snap = state.snapshots[i];
         const isSelected = snap.sha === state.selectedSha;
@@ -763,7 +941,33 @@
       }
     }
 
+    async function loadReleases() {
+      try {
+        const res = await fetch('/api/graph/releases');
+        if (res.ok) {
+          state.releaseData = await res.json();
+        }
+      } catch {
+        state.releaseData = null;
+      }
+    }
+
+    $('btn-view-commits').addEventListener('click', () => {
+      state.graphMode = 'commits';
+      renderGraph();
+      drawGraphSvg();
+    });
+    $('btn-view-releases').addEventListener('click', async () => {
+      state.graphMode = 'releases';
+      if (!state.releaseData) await loadReleases();
+      renderGraph();
+      drawGraphSvg();
+    });
+
     await loadSnapshots();
+    await loadReleases();
+    renderGraph();
+    drawGraphSvg();
     await reconcilePending();
     renderCart();
   </script>

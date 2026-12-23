@@ -86,3 +86,21 @@ npm test
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+## Release Relation Graph (v0.5.11)
+
+`vf releases --repo <dir> [--mermaid|--json]` inspects annotated release tags and `.videoflow/sources.json` manifests in read-only mode (diagnostics are written to `stderr`).
+
+- `-->` solid edge: nearest upstream release by Git ancestry (with transitive reduction).
+- `-.->` dashed edge: LFS asset reuse recorded in `.videoflow/sources.json` and verified on both source and target commits.
+- Default output is Mermaid (`flowchart LR`); pass `--json` for structured output.
+
+| Diagnostic | Meaning |
+|---|---|
+| `TAG_LIGHTWEIGHT` | Lightweight tag ignored (only annotated tags form release nodes) |
+| `SOURCES_MALFORMED` | Invalid, unsupported version, or >256 KB `.videoflow/sources.json` |
+| `SOURCE_SHA_MISSING` | Referenced `sourceSha` commit does not exist in object store |
+| `SOURCE_VERIFY_FAILED` | Source or target path is not `filter=lfs` or pointer OID mismatches |
+| `UNPUBLISHED_SOURCE` | Valid reuse item whose `sourceSha` has no annotated tag |
+| `AMBIGUOUS_SOURCE_TAG` | Multiple annotated tags share `sourceSha` and no `sourceTag` is set |
+| `TAG_TARGET_MISMATCH` | `sourceTag` does not match the annotated tags on `sourceSha` |

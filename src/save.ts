@@ -394,30 +394,22 @@ function pinUntaggedSourceShas(
   const distinct = [...new Set(sourceShas)];
   if (distinct.length === 0) return;
 
-  const tagOut = runGit(
-    ['for-each-ref', 'refs/tags', '--format=%(objecttype)%00%(*objectname)'],
-    { cwd: repoDir, env, allowFail: true },
-  ).stdout;
-  const taggedShas = new Set<string>();
-  for (const line of tagOut.split(/\r?\n/)) {
-    if (!line) continue;
-    const [objType = '', peeled = ''] = line.split('\0');
-    if (objType === 'tag' && peeled) {
-      taggedShas.add(peeled);
-    }
-  }
-
   for (const sha of distinct) {
-    if (taggedShas.has(sha)) continue;
     const refName = `refs/videoflow/sources/${sha}`;
     const existing = runGit(['rev-parse', '--verify', refName], {
       cwd: repoDir,
       env,
       allowFail: true,
     });
-    if (existing.status !== 0) {
-      runGit(['update-ref', refName, sha], { cwd: repoDir, env, allowFail: true });
-    }
+    if (existing.status === 0) continue;
+
+    const containing = runGit(
+      ['for-each-ref', '--contains', sha, '--format=%(refname)', 'refs/tags', 'refs/heads'],
+      { cwd: repoDir, env },
+    ).stdout.trim();
+    if (containing.length > 0) continue;
+
+    runGit(['update-ref', refName, sha], { cwd: repoDir, env });
   }
 }
 
@@ -706,7 +698,7 @@ export async function saveCartPlan(
       if (updRes.status !== 0) {
         throw new SaveFailedError(
           `CAS update-ref failed for ${currentRef}: ${updRes.stderr.trim() || 'ref moved'}`,
-          { phase: 'commit', rolledBack: [], leftBehind: [], targets, code: 'CONFLICT' },
+          { phase: 'commit', rolledBack: [], leftBehind: [], targets, code: 'CONFLICT', orphanObjects: true },
         );
       }
 
