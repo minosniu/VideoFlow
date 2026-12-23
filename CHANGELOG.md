@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.10
+
+- **Commit graph (Work A):**
+  - Rewrote `src/gui/graph-layout.js` with `layoutGraph(snapshots, { headSha })` returning `{ rows, segments, lines, width, mainlineConfirmed, headIndex }`.
+  - Reserved lane 0 (blue) for the `headSha` first-parent main line, reserved orange for the first new side line along the main line, deterministic adjacency-aware colouring for other lines, and non-overlapping temporary lanes for dangling stubs.
+  - Replaced per-row SVGs in `src/gui/index.html` with a single shared SVG overlay, measured row centres (`ResizeObserver` + `document.fonts.ready`), constant graph width, selection-only ring updates (`updateSelection`), and a "主线未确认" hint when `headSha` is absent.
+  - Added `test/fixtures/history-31c2258.txt` and `test/graph-layout.test.ts`; updated `test/gui-state.test.ts`.
+- **Skill & acceptance docs (Work B):**
+  - Rewrote `skills/videoflow/SKILL.md` with Chinese triggers, scope table, workflow, and v0.5.10 §7 publish definition (no dependency on missing `v0.5.7.md`).
+  - Added `skills/videoflow/references/{api-walkthrough,publish-and-recovery,multica-setup,acceptance-template}.md`, `skills/videoflow/examples/{save-plan-request,save-commit-request}.json`, `test/skill-docs.test.ts` (lint + example validation + local end-to-end rehearsal), and `scripts/acceptance/v0510-make-demo-repo.sh`.
+- **Release hygiene:**
+  - Bumped version to `0.5.10` (`package.json`, `src/cli.ts`, `src/gui/index.html`, `README.md`, `CHANGELOG.md`); kept `PENDING_KEY = 'vf_pending_save_v059'`.
+  - Committed `docs/specs/v0.5.10.md`.
+
 ## 0.5.9
 
 - Commit graph lane layout (`src/gui/graph-layout.js`) with SVG parent/merge edges and distinct HEAD vs selected markers.

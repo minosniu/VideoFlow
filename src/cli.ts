@@ -7,7 +7,7 @@ import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
 import { startServer } from './service/server.js';
 
-const VERSION = '0.5.9';
+const VERSION = '0.5.10';
 
 const HELP_TEXT = `VideoFlow v${VERSION}
 
