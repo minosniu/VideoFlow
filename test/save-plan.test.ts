@@ -515,6 +515,9 @@ describe('P3: saveCartPlan, journal, and CLI --plan', () => {
     try {
       const v1 = addLfsCommit(repo, 'clip1.bin', 'v1-bytes', 'v1');
       const v2 = addLfsCommit(repo, 'clip1.bin', 'v2-bytes', 'v2');
+      const c2 = addLfsCommit(repo, 'clip2.bin', 'c2-bytes', 'c2');
+      git(repo, ['rm', 'clip2.bin']);
+      git(repo, ['commit', '-m', 'remove clip2']);
       const ws = computeWorkspaceId(repo);
 
       const plan1 = await buildSavePlan(repo, {
@@ -537,23 +540,25 @@ describe('P3: saveCartPlan, journal, and CLI --plan', () => {
       const headBytes = execFileSync('git', ['show', 'HEAD:.videoflow/sources.json'], { cwd: repo });
       assert.deepEqual(diskBytes, headBytes);
 
-      // (d) second cart Save on top still passes (no SOURCES_PATH_CONFLICT)
+      // (d) second cart Save on top produces a new commit without SOURCES_PATH_CONFLICT
       const plan2 = await buildSavePlan(repo, {
         workspaceId: ws,
-        items: [{ sourceSha: v2.sha, sourcePath: 'clip1.bin', oid: v2.oid }],
+        items: [{ sourceSha: c2.sha, sourcePath: 'clip2.bin', oid: c2.oid }],
       });
       const saved2 = await saveCartPlan(repo, {
         requestId: randomUUID(),
-        message: 'save v2',
+        message: 'save clip2',
         plan: plan2,
         planHash: plan2.planHash,
       });
-      assert.equal(saved2.status, 'no_change');
+      assert.equal(saved2.status, 'saved');
+      assert.equal(saved2.warning, undefined);
       assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=no']), '');
 
       // (c) checkoutCommit to parent commit succeeds
-      const co = await checkoutCommit(repo, { sha: saved1.parent! });
-      assert.equal(co.headSha, saved1.parent);
+      const co = await checkoutCommit(repo, { sha: saved2.parent! });
+      assert.equal(co.headSha, saved2.parent);
+      void v2;
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
