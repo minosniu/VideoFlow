@@ -1,15 +1,77 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { computeWorkspaceId } from '../cart.js';
-import { GitError, ReleaseError } from '../errors.js';
+import { EXIT_CODE, GitError, ReleaseError, VideoFlowError } from '../errors.js';
 import { runGit } from './exec.js';
+import { lfsAttr, parseLfsPointer } from './lfs.js';
 import { withWriteLock } from './lock.js';
-import { MAX_RELEASES } from './relations.js';
+import {
+  listAnnotatedReleases,
+  loadParentsMap,
+  MAX_RELEASES,
+  MAX_SOURCES_MANIFEST_BYTES,
+  nearestUpstreamReleaseShas,
+} from './relations.js';
+import { readBlobsBatch } from './snapshots.js';
 
 export const MAX_RELEASE_BODY_BYTES = 16 * 1024;
 export const MAX_RELEASE_MESSAGE_BYTES = 4096;
+export const MAX_PREVIEW_FILES = 5000;
+export const MAX_PREVIEW_OBJECT_STATS = 5000;
 
 const HEX_OID_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const HEX_OID_CI_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/i;
 const ALLOWED_KEYS = new Set(['workspaceId', 'sha', 'tag', 'message']);
 const INVALID_TAG_CHARS_RE = /[\s\x00-\x1f\x7f^:?*[\\]/;
+
+export function normalizeCommitSha(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!HEX_OID_CI_RE.test(trimmed)) return null;
+  return trimmed.toLowerCase();
+}
+
+export class ReleasePreviewError extends VideoFlowError {
+  readonly httpStatus = 422;
+  readonly items: string[];
+
+  constructor(code: 'PREVIEW_TOO_LARGE', message: string, items: string[] = []) {
+    super(message, EXIT_CODE.VALIDATION, code);
+    this.name = 'ReleasePreviewError';
+    this.items = items;
+  }
+}
+
+export interface PreviewAsset {
+  path: string;
+  oid: string;
+  size: number;
+}
+
+export interface ReleasePreview {
+  sha: string;
+  baseTags: Array<{ tag: string; sha: string }>;
+  multipleBaselines: boolean;
+  added: PreviewAsset[];
+  modified: Array<PreviewAsset & { baseOid: string; baseSize: number }>;
+  deleted: PreviewAsset[];
+  unchanged: PreviewAsset[];
+  reused: Array<PreviewAsset & { sourceSha: string; sourcePath: string; sourceTag?: string }>;
+  missingObjects: Array<
+    PreviewAsset & { reason: 'missing' | 'size_mismatch' | 'not_file'; actualSize?: number }
+  >;
+  invalid: Array<{ path: string; reason: string }>;
+  diagnostics: Array<{ code: string; [k: string]: unknown }>;
+  summary: {
+    added: number;
+    modified: number;
+    deleted: number;
+    unchanged: number;
+    reused: number;
+    missingObjects: number;
+    sizeMismatch: number;
+  };
+}
 
 export interface ReleaseRequest {
   workspaceId: string;
@@ -74,6 +136,279 @@ function validateTagName(repoDir: string, tag: string, env?: NodeJS.ProcessEnv):
   if (check.status !== 0) {
     throw new ReleaseError('INVALID_TAG_NAME', `Invalid tag name: ${tag}`);
   }
+}
+
+function listLfsPointers(
+  repoDir: string,
+  sha: string,
+  maxFiles: number,
+  env: NodeJS.ProcessEnv,
+): { assets: Map<string, PreviewAsset>; invalid: Array<{ path: string; reason: string }> } {
+  const treeOut = runGit(['ls-tree', '-r', '-l', '-z', sha], { cwd: repoDir, env }).stdout;
+  const blobs: Array<{ path: string; blobSha: string; blobSize: number }> = [];
+  for (const rec of treeOut.split('\0')) {
+    if (!rec) continue;
+    const tab = rec.indexOf('\t');
+    if (tab < 0) continue;
+    const meta = rec.slice(0, tab).trim().split(/\s+/);
+    const filePath = rec.slice(tab + 1);
+    const type = meta[1];
+    const blobSha = meta[2] ?? '';
+    const sizeRaw = meta[3] ?? '0';
+    if (type !== 'blob') continue;
+    if (filePath.startsWith('.videoflow/')) continue;
+    blobs.push({ path: filePath, blobSha, blobSize: sizeRaw === '-' ? 0 : Number(sizeRaw) });
+  }
+
+  if (blobs.length > maxFiles) {
+    throw new ReleasePreviewError(
+      'PREVIEW_TOO_LARGE',
+      `Commit ${sha.slice(0, 7)} has ${blobs.length} files (max ${maxFiles}).`,
+    );
+  }
+
+  const paths = blobs.map((b) => b.path);
+  const attrMap = lfsAttr(repoDir, paths, sha, env);
+  const candidateBlobs = blobs.filter((b) => attrMap.get(b.path) === true);
+
+  const assets = new Map<string, PreviewAsset>();
+  const invalid: Array<{ path: string; reason: string }> = [];
+  const toRead = candidateBlobs.filter((b) => b.blobSize > 0 && b.blobSize <= 1024);
+  for (const b of candidateBlobs) {
+    if (b.blobSize <= 0 || b.blobSize > 1024) {
+      invalid.push({ path: b.path, reason: 'NOT_POINTER' });
+    }
+  }
+  const contents = readBlobsBatch(
+    repoDir,
+    toRead.map((b) => b.blobSha),
+    env,
+  );
+  for (const b of toRead) {
+    const text = contents.get(b.blobSha) ?? '';
+    const parsed = parseLfsPointer(text);
+    if (!parsed) {
+      invalid.push({ path: b.path, reason: 'INVALID_POINTER' });
+      continue;
+    }
+    assets.set(b.path, { path: b.path, oid: parsed.oid, size: parsed.size });
+  }
+
+  return { assets, invalid };
+}
+
+function realCommonDir(repoDir: string, env: NodeJS.ProcessEnv): string {
+  const common = runGit(['rev-parse', '--git-common-dir'], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  const rawDir = common.status === 0 ? common.stdout.trim() : '';
+  const abs =
+    rawDir === ''
+      ? path.join(repoDir, '.git')
+      : path.isAbsolute(rawDir)
+        ? rawDir
+        : path.resolve(repoDir, rawDir);
+  return fs.realpathSync(abs);
+}
+
+export function previewRelease(
+  repoDir: string,
+  shaRaw: unknown,
+  opts: { env?: NodeJS.ProcessEnv; maxFiles?: number; maxObjectStats?: number } = {},
+): ReleasePreview {
+  const env: NodeJS.ProcessEnv = { ...(opts.env ?? process.env), GIT_OPTIONAL_LOCKS: '0' };
+  const maxFiles = opts.maxFiles ?? MAX_PREVIEW_FILES;
+  const maxObjectStats = opts.maxObjectStats ?? MAX_PREVIEW_OBJECT_STATS;
+
+  const sha = normalizeCommitSha(shaRaw);
+  if (!sha) {
+    throw new ReleaseError('INVALID_COMMIT', `Invalid commit SHA: ${String(shaRaw)}`);
+  }
+  const catCommit = runGit(['cat-file', '-t', sha], { cwd: repoDir, env, allowFail: true });
+  if (catCommit.status !== 0 || catCommit.stdout.trim() !== 'commit') {
+    throw new ReleaseError('INVALID_COMMIT', `Commit not found: ${sha}`);
+  }
+
+  const { releases } = listAnnotatedReleases(repoDir, env);
+  const releaseShas = new Set(releases.map((r) => r.sha));
+  const parentsMap = loadParentsMap(repoDir, [sha, ...releaseShas], env);
+  const nearestShas = nearestUpstreamReleaseShas(parentsMap, releaseShas, sha);
+  const nearestSet = new Set(nearestShas);
+
+  const baseTags = releases
+    .filter((r) => nearestSet.has(r.sha))
+    .map((r) => ({ tag: r.tag, sha: r.sha }))
+    .sort((a, b) => a.tag.localeCompare(b.tag, undefined, { numeric: true, sensitivity: 'base' }));
+  const multipleBaselines = nearestShas.length > 1;
+
+  const targetTree = listLfsPointers(repoDir, sha, maxFiles, env);
+  const baseTrees = nearestShas.map((bSha) => listLfsPointers(repoDir, bSha, maxFiles, env).assets);
+
+  const added: PreviewAsset[] = [];
+  const modified: Array<PreviewAsset & { baseOid: string; baseSize: number }> = [];
+  const deleted: PreviewAsset[] = [];
+  const unchanged: PreviewAsset[] = [];
+
+  for (const [assetPath, asset] of targetTree.assets.entries()) {
+    const baseEntries: PreviewAsset[] = [];
+    for (const bt of baseTrees) {
+      const hit = bt.get(assetPath);
+      if (hit) baseEntries.push(hit);
+    }
+    if (baseEntries.length === 0) {
+      added.push(asset);
+    } else if (baseEntries.some((b) => b.oid === asset.oid)) {
+      unchanged.push(asset);
+    } else {
+      const first = baseEntries[0]!;
+      modified.push({ ...asset, baseOid: first.oid, baseSize: first.size });
+    }
+  }
+
+  const seenDeleted = new Set<string>();
+  for (const bt of baseTrees) {
+    for (const [assetPath, asset] of bt.entries()) {
+      if (!targetTree.assets.has(assetPath) && !seenDeleted.has(assetPath)) {
+        seenDeleted.add(assetPath);
+        deleted.push(asset);
+      }
+    }
+  }
+
+  // Reused annotation from <sha>:.videoflow/sources.json (minimal parser)
+  const diagnostics: Array<{ code: string; [k: string]: unknown }> = [];
+  const reused: Array<PreviewAsset & { sourceSha: string; sourcePath: string; sourceTag?: string }> = [];
+  const manifestRes = runGit(['cat-file', '-s', `${sha}:.videoflow/sources.json`], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  if (manifestRes.status === 0) {
+    const manifestSize = Number(manifestRes.stdout.trim());
+    if (!Number.isFinite(manifestSize) || manifestSize > MAX_SOURCES_MANIFEST_BYTES) {
+      diagnostics.push({ code: 'SOURCES_MALFORMED', reason: 'TOO_LARGE' });
+    } else {
+      const rawRes = runGit(['cat-file', '-p', `${sha}:.videoflow/sources.json`], {
+        cwd: repoDir,
+        env,
+        allowFail: true,
+      });
+      if (rawRes.status === 0) {
+        try {
+          const parsed = JSON.parse(rawRes.stdout) as { version?: unknown; items?: unknown };
+          if (parsed.version !== 1 || !Array.isArray(parsed.items)) {
+            diagnostics.push({ code: 'SOURCES_MALFORMED', reason: 'INVALID_SCHEMA' });
+          } else {
+            for (const item of parsed.items) {
+              if (!item || typeof item !== 'object') continue;
+              const rec = item as Record<string, unknown>;
+              const target = rec['target'];
+              const oid = rec['oid'];
+              const sourceSha = rec['sourceSha'];
+              const sourcePath = rec['sourcePath'];
+              if (
+                typeof target !== 'string' ||
+                typeof oid !== 'string' ||
+                typeof sourceSha !== 'string' ||
+                typeof sourcePath !== 'string'
+              ) {
+                continue;
+              }
+              const targetAsset = targetTree.assets.get(target);
+              if (targetAsset && targetAsset.oid === oid) {
+                reused.push({
+                  ...targetAsset,
+                  sourceSha,
+                  sourcePath,
+                  ...(typeof rec['sourceTag'] === 'string' ? { sourceTag: rec['sourceTag'] } : {}),
+                });
+              }
+            }
+          }
+        } catch {
+          diagnostics.push({ code: 'SOURCES_MALFORMED', reason: 'INVALID_JSON' });
+        }
+      }
+    }
+  }
+
+  // Local LFS object availability via realpath(--git-common-dir) and lstatSync only
+  const uniqueOids = new Set<string>();
+  for (const a of targetTree.assets.values()) {
+    uniqueOids.add(a.oid);
+  }
+  if (uniqueOids.size > maxObjectStats) {
+    throw new ReleasePreviewError(
+      'PREVIEW_TOO_LARGE',
+      `Commit ${sha.slice(0, 7)} references ${uniqueOids.size} unique LFS objects (max ${maxObjectStats}).`,
+    );
+  }
+
+  const commonDir = realCommonDir(repoDir, env);
+  const statusByOid = new Map<
+    string,
+    { reason: 'missing' | 'size_mismatch' | 'not_file'; actualSize?: number } | null
+  >();
+  const missingObjects: Array<
+    PreviewAsset & { reason: 'missing' | 'size_mismatch' | 'not_file'; actualSize?: number }
+  > = [];
+  let sizeMismatch = 0;
+
+  for (const asset of targetTree.assets.values()) {
+    let status = statusByOid.get(asset.oid);
+    if (status === undefined) {
+      const objPath = path.join(
+        commonDir,
+        'lfs',
+        'objects',
+        asset.oid.slice(0, 2),
+        asset.oid.slice(2, 4),
+        asset.oid,
+      );
+      try {
+        const st = fs.lstatSync(objPath);
+        if (!st.isFile()) {
+          status = { reason: 'not_file' };
+        } else if (st.size !== asset.size) {
+          status = { reason: 'size_mismatch', actualSize: st.size };
+        } else {
+          status = null;
+        }
+      } catch {
+        status = { reason: 'missing' };
+      }
+      statusByOid.set(asset.oid, status);
+    }
+    if (status !== null) {
+      if (status.reason === 'size_mismatch') sizeMismatch++;
+      missingObjects.push({ ...asset, ...status });
+    }
+  }
+
+  return {
+    sha,
+    baseTags,
+    multipleBaselines,
+    added,
+    modified,
+    deleted,
+    unchanged,
+    reused,
+    missingObjects,
+    invalid: targetTree.invalid,
+    diagnostics,
+    summary: {
+      added: added.length,
+      modified: modified.length,
+      deleted: deleted.length,
+      unchanged: unchanged.length,
+      reused: reused.length,
+      missingObjects: missingObjects.length,
+      sizeMismatch,
+    },
+  };
 }
 
 export async function createReleaseTag(
