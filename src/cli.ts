@@ -592,11 +592,24 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           };
           for (const file of walkJson(receiptsDir)) {
             const raw = fs.readFileSync(file, 'utf8');
-            const parsedReceipt = JSON.parse(raw) as { status?: string; state?: string; receiptId?: string };
+            const parsedReceipt = JSON.parse(raw) as {
+              status?: string;
+              state?: string;
+              receiptId?: string;
+              provider?: string;
+              cost?: { status?: string };
+            };
             const st = parsedReceipt.status ?? parsedReceipt.state;
             if (st === 'started' || st === 'timeout') {
               throw new VideoFlowError(
                 `BLOCKED RECEIPT_UNSETTLED: receipt ${parsedReceipt.receiptId ?? path.relative(receiptsDir, file)} is unsettled (${st}); resolve it before vf save`,
+                EXIT_CODE.BLOCKED,
+                'BLOCKED',
+              );
+            }
+            if (parsedReceipt.cost?.status === 'unknown' && parsedReceipt.provider !== 'local' && parsedReceipt.provider !== 'local-ffmpeg') {
+              throw new VideoFlowError(
+                `BLOCKED COST_UNKNOWN: receipt ${parsedReceipt.receiptId ?? path.relative(receiptsDir, file)} has unknown cost`,
                 EXIT_CODE.BLOCKED,
                 'BLOCKED',
               );

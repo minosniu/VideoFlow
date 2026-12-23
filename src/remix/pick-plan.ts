@@ -81,10 +81,13 @@ export function planPickRemix(
       );
     }
     if (sel.cutPointer && !/^\/cuts\/\d+$/.test(sel.cutPointer)) {
-      const edData = baseNative.editDecisions.data as { cuts?: unknown[] } | undefined;
-      const candidates = Array.isArray(edData?.cuts)
-        ? edData.cuts.map((_, idx) => `/cuts/${idx}`)
-        : [];
+      const edData = baseNative.editDecisions.data as { cuts?: Array<Record<string, unknown>> } | undefined;
+      const allCuts = Array.isArray(edData?.cuts) ? edData.cuts : [];
+      const sceneMatched = allCuts
+        .map((c, idx) => ({ c, idx }))
+        .filter(({ c }) => c.scene_id === sel.cutPointer || c.logical_scene_id === sel.cutPointer || c.id === sel.cutPointer)
+        .map(({ idx }) => `/cuts/${idx}`);
+      const candidates = sceneMatched.length > 0 ? sceneMatched : allCuts.map((_, idx) => `/cuts/${idx}`);
       conflicts.push(
         `AMBIGUOUS_TARGET: cutPointer "${sel.cutPointer}" is not an explicit JSON Pointer (candidates: ${candidates.join(', ') || 'none'})`,
       );
