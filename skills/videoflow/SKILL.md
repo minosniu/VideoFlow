@@ -3,9 +3,9 @@ name: videoflow
 description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.10）。
 ---
 
-# VideoFlow Skill (v0.5.10)
+# VideoFlow Skill (v0.5.16)
 
-本 Skill 仅使用 VideoFlow v0.5.10 现有命令集（`vf serve`、`vf save`）与原生 Git（`git tag -a`），不依赖已移除的子命令。
+本 Skill 使用 VideoFlow 现有命令集（`vf serve`、`vf save`、`vf releases`、`vf release`），原生 `git tag -a` 作为兜底。
 
 ## 权限边界（Scopes）
 
@@ -13,7 +13,7 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 |---|---|---|
 | “找给我看” / “帮我找回上一版素材” | 只读查询 `/api/snapshots`、`/api/show`、`/api/media` | 不调用 `/api/save/plan`、不执行 `vf save`、不修改工作区 |
 | “用 B 做一版” / “混用几次提交” / “只换旁白，另存试剪” | 生成保存计划、提交试剪快照、调用 `vf save --paths` | 不自动打发布标签，不覆盖未授权路径 |
-| “批准试剪 2 发布为 V6” | 仅对指定的试剪提交与版本号创建本地附注标签 `git tag -a` | 不更改其他标签，不强制覆盖，不 push/上传 |
+| “批准试剪 2 发布为 V6” | 执行 `vf release --repo <dir> --sha <full-sha> --tag V6 [-m <msg>] --json` 创建本地附注标签（退出码 4/30/27/1；Ctrl-C 后须先核验再重试）；`git tag -a` 作兜底 | 不更改其他标签，不强制覆盖，不 push/上传 |
 | “继续” | 继续当前已授权步骤 | 不扩大权限范围，不自动从“试剪”升级到“发布” |
 
 ## 标准工作流
@@ -56,3 +56,4 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 - `saveCartPlan` records reused LFS assets in `.videoflow/sources.json` (version 1, raw JSON via `--no-filters`, increment-only).
 - Untagged `sourceSha` commits not reachable from any `refs/tags` or `refs/heads` are pinned to `refs/videoflow/sources/<sha>`.
 - Use `vf releases --repo <dir> [--mermaid|--json]` or `GET /api/graph/releases` to inspect release ancestry (`-->`) and LFS asset reuse (`-.->`) read-only.
+- Use `GET /api/release/preview` (read-only) to inspect diff counts against nearest upstream annotated tags and unmaterialized local LFS objects before publishing.

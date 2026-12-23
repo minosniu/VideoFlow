@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.16
+
+- **Version & docs alignment**: `src/cli.ts` now reads `version` directly from `package.json`; bumped `package.json`, `package-lock.json`, `src/gui/index.html`, `README.md`, and `CHANGELOG.md` to `0.5.16`; added `test/version.test.ts`, `docs/specs/v0.5.15.md`, and ignored `/docs/proposals/` in `.gitignore`.
+- **GUI modularization**: Extracted `src/gui/styles.css`, `src/gui/api-client.js`, `src/gui/release-state.js`, and `src/gui/release-modal.js` from `src/gui/index.html`; updated `scripts/build-gui.mjs` to copy `.css` files and `src/service/server.ts` to allowlist the new modules/CSS with `X-Content-Type-Options: nosniff`.
+- **CLI release & read-only preview**: Added `vf release --repo <dir> --sha <sha> --tag <tag> [-m|--message <msg>] [--json]` reusing `createReleaseTag()` with `src/errors.ts` exit codes and Ctrl-C verification hints. Extracted nearest-upstream annotated-tag ancestry helpers in `src/git/relations.ts`, added read-only `previewRelease()` and `GET /api/release/preview?sha=<sha>` with `422 PREVIEW_TOO_LARGE` limits and `unmaterialized` local LFS object warnings, unified `errorToStatus` with `httpStatus`, and rendered the preview summary in the GUI release dialog.
+
+## 0.5.15
+
+- **GUI Release annotated tag (`POST /api/release`)**: Added `createReleaseTag()` in `src/git/release.ts` under `withWriteLock`, `POST /api/release` with 16 KB body limit and 4096-byte message limit, `MAX_RELEASES = 500` check, GUI release dialog with refresh/retry banner, and updated displayed GUI version to `v0.5.15`.
+
+## 0.5.14
+
+- **Detached HEAD Save**: Added automatic `draft/YYYYMMDD-HHmm-<sha7>` (suffix `-2..-99`) branch creation with create-only CAS when saving from detached HEAD, returning `createdBranch` and optional `warning`.
+
+## 0.5.13
+
+- **Stale applied lock release (`POST /api/cart/release-applied`)**: Detects stale `applied.json` locks after HEAD switches and allows releasing them safely when disk bytes remain unchanged.
+
 ## 0.5.12
 
 - **Safe checkout (`POST /api/checkout`)**: Validates `sha`, optional `ref`, and optional `expectedTagOid` under `withWriteLock` (mapping `LockedError` to `LOCK_BUSY`), checks tracked changes and untracked/ignored file collisions (`DIRTY_WORKTREE`), and runs `git checkout -q` with a 300s timeout for LFS smudge. Adds `tagOid` to `/api/graph/releases` nodes.
