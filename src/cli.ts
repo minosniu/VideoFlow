@@ -7,13 +7,14 @@ import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
 import { startServer } from './service/server.js';
 
-const VERSION = '0.5.8';
+const VERSION = '0.5.9';
 
 const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
   vf serve --repo <dir> [--port <n>]
   vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]
+  vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf --help
   vf --version
 `;
