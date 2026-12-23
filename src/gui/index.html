@@ -630,47 +630,46 @@
           graphRowEls.push(item);
           wrap.append(item);
         }
-        return;
-      }
+      } else {
+        graphLayoutState = layoutGraph(state.snapshots, { headSha: state.headSha });
+        const rowIndexBySha = new Map(state.snapshots.map((s, idx) => [s.sha, idx]));
+        currentReuseEdges = state.releaseData?.snapshotReuse?.edges || [];
+        currentCorridor = layoutReuseCorridor(rowIndexBySha, currentReuseEdges);
+        renderDiagnostics(state.releaseData?.snapshotReuse?.diagnostics || []);
+        graphRowEls = [];
 
-      graphLayoutState = layoutGraph(state.snapshots, { headSha: state.headSha });
-      const rowIndexBySha = new Map(state.snapshots.map((s, idx) => [s.sha, idx]));
-      currentReuseEdges = state.releaseData?.snapshotReuse?.edges || [];
-      currentCorridor = layoutReuseCorridor(rowIndexBySha, currentReuseEdges);
-      renderDiagnostics(state.releaseData?.snapshotReuse?.diagnostics || []);
-      graphRowEls = [];
+        const hint = $('mainline-hint');
+        if (hint) {
+          hint.style.display = graphLayoutState.mainlineConfirmed ? 'none' : 'block';
+        }
 
-      const hint = $('mainline-hint');
-      if (hint) {
-        hint.style.display = graphLayoutState.mainlineConfirmed ? 'none' : 'block';
-      }
-
-      const padLeft = Math.max(currentCorridor.corridorLanes * GRAPH_LANE_W + graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD, 24);
-      for (let i = 0; i < state.snapshots.length; i++) {
-        const snap = state.snapshots[i];
-        const isSelected = snap.sha === state.selectedSha;
-        const isHead = snap.sha === state.headSha;
-        const item = el(
-          'div',
-          {
-            class: `snap-row${isSelected ? ' selected' : ''}`,
-            style: `padding-left:${padLeft}px;`,
-            onclick: () => selectCommit(snap.sha),
-          },
-          el(
+        const padLeft = Math.max(currentCorridor.corridorLanes * GRAPH_LANE_W + graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD, 24);
+        for (let i = 0; i < state.snapshots.length; i++) {
+          const snap = state.snapshots[i];
+          const isSelected = snap.sha === state.selectedSha;
+          const isHead = snap.sha === state.headSha;
+          const item = el(
             'div',
-            { style: 'min-width:140px;flex:1;' },
+            {
+              class: `snap-row${isSelected ? ' selected' : ''}`,
+              style: `padding-left:${padLeft}px;`,
+              onclick: () => selectCommit(snap.sha),
+            },
             el(
               'div',
-              { style: 'display:flex;gap:4px;align-items:center;' },
-              el('span', { class: 'mono' }, snap.sha.slice(0, 7)),
-              isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
+              { style: 'min-width:140px;flex:1;' },
+              el(
+                'div',
+                { style: 'display:flex;gap:4px;align-items:center;' },
+                el('span', { class: 'mono' }, snap.sha.slice(0, 7)),
+                isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
+              ),
+              el('div', { class: 'muted', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, snap.subject),
             ),
-            el('div', { class: 'muted', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, snap.subject),
-          ),
-        );
-        graphRowEls.push(item);
-        wrap.append(item);
+          );
+          graphRowEls.push(item);
+          wrap.append(item);
+        }
       }
 
       const svgNS = 'http://www.w3.org/2000/svg';
