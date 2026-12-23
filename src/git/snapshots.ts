@@ -1,4 +1,6 @@
-import { runGit } from './exec.js';
+import fs from 'node:fs';
+import { gitStdout, runGit } from './exec.js';
+import { lfsAttr, lfsObjectPath, parseLfsPointer } from './lfs.js';
 
 export interface SnapshotNode {
   sha: string;
@@ -6,116 +8,182 @@ export interface SnapshotNode {
   subject: string;
   committedAt: string;
   refs: string[];
-  releases: string[];
-  trailers: Record<string, string>;
 }
 
 export interface SnapshotGraph {
-  format: 1;
-  repoDir: string;
   snapshots: SnapshotNode[];
   edges: Array<{ child: string; parent: string; parentIndex: number }>;
 }
 
+export interface SnapshotAsset {
+  path: string;
+  oid: string;
+  size: number;
+  localAvailable: boolean;
+}
+
+export interface InvalidAsset {
+  path: string;
+  reason: string;
+}
+
+export interface SnapshotAssetsResult {
+  sha: string;
+  allAssets: SnapshotAsset[];
+  invalid: InvalidAsset[];
+}
+
 export function listSnapshots(repoDir: string, env?: NodeJS.ProcessEnv): SnapshotGraph {
-  const format = '%H%x00%P%x00%s%x00%cI%x00%D%x00%(trailers:separator=%x1f)';
-  const res = runGit(['log', '--all', '--topo-order', `--format=${format}`], { cwd: repoDir, env });
+  const format = '%H%x00%P%x00%s%x00%cI%x00%D';
+  const res = runGit(['log', '--all', '--topo-order', `--format=${format}`], {
+    cwd: repoDir,
+    env,
+  });
   const snapshots: SnapshotNode[] = [];
   const edges: Array<{ child: string; parent: string; parentIndex: number }> = [];
 
   for (const line of res.stdout.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    const [sha = '', parentsRaw = '', subject = '', committedAt = '', refsRaw = '', trailersRaw = ''] =
+    const [sha = '', parentsRaw = '', subject = '', committedAt = '', refsRaw = ''] =
       line.split('\x00');
     const parents = parentsRaw.trim() ? parentsRaw.trim().split(/\s+/) : [];
     const refs = refsRaw
       .split(',')
-      .map((r: string) => r.trim())
+      .map((r) => r.trim())
       .filter(Boolean);
-    const releases = refs
-      .filter((r: string) => r.startsWith('tag: V'))
-      .map((r: string) => r.slice('tag: '.length));
-    const trailers: Record<string, string> = {};
-    for (const entry of trailersRaw.split('\x1f')) {
-      const idx = entry.indexOf(':');
-      if (idx > 0) {
-        const key = entry.slice(0, idx).trim();
-        const val = entry.slice(idx + 1).trim();
-        if (key) trailers[key] = val;
-      }
-    }
-    snapshots.push({ sha, parents, subject, committedAt, refs, releases, trailers });
-    parents.forEach((parent: string, idx: number) => {
+    snapshots.push({ sha, parents, subject, committedAt, refs });
+    parents.forEach((parent, idx) => {
       edges.push({ child: sha, parent, parentIndex: idx + 1 });
     });
   }
 
-  return { format: 1, repoDir, snapshots, edges };
+  return { snapshots, edges };
 }
 
-export function resolveParentSha(
+export function resolveCommit(
   repoDir: string,
-  sha: string,
-  parentIndex: number,
+  ref: string,
   env?: NodeJS.ProcessEnv,
 ): string {
-  const res = runGit(['rev-parse', `${sha}^${parentIndex}`], { cwd: repoDir, env });
-  return res.stdout.trim();
+  return gitStdout(['rev-parse', '--verify', `${ref}^{commit}`], { cwd: repoDir, env });
 }
 
-export function isShallowRepo(repoDir: string, env?: NodeJS.ProcessEnv): boolean {
-  const res = runGit(['rev-parse', '--is-shallow-repository'], { cwd: repoDir, env });
-  return res.stdout.trim() === 'true';
+interface TreeBlob {
+  path: string;
+  blobSha: string;
+  blobSize: number;
 }
 
-export interface CommitSummary {
-  subject: string;
-  committedAt: string;
-}
-
-export function readCommitSummaries(
+function readBlobsBatch(
   repoDir: string,
-  fullShas: string[],
+  blobShas: string[],
   env?: NodeJS.ProcessEnv,
-): Map<string, CommitSummary> {
-  const map = new Map<string, CommitSummary>();
-  const unique = [...new Set(fullShas.filter(Boolean))];
-  if (unique.length === 0) return map;
-  const res = runGit(
-    ['log', '--no-walk=unsorted', '--format=%H%x00%s%x00%cI', ...unique],
-    { cwd: repoDir, env, maxBuffer: 64 * 1024 * 1024 },
-  );
-  for (const line of res.stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const [sha = '', subject = '', committedAt = ''] = line.split('\x00');
-    if (sha) {
-      map.set(sha, { subject, committedAt });
-    }
+): Map<string, string> {
+  const result = new Map<string, string>();
+  const unique = [...new Set(blobShas)];
+  if (unique.length === 0) {
+    return result;
   }
-  return map;
-}
-
-export function readCommitParents(
-  repoDir: string,
-  shas: string[],
-  env?: NodeJS.ProcessEnv,
-): Map<string, string[]> {
-  const parentsMap = new Map<string, string[]>();
-  const unique = [...new Set(shas.filter(Boolean))];
-  if (unique.length === 0) return parentsMap;
-  const res = runGit(['rev-list', '--parents', '--topo-order', ...unique], {
+  const raw = runGit(['cat-file', '--batch'], {
     cwd: repoDir,
     env,
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  for (const line of res.stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split(/\s+/);
-    const sha = parts[0];
-    if (sha) {
-      parentsMap.set(sha, parts.slice(1));
+    input: `${unique.join('\n')}\n`,
+  }).stdout;
+
+  let offset = 0;
+  for (let i = 0; i < unique.length && offset < raw.length; i++) {
+    const nl = raw.indexOf('\n', offset);
+    if (nl === -1) break;
+    const header = raw.slice(offset, nl);
+    offset = nl + 1;
+    const parts = header.split(' ');
+    const sha = parts[0] ?? '';
+    const type = parts[1] ?? '';
+    if (type === 'missing') {
+      continue;
+    }
+    const byteLen = Number(parts[2] ?? '0');
+    // cat-file --batch returns byte length; compute buffer slice safely for UTF-8 content
+    const restBuf = Buffer.from(raw.slice(offset), 'utf8');
+    const content = restBuf.subarray(0, byteLen).toString('utf8');
+    const consumedChars = Buffer.from(content, 'utf8').toString('utf8').length;
+    result.set(sha, content);
+    offset += consumedChars;
+    if (raw[offset] === '\n') {
+      offset += 1;
     }
   }
-  return parentsMap;
+  return result;
+}
+
+export function readSnapshotAssets(
+  repoDir: string,
+  sha: string,
+  env?: NodeJS.ProcessEnv,
+): SnapshotAssetsResult {
+  const treeOut = runGit(['ls-tree', '-r', '-l', '-z', sha], { cwd: repoDir, env }).stdout;
+  const blobs: TreeBlob[] = [];
+  for (const entry of treeOut.split('\0')) {
+    if (!entry) continue;
+    const tabIdx = entry.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const meta = entry.slice(0, tabIdx).trim().split(/\s+/);
+    const filePath = entry.slice(tabIdx + 1);
+    const type = meta[1];
+    const blobSha = meta[2] ?? '';
+    const sizeRaw = meta[3] ?? '0';
+    if (type !== 'blob') continue;
+    const blobSize = sizeRaw === '-' ? 0 : Number(sizeRaw);
+    blobs.push({ path: filePath, blobSha, blobSize });
+  }
+
+  const attrs = lfsAttr(
+    repoDir,
+    blobs.map((b) => b.path),
+    sha,
+    env,
+  );
+
+  const lfsBlobs = blobs.filter((b) => attrs.get(b.path) === true);
+  const contents = readBlobsBatch(
+    repoDir,
+    lfsBlobs.map((b) => b.blobSha),
+    env,
+  );
+
+  const allAssets: SnapshotAsset[] = [];
+  const invalid: InvalidAsset[] = [];
+
+  for (const blob of lfsBlobs) {
+    if (blob.blobSize >= 1024) {
+      invalid.push({ path: blob.path, reason: 'INVALID_POINTER' });
+      continue;
+    }
+    const content = contents.get(blob.blobSha);
+    if (content === undefined) {
+      invalid.push({ path: blob.path, reason: 'BLOB_MISSING' });
+      continue;
+    }
+    const pointer = parseLfsPointer(content);
+    if (!pointer) {
+      invalid.push({ path: blob.path, reason: 'INVALID_POINTER' });
+      continue;
+    }
+    const objPath = lfsObjectPath(repoDir, pointer.oid, env);
+    let localAvailable = false;
+    try {
+      const st = fs.lstatSync(objPath);
+      localAvailable = st.isFile() && st.size === pointer.size;
+    } catch {
+      localAvailable = false;
+    }
+    allAssets.push({
+      path: blob.path,
+      oid: pointer.oid,
+      size: pointer.size,
+      localAvailable,
+    });
+  }
+
+  return { sha, allAssets, invalid };
 }

@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { lfsObjectPath } from '../src/git/lfs.js';
+import { lockFilePath, withWriteLock } from '../src/git/lock.js';
+import { listSnapshots, readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
+
+function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
+  return execFileSync('git', args, {
+    cwd,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function makeTempRepo(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-p1-'));
+  git(dir, ['init', '-b', 'main']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'Test']);
+  git(dir, ['lfs', 'install', '--local']);
+  return dir;
+}
+
+describe('P1: git/lfs core and snapshots', () => {
+  it('lists LFS files by filter=lfs attribute (no extension) and ignores non-LFS .mp4', () => {
+    const repo = makeTempRepo();
+    try {
+      fs.writeFileSync(path.join(repo, '.gitattributes'), 'media/blob filter=lfs diff=lfs merge=lfs -text\n');
+      fs.mkdirSync(path.join(repo, 'media'), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'media', 'blob'), Buffer.from('lfs-binary-content'));
+      fs.writeFileSync(path.join(repo, 'media', 'plain.mp4'), Buffer.from('not-tracked-by-lfs'));
+      git(repo, ['add', '.']);
+      git(repo, ['commit', '-m', 's1']);
+
+      // S2 inherits media/blob and adds a broken pointer
+      fs.writeFileSync(path.join(repo, '.gitattributes'), 'media/blob filter=lfs diff=lfs merge=lfs -text\nmedia/broken filter=lfs diff=lfs merge=lfs -text\n');
+      fs.writeFileSync(path.join(repo, 'media', 'broken'), 'not a valid pointer');
+      git(repo, ['add', '.gitattributes']);
+      git(repo, ['commit', '-m', 's2-attrs']);
+      const blobSha = git(repo, ['hash-object', '-w', path.join(repo, 'media', 'broken')]);
+      git(repo, ['update-index', '--add', '--cacheinfo', `100644,${blobSha},media/broken`]);
+      git(repo, ['commit', '-m', 's2']);
+
+      const s2 = resolveCommit(repo, 'HEAD');
+      const res = readSnapshotAssets(repo, s2);
+
+      assert.equal(res.allAssets.length, 1);
+      assert.equal(res.allAssets[0]?.path, 'media/blob');
+      assert.equal(res.allAssets[0]?.localAvailable, true);
+      assert.equal(res.invalid.length, 1);
+      assert.equal(res.invalid[0]?.path, 'media/broken');
+      assert.equal(res.invalid[0]?.reason, 'INVALID_POINTER');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('listSnapshots does 0 ls-tree calls and readSnapshotAssets does exactly 1', () => {
+    const repo = makeTempRepo();
+    const traceFile = path.join(os.tmpdir(), `vf-trace-${Date.now()}.log`);
+    try {
+      fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+      fs.writeFileSync(path.join(repo, 'a.bin'), Buffer.from('hello'));
+      git(repo, ['add', '.']);
+      git(repo, ['commit', '-m', 's1']);
+      const s1 = resolveCommit(repo, 'HEAD');
+
+      fs.writeFileSync(traceFile, '');
+      const env = { ...process.env, GIT_TRACE: traceFile };
+      const graph = listSnapshots(repo, env);
+      assert.equal(graph.snapshots.length, 1);
+      const afterList = fs.readFileSync(traceFile, 'utf8');
+      assert.equal((afterList.match(/git ls-tree/g) ?? []).length, 0);
+
+      fs.writeFileSync(traceFile, '');
+      readSnapshotAssets(repo, s1, env);
+      const afterRead = fs.readFileSync(traceFile, 'utf8');
+      assert.equal((afterRead.match(/git ls-tree/g) ?? []).length, 1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(traceFile, { force: true });
+    }
+  });
+
+  it('linked worktree locates LFS objects via common dir and lock via git-dir', async () => {
+    const repo = makeTempRepo();
+    const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-p1-wt-'));
+    fs.rmSync(wt, { recursive: true, force: true });
+    try {
+      fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+      fs.writeFileSync(path.join(repo, 'clip.bin'), Buffer.from('linked-worktree-data'));
+      git(repo, ['add', '.']);
+      git(repo, ['commit', '-m', 'init']);
+      git(repo, ['worktree', 'add', '-b', 'wt-branch', wt]);
+
+      const s1 = resolveCommit(wt, 'HEAD');
+      const res = readSnapshotAssets(wt, s1);
+      assert.equal(res.allAssets.length, 1);
+      assert.equal(res.allAssets[0]?.localAvailable, true);
+
+      const oid = res.allAssets[0]!.oid;
+      assert.equal(lfsObjectPath(wt, oid), lfsObjectPath(repo, oid));
+
+      const wtLock = lockFilePath(wt);
+      const mainLock = lockFilePath(repo);
+      assert.notEqual(wtLock, mainLock);
+      await withWriteLock(wt, () => {
+        assert.equal(fs.existsSync(wtLock), true);
+      });
+      assert.equal(fs.existsSync(wtLock), false);
+    } finally {
+      fs.rmSync(wt, { recursive: true, force: true });
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
