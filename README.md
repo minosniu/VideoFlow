@@ -105,3 +105,8 @@ See [CHANGELOG.md](CHANGELOG.md) for release history.
 | `UNPUBLISHED_SOURCE` | Valid reuse item whose `sourceSha` has no annotated tag |
 | `AMBIGUOUS_SOURCE_TAG` | Multiple annotated tags share `sourceSha` and no `sourceTag` is set |
 | `TAG_TARGET_MISMATCH` | `sourceTag` does not match the annotated tags on `sourceSha` |
+
+## Attribution / 署名
+
+This project is developed with [Multica](https://github.com/multica-ai/multica).
+本项目使用 [Multica](https://github.com/multica-ai/multica) 开发。
