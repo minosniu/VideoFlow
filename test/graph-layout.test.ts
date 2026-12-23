@@ -273,7 +273,7 @@ describe('v0.5.10 graph-layout', () => {
     const html = fs.readFileSync(path.resolve(process.cwd(), 'src/gui/index.html'), 'utf8');
     const fnStart = html.indexOf('function renderGraph()');
     assert.ok(fnStart !== -1, 'renderGraph not found');
-    const fnSlice = html.slice(fnStart, fnStart + 4000);
+    const fnSlice = html.slice(fnStart, fnStart + 6000);
     const svgIdx = fnSlice.indexOf("svg.setAttribute('id', 'graph-svg')");
     assert.ok(svgIdx !== -1, '#graph-svg creation missing in renderGraph');
     const releasesBranchIdx = fnSlice.indexOf("state.graphMode === 'releases'");

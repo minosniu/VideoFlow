@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.12
+
+- **Safe checkout (`POST /api/checkout`)**: Validates `sha`, optional `ref`, and optional `expectedTagOid` under `withWriteLock` (mapping `LockedError` to `LOCK_BUSY`), checks tracked changes and untracked/ignored file collisions (`DIRTY_WORKTREE`), and runs `git checkout -q` with a 300s timeout for LFS smudge. Adds `tagOid` to `/api/graph/releases` nodes.
+- **GUI double-click checkout**: Double-clicking a commit or release row (within 400ms) calls `/api/checkout`, shows `HEAD` badge and persistent detached HEAD warning, and tracks `cartBaseSha` with preview-before-apply when HEAD changes.
+- **GUI i18n**: Adds `src/gui/i18n.js` (`zh-CN` / `en-US`) and `#btn-lang` toggle persisted to `localStorage` (`vf_lang`).
+
 ## 0.5.11
 
 - **Manifest write (`saveCartPlan`)**: Writes increment-only `.videoflow/sources.json` (version 1) after step-5 tree verification using `hash-object -w --no-filters --stdin` and `update-index --add --cacheinfo`, with `SOURCE_SHA_MISSING` precheck, `SOURCES_PATH_CONFLICT` conflict check, `orphanObjects: true` on post-hash commit failure, and `refs/videoflow/sources/<sha>` pinning for sources unreachable from `refs/tags` or `refs/heads`.
