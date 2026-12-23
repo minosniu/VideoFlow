@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -82,5 +83,31 @@ describe('P1: pure UI state modules and asset kind', () => {
     assert.equal(r2.signal?.aborted, true);
     assert.equal(preview.isCurrent(r2.token), false);
     assert.equal(preview.currentKey(), null);
+  });
+
+  it('checkout-state double-click detector and pickBranchRef', async () => {
+    const { createDoubleClickDetector, pickBranchRef } = await loadGui('checkout-state.js');
+    let now = 1000;
+    const det = createDoubleClickDetector({ windowMs: 400, now: () => now });
+
+    assert.equal(det.hit('a'), false);
+    now = 1400; // exactly 400ms
+    assert.equal(det.hit('a'), true);
+    now = 1500; // third click after hit must not re-fire
+    assert.equal(det.hit('a'), false);
+    now = 1901; // 401ms gap
+    assert.equal(det.hit('a'), false);
+    now = 2000; // different key
+    assert.equal(det.hit('b'), false);
+    now = 2100;
+    assert.equal(det.hit('b'), true);
+
+    assert.equal(pickBranchRef(['HEAD -> main', 'tag: v1']), 'main');
+    assert.equal(pickBranchRef(['tag: v1', 'HEAD']), null);
+    assert.equal(pickBranchRef(['origin/main']), 'origin/main');
+    assert.equal(pickBranchRef([]), null);
+
+    const html = fs.readFileSync(path.resolve('src/gui/index.html'), 'utf8');
+    assert.equal(/<button[^>]*id="[^"]*checkout[^"]*"/i.test(html), false);
   });
 });
