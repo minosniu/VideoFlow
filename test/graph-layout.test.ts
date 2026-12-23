@@ -134,6 +134,53 @@ describe('v0.5.10 graph-layout', () => {
     assert.equal(stubs1.length, 1);
   });
 
+  it('prevents dangling stubs from colliding with solid lanes and keeps lane 0 reserved in shallow history', async () => {
+    const { layoutGraph } = await loadGraphLayout();
+
+    // Case A: m:[x, miss, s] — stub and s diagonal must not share lane 1 in row 0 transition
+    const resA = layoutGraph(
+      [
+        { sha: 'm', parents: ['x', 'miss', 's'] },
+        { sha: 'x', parents: [] },
+        { sha: 's', parents: [] },
+      ],
+      { headSha: 'm' },
+    );
+    const stubA = resA.segments.find(
+      (s: { fromRow: number; kind: string }) => s.fromRow === 0 && s.kind === 'dangling',
+    );
+    const sEdgeA = resA.segments.find(
+      (s: { fromRow: number; parent?: string }) => s.fromRow === 0 && s.parent === 's',
+    );
+    assert.ok(stubA && sEdgeA);
+    assert.notEqual(stubA.toLane, sEdgeA.toLane);
+
+    // Case B: m:[miss, s] — own-lane stub on lane 0 and real parent s must not share lane 0
+    const resB = layoutGraph(
+      [
+        { sha: 'm', parents: ['miss', 's'] },
+        { sha: 's', parents: [] },
+      ],
+      { headSha: 'm' },
+    );
+    const stubB = resB.segments.find(
+      (s: { fromRow: number; kind: string }) => s.fromRow === 0 && s.kind === 'dangling',
+    );
+    const sEdgeB = resB.segments.find(
+      (s: { fromRow: number; parent?: string }) => s.fromRow === 0 && s.parent === 's',
+    );
+    assert.ok(stubB && sEdgeB);
+    assert.notEqual(stubB.toLane, sEdgeB.toLane);
+    assert.notEqual(sEdgeB.toLane, 0);
+
+    // Case C: shallow history (fixture cut to 50 rows, HEAD=31c2258) — 160a2eb must not take lane 0
+    const shallow = parseFixture('history-31c2258.txt').slice(0, 50);
+    const resC = layoutGraph(shallow, { headSha: shallow[0]!.sha });
+    const row160 = resC.rows.find((r: { sha: string }) => r.sha.startsWith('160a2eb'));
+    assert.ok(row160);
+    assert.notEqual(row160.lane, 0);
+  });
+
   it('is independent of refs and subject metadata', async () => {
     const { layoutGraph } = await loadGraphLayout();
     const a = [

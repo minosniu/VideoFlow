@@ -97,10 +97,10 @@ export function layoutGraph(snapshots, options = {}) {
   const segments = [];
   let maxWidth = 1;
 
-  const allocFreeLane = (slot, targetLanes, reserveLane0) => {
+  const allocFreeLane = (slot, targetLanes, reserveLane0, excludedLanes = null) => {
     const start = reserveLane0 ? 1 : 0;
     for (let i = start; i < targetLanes.length; i++) {
-      if (targetLanes[i] === null) {
+      if (targetLanes[i] === null && (!excludedLanes || !excludedLanes.has(i))) {
         targetLanes[i] = slot;
         return i;
       }
@@ -108,8 +108,13 @@ export function layoutGraph(snapshots, options = {}) {
     while (targetLanes.length < start) {
       targetLanes.push(null);
     }
+    let idx = targetLanes.length;
+    while (excludedLanes && excludedLanes.has(idx)) {
+      targetLanes.push(null);
+      idx++;
+    }
     targetLanes.push(slot);
-    return targetLanes.length - 1;
+    return idx;
   };
 
   const findLaneOfSha = (targetLanes, sha) => {
@@ -161,10 +166,10 @@ export function layoutGraph(snapshots, options = {}) {
     /** @type {Array<{ sha: string, lineId: number } | null>} */
     const nextLanes = lanes.map((slot) => (slot && slot.sha === snap.sha ? null : slot));
 
-    // Reserve lane 0 for the main line if we are on the main line and have a known first parent.
+    // Reserve lane 0 for the main line whenever the main line is active or this row is on the main line
+    // (even when its first parent is missing/dangling, so side lines never steal lane 0).
     const reserveLane0 =
-      Boolean(nextLanes[0] && nextLanes[0].lineId === MAIN_LINE_ID) ||
-      (isMainline && parents.length > 0 && known.has(parents[0]));
+      Boolean(nextLanes[0] && nextLanes[0].lineId === MAIN_LINE_ID) || isMainline;
 
     // Track temporary lanes allocated for dangling stubs in this transition so they don't collide.
     const stubUsed = new Set();
@@ -274,7 +279,7 @@ export function layoutGraph(snapshots, options = {}) {
           });
         } else {
           const newLineId = nextLineId++;
-          const newLane = allocFreeLane({ sha: parent, lineId: newLineId }, nextLanes, reserveLane0);
+          const newLane = allocFreeLane({ sha: parent, lineId: newLineId }, nextLanes, reserveLane0, stubUsed);
           const newLineInfo = ensureLine(newLineId, r);
           newLineInfo.endRow = Math.max(newLineInfo.endRow, r + 1);
           if (isMainline) {
