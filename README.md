@@ -1,6 +1,8 @@
 # VideoFlow v0.5.10
 
-Lean Git/LFS snapshot browser and cart applicator for video projects.
+Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
+
+VideoFlow lets you browse your video project's Git history as a continuous commit graph, preview LFS media assets (images, video, audio) directly in the browser without checking out old commits, collect assets from any snapshots into a cart, **Apply** them into your working tree safely, and **Save** confirmed selections as a new commit with receipt verification.
 
 ## Requirements
 
@@ -8,12 +10,43 @@ Lean Git/LFS snapshot browser and cart applicator for video projects.
 - **Git ≥ 2.40** (required for `git check-attr --source=<sha>`)
 - **Git LFS**
 
-## Usage
+## Quickstart
+
+### 1. Build and install the `vf` CLI
 
 ```bash
-# Start the local 3-column web UI and API
-vf serve --repo <dir> [--port <n>]
+npm install
+npm run build
+npm link          # makes `vf` available globally (optional; you can also run `node dist/cli.js`)
+```
 
+> If you don't have a Git/LFS video repository handy, you can create a local demo repo first:
+> ```bash
+> bash scripts/acceptance/v0510-make-demo-repo.sh /tmp/vf-demo
+> ```
+
+### 2. Start the web UI
+
+Point `vf serve` at any Git/LFS repository:
+
+```bash
+vf serve --repo /path/to/your/video-repo
+```
+
+By default it starts a local server and prints its URL (you can pass `--port <n>` to choose a port). Open that URL in your browser.
+
+### 3. Browse, preview, apply, and save
+
+1. **Pick a snapshot (Left column):** Click any commit on the SVG commit graph. The main line (`headSha` first-parent) is reserved in blue on lane 0; branch lines use deterministic colours.
+2. **Preview & collect assets (Middle column):** Hover, focus, or click any LFS asset (`image`, `video`, `audio`, or `other`) to open the inline preview popover. Add the assets you want to the cart.
+3. **Review, apply, or save (Right column):**
+   - Each cart item has a checkbox (checked by default) and a missing-object guard before saving.
+   - Click **Apply** to copy the selected LFS objects into your working tree (locked, streaming, no-overwrite, with rollback on failure). Applied files are tracked in `<git-dir>/videoflow/applied.json`.
+   - Click **Save (n)** to open the confirmation dialog, review the generated save plan, and commit it with receipt reconciliation.
+
+### 4. Use the CLI directly (optional)
+
+```bash
 # Save a path-scoped snapshot with receipt and optional budget checks
 vf save --repo <dir> --paths <paths...> [-m <message>] [--json] [--project <id> --budget-cap-millionths <n>]
 
@@ -24,14 +57,14 @@ vf save --repo <dir> --plan <file.json> [-m <message>] [--request-id <uuid>] [--
 ## GUI (3 columns)
 
 - **Left:** continuous single-SVG commit graph with reserved main line (blue), deterministic branch colours (first side line along main line uses reserved orange), non-overlapping dangling stubs, constant graph width, selection-only ring updates, and a "主线未确认" hint when `headSha` is not in the list.
-- **Middle:** LFS asset list with `kind` (`image`/`video`/`audio`/`other`) and hover/focus/click preview popover (abort-on-close, no autoplay).
+- **Middle:** LFS asset list determined strictly by `filter=lfs` attributes and valid pointers at each commit, with `kind` (`image`/`video`/`audio`/`other`) and hover/focus/click preview popover (abort-on-close, no autoplay).
 - **Right:** cart with per-item checkboxes (checked by default), missing-object Save guard, **Apply**, and **Save (n)** confirm dialog with receipt reconciliation.
 
 ## Scope of Each Feature
 
 - **Read-only browsing & lookup:** `vf serve`, `GET /api/snapshots`, `GET /api/show`, `GET /api/media` (never modifies workspace or HEAD).
 - **Cut & save:** `vf save --paths` and `vf save --plan` (plus `/api/save/plan`, `/api/save/commit`, `/api/save/status` for `--plan`). Does not create release tags.
-- **Publish:** native `git tag -a` on an explicitly approved cut commit only (local annotated tag, no extra commit, no force overwrite, no push/upload). See `skills/videoflow/SKILL.md` for full agent workflow and scope rules.
+- **Publish:** native `git tag -a` on an explicitly approved cut commit only (local annotated tag, no extra commit, no force overwrite, no push/upload). See [skills/videoflow/SKILL.md](skills/videoflow/SKILL.md) for the full agent workflow, recovery rules, and scope rules.
 
 ## API
 
@@ -39,7 +72,17 @@ vf save --repo <dir> --plan <file.json> [-m <message>] [--request-id <uuid>] [--
 - `GET /api/show?sha=<ref>` — list LFS assets determined by `filter=lfs` at `<sha>` (includes `kind`)
 - `GET /api/media?sha=<ref>&path=<p>&oid=<oid>` — stream local LFS object with HTTP Byte Range support
 - `POST /api/cart/preview` — pure read-only allocation plan
-- `POST /api/cart/apply` — locked, streaming, no-overwrite apply with rollback on failure
+- `POST /api/cart/apply` — locked, streaming, no-overwrite apply with rollback on failure (persists apply records to `<git-dir>/videoflow/applied.json`)
 - `POST /api/save/plan` — build a save plan with `planHash` and blocking checks (same-origin, 256 KB limit)
-- `POST /api/save/commit` — transactional save with request journal and CAS `update-ref` (same-origin, 256 KB limit)
+- `POST /api/save/commit` — transactional save with request journal (`<git-dir>/videoflow/save-requests/<requestId>.json`) and CAS `update-ref` (same-origin, 256 KB limit)
 - `GET /api/save/status?requestId=<uuid>` — query journal state (`committed`, `not_committed`, `unknown`)
+
+## Development
+
+```bash
+npm run typecheck
+npm run build
+npm test
+```
+
+See [CHANGELOG.md](CHANGELOG.md) for release history.
