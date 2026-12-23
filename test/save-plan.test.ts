@@ -8,6 +8,7 @@ import { describe, it } from 'node:test';
 import { appliedRecordKey, readAppliedRecords } from '../src/apply-records.js';
 import { applyCart, computeWorkspaceId, releaseStaleAppliedRecords } from '../src/cart.js';
 import { BlockedError, SaveFailedError, VideoFlowError } from '../src/errors.js';
+import { checkoutCommit } from '../src/git/checkout.js';
 import { lfsObjectPath } from '../src/git/lfs.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 import { getSaveRequestStatus, PlanChangedError, saveCartPlan } from '../src/save.js';
@@ -504,6 +505,55 @@ describe('P3: saveCartPlan, journal, and CLI --plan', () => {
       assert.ok(readAppliedRecords(repo)[appliedRecordKey(item)]);
       assert.equal(fs.readFileSync(path.join(repo, 'clip1.bin'), 'utf8'), 'user-edited-bytes');
       assert.equal(resolveCommit(repo, 'HEAD'), baseSha);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('syncs .videoflow/sources.json into the working tree so checkout and follow-up Save succeed', async () => {
+    const repo = makeTempRepo();
+    try {
+      const v1 = addLfsCommit(repo, 'clip1.bin', 'v1-bytes', 'v1');
+      const v2 = addLfsCommit(repo, 'clip1.bin', 'v2-bytes', 'v2');
+      const ws = computeWorkspaceId(repo);
+
+      const plan1 = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [{ sourceSha: v1.sha, sourcePath: 'clip1.bin', oid: v1.oid }],
+      });
+      const saved1 = await saveCartPlan(repo, {
+        requestId: randomUUID(),
+        message: 'save v1',
+        plan: plan1,
+        planHash: plan1.planHash,
+      });
+      assert.equal(saved1.status, 'saved');
+      assert.equal(saved1.warning, undefined);
+
+      // (a) clean tracked working tree
+      assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=no']), '');
+      // (b) disk file equals HEAD:.videoflow/sources.json
+      const diskBytes = fs.readFileSync(path.join(repo, '.videoflow/sources.json'));
+      const headBytes = execFileSync('git', ['show', 'HEAD:.videoflow/sources.json'], { cwd: repo });
+      assert.deepEqual(diskBytes, headBytes);
+
+      // (d) second cart Save on top still passes (no SOURCES_PATH_CONFLICT)
+      const plan2 = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [{ sourceSha: v2.sha, sourcePath: 'clip1.bin', oid: v2.oid }],
+      });
+      const saved2 = await saveCartPlan(repo, {
+        requestId: randomUUID(),
+        message: 'save v2',
+        plan: plan2,
+        planHash: plan2.planHash,
+      });
+      assert.equal(saved2.status, 'no_change');
+      assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=no']), '');
+
+      // (c) checkoutCommit to parent commit succeeds
+      const co = await checkoutCommit(repo, { sha: saved1.parent! });
+      assert.equal(co.headSha, saved1.parent);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

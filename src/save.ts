@@ -26,7 +26,7 @@ export interface SaveResult {
   ref?: string;
   targets?: string[];
   replayed?: boolean;
-  warning?: 'INDEX_SYNC_FAILED';
+  warning?: 'INDEX_SYNC_FAILED' | 'WORKTREE_SYNC_FAILED';
   hint?: string;
 }
 
@@ -714,6 +714,31 @@ export async function saveCartPlan(
         manifest.items.map((i) => i.sourceSha),
         opts.env,
       );
+
+      // 8c. Sync .videoflow/sources.json into the working tree so checkout sees a clean tree
+      try {
+        const manifestAbs = path.join(repoDir, SOURCES_MANIFEST_PATH);
+        fs.mkdirSync(path.dirname(manifestAbs), { recursive: true });
+        const manifestTmp = `${manifestAbs}.vf-${randomBytes(6).toString('hex')}.tmp`;
+        const fd = fs.openSync(manifestTmp, 'wx', 0o644);
+        try {
+          fs.writeFileSync(fd, manifestJson, 'utf8');
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.renameSync(manifestTmp, manifestAbs);
+      } catch {
+        return {
+          status: 'saved',
+          sha: candidateSha,
+          parent: currentHead,
+          ref: currentRef,
+          targets,
+          warning: 'WORKTREE_SYNC_FAILED',
+          hint: `Run: git checkout HEAD -- ${SOURCES_MANIFEST_PATH}`,
+        };
+      }
 
       // 9. Index sync
       const syncPaths = [...changedTargets, SOURCES_MANIFEST_PATH];
