@@ -91,7 +91,17 @@ describe('v0.5.7 A6/A7: cutPointer updates and AMBIGUOUS_TARGET blocking', () =>
           cutPointer: '/cuts/0',
         },
       ]);
-      assert.ok(applied.schemaStatus === 'verified' || applied.schemaStatus === 'unverified');
+      // Without python jsonschema / OPENMONTAGE_DIR, schemaStatus must explicitly report 'unverified'
+      assert.equal(applied.schemaStatus, 'unverified');
+      const noCut = applyPickRemix(repoDir, applied.sha, [
+        {
+          sourceRef: s1.sha,
+          sourcePath: 'assets/new.mp4',
+          mode: 'import',
+          targetPath: 'assets/imports/new2.mp4',
+        },
+      ]);
+      assert.equal(noCut.schemaStatus, 'unverified');
       const updated = JSON.parse(
         fs.readFileSync(path.join(repoDir, 'edit_decisions.json'), 'utf8'),
       ) as { cuts: Array<{ source: string }> };
