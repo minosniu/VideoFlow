@@ -9,15 +9,15 @@ import { readCommitSummaries } from '../git/snapshots.js';
 import { projectStateDir } from '../state/paths.js';
 import { readGeneration } from '../state/store.js';
 import { parseByteRange } from '../gui/range.js';
-import { loadDerivedSnapshots } from '../index/store.js';
 import { listAssets } from '../relations/query.js';
+import { buildSnapshotGraph, showAssetHistory, showSnapshot } from '../relations/show.js';
 import {
   buildReleaseGraph,
   formatReleaseGraphMermaid,
   resolveCurrentView,
 } from '../relations/release-graph.js';
+import { applyPickRemix, planPickRemix, type PickSelection } from '../remix/pick-plan.js';
 import { applyRemix, confirmRemix, planRemix, traceRemixSource, type RemixIntent, type RemixPlan } from '../remix/index.js';
-import { startAttempt } from '../workspaces/attempt.js';
 import { readActiveWorkspace, SwitchCommittedLogError, switchToRelease, switchWorkspace } from '../workspaces/switch.js';
 
 export interface LocalServerOptions {
@@ -89,9 +89,22 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         sendJson(res, 200, { ok: true, projectId, host: '127.0.0.1' });
         return;
       }
+      if (req.method === 'GET' && url.pathname === '/api/show') {
+        const ref = url.searchParams.get('ref') ?? 'HEAD';
+        sendJson(res, 200, showSnapshot(repoDir, ref, env));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/asset-history') {
+        const asset = url.searchParams.get('asset') ?? '';
+        sendJson(res, 200, showAssetHistory(repoDir, asset, env));
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/graph') {
+        sendJson(res, 200, buildSnapshotGraph(repoDir, env));
+        return;
+      }
       if (req.method === 'GET' && url.pathname === '/api/snapshots') {
-        const graph = loadDerivedSnapshots({ homeDir, repoDir, projectId, env });
-        sendJson(res, 200, graph);
+        sendJson(res, 200, buildSnapshotGraph(repoDir, env));
         return;
       }
       if (req.method === 'GET' && url.pathname === '/api/releases/graph') {
@@ -305,25 +318,19 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/attempt') {
-        const body = (await readJsonBody(req)) as { attemptId: string; from: string; taskId?: string };
-        sendJson(
-          res,
-          200,
-          startAttempt({
-            homeDir,
-            repoDir,
-            projectId,
-            attemptId: body.attemptId,
-            from: body.from,
-            taskId: body.taskId ?? body.attemptId,
-            env,
-          }),
-        );
+        sendJson(res, 410, {
+          error: 'GONE: /api/attempt was removed in v0.5.7; use /api/show, /api/asset-history, /api/graph.',
+        });
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/plan') {
-        const intent = (await readJsonBody(req)) as RemixIntent;
-        sendJson(res, 200, planRemix({ repoDir, homeDir, intent, env }));
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        if (Array.isArray(body.selections) && body.format === undefined) {
+          const baseRef = String(body.baseRef ?? 'HEAD');
+          sendJson(res, 200, planPickRemix(repoDir, baseRef, body.selections as PickSelection[], env));
+          return;
+        }
+        sendJson(res, 200, planRemix({ repoDir, homeDir, intent: body as unknown as RemixIntent, env }));
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/confirm') {
@@ -366,8 +373,23 @@ export function startLocalServer(options: LocalServerOptions): Promise<RunningLo
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/remix/apply') {
-        const body = (await readJsonBody(req)) as { plan: RemixPlan; requestId: string };
-        sendJson(res, 200, applyRemix({ homeDir, repoDir, plan: body.plan, requestId: body.requestId, env }));
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        if (Array.isArray(body.selections) && body.format === undefined) {
+          const baseRef = String(body.baseRef ?? 'HEAD');
+          const expectedPlanDigest =
+            typeof body.expectedPlanDigest === 'string' ? body.expectedPlanDigest : undefined;
+          sendJson(
+            res,
+            200,
+            applyPickRemix(repoDir, baseRef, body.selections as PickSelection[], {
+              ...(expectedPlanDigest ? { expectedPlanDigest } : {}),
+              env,
+            }),
+          );
+          return;
+        }
+        const legacy = body as unknown as { plan: RemixPlan; requestId: string };
+        sendJson(res, 200, applyRemix({ homeDir, repoDir, plan: legacy.plan, requestId: legacy.requestId, env }));
         return;
       }
       if (req.method === 'GET' && (url.pathname === '/gui/release-popover.js' || url.pathname === '/gui/vendor/mermaid.min.js')) {

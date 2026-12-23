@@ -14,17 +14,13 @@ OUT="$(mktemp -d "${TMPDIR:-/tmp}/vf-v050-verify.XXXXXX")"
 echo "==> 0/3 Building CLI and tests"
 (cd "$ROOT" && npm run build && npx tsc -p tsconfig.test.json)
 
-echo "==> 1/3 Checking v0.4.3 release chain (C2 startSha + ancestry)"
-bash "$ROOT/scripts/acceptance/v043-verify.sh" "$REPO" "$OUT/v043"
-
-echo "==> 2/3 Checking V1 read-only acceptance (AC-F1)"
+echo "==> 1/2 Checking V1 read-only acceptance (AC-F1)"
 bash "$ROOT/scripts/acceptance/v5-readonly.sh" "$REPO" V1 "$OUT/v5-newroot" >/dev/null
 echo "v5-readonly (V1): PASS"
 
-echo "==> 3/3 Running v0.5.0 unit/integration suite"
+echo "==> 2/2 Running v0.5.0 unit/integration suite"
 node --test \
   "$ROOT/dist-test/test/v050-identity.test.js" \
-  "$ROOT/dist-test/test/v050-index-switch.test.js" \
   "$ROOT/dist-test/test/v050-remix.test.js" \
   "$ROOT/dist-test/test/v050-serve.test.js"
 

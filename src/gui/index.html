@@ -80,24 +80,7 @@
   <section id="remix">
     <h2>Remix Grid</h2>
     <div class="controls">
-      <label>Base Release
-        <select id="sel-base" onchange="onIntentChange()"></select>
-      </label>
-      <label>Shot 1 (scene-01)
-        <select id="sel-shot1" onchange="onIntentChange()"></select>
-      </label>
-      <label>Shot 2 (scene-02)
-        <select id="sel-shot2" onchange="onIntentChange()"></select>
-      </label>
-      <label>Shot 3 (scene-03)
-        <select id="sel-shot3" onchange="onIntentChange()"></select>
-      </label>
-      <label>Narration
-        <select id="sel-narration" onchange="onIntentChange()"></select>
-      </label>
-      <label>Music
-        <select id="sel-music" onchange="onIntentChange()"></select>
-      </label>
+      <p class="meta">Replaced in v0.5.7 by the <strong>Snapshot Explorer</strong> panel below (supports arbitrary paths, <code>import</code>/<code>replace</code> modes, explicit <code>cutPointer</code>, preview, and apply).</p>
     </div>
     <p class="meta">Plan ID: <code id="plan-id">-</code> | Digest: <code id="plan-digest">-</code> | Duration: <span id="duration-summary">-</span></p>
     <div id="remix-grid"></div>
@@ -154,8 +137,7 @@
         }
       } else if (id === 'remix') {
         if (!remixInitialized) {
-          await initRemixControls();
-        }
+          }
         await refreshPlan();
       }
     }
@@ -163,57 +145,6 @@
     function fillSelect(id, options, selected) {
       const el = document.getElementById(id);
       el.innerHTML = options.map(o => `<option value="${o}" ${o === selected ? 'selected' : ''}>${o}</option>`).join('');
-    }
-
-    async function initRemixControls() {
-      try {
-        const res = await fetch('/api/snapshots');
-        const data = await res.json();
-        const snaps = Array.isArray(data.snapshots) ? data.snapshots : [];
-        const relSet = new Set();
-        for (const s of snaps) {
-          for (const r of (s.releases || [])) {
-            if (/^V[1-9][0-9]*$/.test(r)) relSet.add(r);
-          }
-        }
-        if (data.projectId) detectedProjectId = data.projectId;
-        availableReleases = Array.from(relSet).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-      } catch {
-        availableReleases = [];
-      }
-      const opts = availableReleases.length > 0 ? availableReleases : ['HEAD'];
-      const latest = opts[opts.length - 1];
-      const pick = (name) => opts.includes(name) ? name : latest;
-      fillSelect('sel-base', opts, latest);
-      fillSelect('sel-shot1', opts, latest);
-      fillSelect('sel-shot2', opts, pick('V2'));
-      fillSelect('sel-shot3', opts, pick('V3'));
-      fillSelect('sel-narration', opts, pick('V1'));
-      fillSelect('sel-music', opts, latest);
-      lastIntent = buildIntent();
-      remixInitialized = true;
-    }
-
-    function buildIntent() {
-      const baseRef = document.getElementById('sel-base').value || 'HEAD';
-      return {
-        format: 1,
-        projectId: detectedProjectId,
-        baseRef,
-        selections: [
-          { kind: 'shotClip', target: 'scene-01', sourceRef: document.getElementById('sel-shot1').value || baseRef, sourceSelector: { ordinal: 1 } },
-          { kind: 'shotClip', target: 'scene-02', sourceRef: document.getElementById('sel-shot2').value || baseRef, sourceSelector: { ordinal: 2 } },
-          { kind: 'shotClip', target: 'scene-03', sourceRef: document.getElementById('sel-shot3').value || baseRef, sourceSelector: { ordinal: 3 } },
-          { kind: 'fullNarration', target: 'narration', sourceRef: document.getElementById('sel-narration').value || baseRef },
-          { kind: 'music', target: 'music', sourceRef: document.getElementById('sel-music').value || baseRef },
-        ],
-      };
-    }
-
-    async function onIntentChange() {
-      lastConfirmedPlanId = null;
-      lastIntent = buildIntent();
-      await refreshPlan();
     }
 
     function mediaEl(path, sha) {
@@ -275,8 +206,8 @@
     }
 
     async function refreshPlan() {
+      return;
       if (!remixInitialized) {
-        await initRemixControls();
       }
       lastIntent = buildIntent();
       document.getElementById('status-box').textContent = 'Planning...';
@@ -731,6 +662,123 @@
         refreshReleaseGraph();
       }
     });
+  </script>
+
+  <!-- v0.5.7 Multi-View Panel: Snapshot Browser, Asset History, Pick List, Graph -->
+  <section id="vf-v057-panel" style="margin:16px;padding:16px;border:1px solid #334155;border-radius:8px;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;">
+    <h2 style="margin:0 0 12px;font-size:16px;">v0.5.7 Snapshot Explorer</h2>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+      <input id="vf-v057-ref" type="text" value="HEAD" placeholder="ref (HEAD / SHA / tag)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
+      <button id="vf-v057-load-show" type="button" style="padding:6px 12px;border-radius:4px;background:#2563eb;color:#fff;border:0;cursor:pointer;">Load Snapshot</button>
+      <input id="vf-v057-asset" type="text" placeholder="asset path (e.g. assets/a.mp4)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
+      <select id="vf-v057-mode" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;">
+        <option value="import">import</option>
+        <option value="replace">replace</option>
+      </select>
+      <input id="vf-v057-target" type="text" placeholder="targetPath (optional)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
+      <input id="vf-v057-cut" type="text" placeholder="cutPointer (e.g. /cuts/0)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
+      <button id="vf-v057-load-history" type="button" style="padding:6px 12px;border-radius:4px;background:#0d9488;color:#fff;border:0;cursor:pointer;">Asset History</button>
+      <button id="vf-v057-load-graph" type="button" style="padding:6px 12px;border-radius:4px;background:#7c3aed;color:#fff;border:0;cursor:pointer;">Load Graph</button>
+      <button id="vf-v057-preview-picks" type="button" style="padding:6px 12px;border-radius:4px;background:#d97706;color:#fff;border:0;cursor:pointer;">Preview Picks</button>
+      <button id="vf-v057-apply-picks" type="button" style="padding:6px 12px;border-radius:4px;background:#16a34a;color:#fff;border:0;cursor:pointer;">Apply Picks</button>
+    </div>
+    <div id="vf-v057-output" style="font-size:12px;background:#020617;padding:12px;border-radius:6px;max-height:320px;overflow:auto;">Ready.</div>
+    <div id="vf-v057-picks" style="margin-top:8px;font-size:12px;color:#94a3b8;">Pick list: empty</div>
+  </section>
+  <script>
+    (() => {
+      const out = document.getElementById('vf-v057-output');
+      const picksEl = document.getElementById('vf-v057-picks');
+      const picks = [];
+      let lastPlanDigest = null;
+      const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      window.__vfAddPick = (item) => {
+        const modeEl = document.getElementById('vf-v057-mode');
+        const targetEl = document.getElementById('vf-v057-target');
+        const cutEl = document.getElementById('vf-v057-cut');
+        const entry = {
+          sourceRef: item.sourceRef,
+          sourcePath: item.sourcePath,
+          mode: (modeEl && modeEl.value) || item.mode || 'import',
+          targetPath: (targetEl && targetEl.value.trim()) || item.targetPath || item.sourcePath,
+        };
+        if (cutEl && cutEl.value.trim()) {
+          entry.cutPointer = cutEl.value.trim();
+        }
+        picks.push(entry);
+        lastPlanDigest = null;
+        picksEl.innerHTML = `<strong>Pick list (${picks.length}):</strong> ` + picks.map((p) => `<span style="display:inline-block;margin:2px 4px;padding:2px 6px;border-radius:4px;background:#1e293b;">${esc(p.sourceRef)}:${esc(p.sourcePath)} → ${esc(p.targetPath)} (${esc(p.mode)}${p.cutPointer ? `, ${esc(p.cutPointer)}` : ''})</span>`).join('');
+      };
+      document.getElementById('vf-v057-load-show').addEventListener('click', async () => {
+        const ref = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
+        const res = await fetch(`/api/show?ref=${encodeURIComponent(ref)}`);
+        const data = await res.json();
+        const sources = (data.directSources || []).map((s) =>
+          `<tr><td>${esc(s.path)}</td><td><strong>${esc(s.kind)}</strong></td><td>${esc(s.sourceSha ? s.sourceSha.slice(0, 7) : s.runRef || '—')}</td><td><button type="button" onclick="window.__vfAddPick({sourceRef:'${esc(data.sha)}',sourcePath:'${esc(s.path)}',mode:'import',targetPath:'${esc(s.path)}'})">Pick</button></td></tr>`
+        ).join('');
+        out.innerHTML = `<div><strong>Snapshot:</strong> ${esc((data.sha || '').slice(0, 12))} &nbsp;|&nbsp; <strong>Parents:</strong> ${esc((data.parents || []).map((p) => p.slice(0, 7)).join(', ') || 'root')} &nbsp;|&nbsp; <strong>Assets:</strong> ${(data.allAssets || []).length}</div>`
+          + `<table style="width:100%;margin-top:8px;border-collapse:collapse;text-align:left;"><thead><tr><th>Path</th><th>Source</th><th>Ref</th><th></th></tr></thead><tbody>${sources}</tbody></table>`;
+      });
+      document.getElementById('vf-v057-load-history').addEventListener('click', async () => {
+        const asset = document.getElementById('vf-v057-asset').value.trim();
+        const res = await fetch(`/api/asset-history?asset=${encodeURIComponent(asset)}`);
+        const data = await res.json();
+        const rows = (data.rows || []).map((r) =>
+          `<tr><td>${esc(r.snapshotSha ? r.snapshotSha.slice(0, 7) : '')}</td><td>${esc(r.grouping)}</td><td>${esc(r.sourceKind)}</td><td>${esc((r.refs || []).join(', '))}</td></tr>`
+        ).join('');
+        const cov = data.coverage || {};
+        out.innerHTML = `<div><strong>Asset:</strong> ${esc(data.asset)} &nbsp;|&nbsp; <strong>Coverage:</strong> ${(cov.refsScanned || []).length} refs, shallow=${esc(cov.shallow)}, missing=${esc(cov.missingObjects ?? 0)}</div>`
+          + `<table style="width:100%;margin-top:8px;border-collapse:collapse;text-align:left;"><thead><tr><th>Snapshot</th><th>Group</th><th>Source</th><th>Tags</th></tr></thead><tbody>${rows}</tbody></table>`;
+      });
+      document.getElementById('vf-v057-load-graph').addEventListener('click', async () => {
+        const res = await fetch('/api/graph');
+        const data = await res.json();
+        const nodesList = data.nodes || [];
+        const edgesList = data.edges || [];
+        const pos = new Map();
+        nodesList.forEach((n, i) => pos.set(n.sha, { x: 60 + i * 110, y: 60 }));
+        const width = Math.max(320, 120 + nodesList.length * 110);
+        const svgEdges = edgesList.map((e) => {
+          const a = pos.get(e.from);
+          const b = pos.get(e.to);
+          if (!a || !b) return '';
+          const dash = e.kind === 'pick' ? 'stroke-dasharray="5,4" stroke="#f59e0b"' : 'stroke="#64748b"';
+          return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke-width="2" ${dash} />`;
+        }).join('');
+        const svgNodes = nodesList.map((n) => {
+          const p = pos.get(n.sha);
+          return `<g><rect x="${p.x - 38}" y="${p.y - 18}" width="76" height="36" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5" /><text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="#f8fafc" font-size="11">${esc(n.shortSha)}</text></g>`;
+        }).join('');
+        const nodes = nodesList.map((n) => `<li><strong>${esc(n.shortSha)}</strong> ${esc(n.subject)} ${n.tags && n.tags.length ? `[${esc(n.tags.join(', '))}]` : ''}</li>`).join('');
+        const edges = edgesList.map((e) => `<li>${esc(e.from.slice(0, 7))} → ${esc(e.to.slice(0, 7))} <em>(${esc(e.kind)}${e.path ? `: ${esc(e.path)}` : ''})</em></li>`).join('');
+        out.innerHTML = `<svg width="${width}" height="120" style="background:#0f172a;border-radius:6px;margin-bottom:8px;display:block;">${svgEdges}${svgNodes}</svg>`
+          + `<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><strong>Nodes (${nodesList.length})</strong><ul>${nodes}</ul></div><div><strong>Edges (${edgesList.length})</strong><ul>${edges}</ul></div></div>`;
+      });
+      document.getElementById('vf-v057-preview-picks').addEventListener('click', async () => {
+        const baseRef = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
+        const res = await fetch('/api/remix/plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ baseRef, selections: picks }),
+        });
+        const data = await res.json();
+        lastPlanDigest = data.planDigest || null;
+        out.innerHTML = `<div><strong>Preview (replaced=${picks.length}, kept=${(data.keptPaths || []).length})</strong></div>` +
+          `<div style="margin-top:6px;">${esc((data.conflicts || []).join(' | ') || 'No conflicts')}</div>`;
+      });
+      document.getElementById('vf-v057-apply-picks').addEventListener('click', async () => {
+        const baseRef = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
+        const payload = { baseRef, selections: picks };
+        if (lastPlanDigest) payload.expectedPlanDigest = lastPlanDigest;
+        const res = await fetch('/api/remix/apply', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        out.innerHTML = `<div><strong>Apply result:</strong> ${esc(data.sha || data.error || 'done')}</div>`;
+      });
+    })();
   </script>
 </body>
 </html>

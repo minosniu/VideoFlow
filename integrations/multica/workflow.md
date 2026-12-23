@@ -2,6 +2,14 @@
 
 The Multica project stays on the Default workflow. Do not add custom columns.
 
+## v0.5.7 Snapshot Workflow
+
+- Use `vf save --repo <project> --paths <a,b> [--message <msg>] [--json]` to selectively commit snapshots on any branch.
+- Use `vf show [ref]`, `vf show --asset <path>`, and `vf show graph` for read-only browsing.
+- Use `vf publish <tag> --repo <project> --project-id <id> --at <sha> --final-path <rel> --final-digest <sha256> --approval-ref <ref> --authorizer <who>` to publish annotated tags bound to full SHA and final digest.
+- Use `vf clone <url> <dir>` to clone with tags and `refs/videoflow/*`.
+- Legacy commands (`attempt`, `attempts`, `change`, `rework`, `archive`, `pipeline`, `index`, `impact`, `remix evidence-import`) exit with `VALIDATION` (4).
+
 Handoff order for one Issue:
 
 1. Engineering initializes the project and stores `videoflow/authorizations/<id>.json`.
