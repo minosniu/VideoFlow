@@ -282,6 +282,7 @@ export function applyPickRemix(
       },
       mode: item.selection.mode,
       adoptCut: item.selection.adoptCut ?? false,
+      schemaStatus,
       createdAt: new Date().toISOString(),
     });
     pickRecords.push(pickRec);

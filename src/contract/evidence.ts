@@ -27,6 +27,7 @@ export interface PickRecord {
   };
   mode: 'import' | 'replace';
   adoptCut: boolean;
+  schemaStatus?: 'verified' | 'unverified' | 'not_applicable';
   createdAt?: string;
 }
 
@@ -115,6 +116,11 @@ export function validatePickRecord(value: unknown): PickRecord {
     throw new Error('pick.adoptCut must be a boolean');
   }
   const createdAt = optString(rec, 'createdAt', 'pick');
+  const schemaStatusRaw = optString(rec, 'schemaStatus', 'pick');
+  const schemaStatus =
+    schemaStatusRaw === 'verified' || schemaStatusRaw === 'unverified' || schemaStatusRaw === 'not_applicable'
+      ? schemaStatusRaw
+      : undefined;
 
   const out: PickRecord = {
     format: PICK_RECORD_FORMAT,
@@ -132,6 +138,7 @@ export function validatePickRecord(value: unknown): PickRecord {
     },
     mode,
     adoptCut: rec.adoptCut,
+    ...(schemaStatus !== undefined ? { schemaStatus } : {}),
     ...(createdAt !== undefined ? { createdAt } : {}),
   };
   return redactValue(out) as PickRecord;
