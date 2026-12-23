@@ -558,8 +558,29 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
           'VALIDATION',
         );
       }
-      const wantsJson = argv.includes('--json');
       const cutPointer = `/cuts/${cutNum - 1}`;
+      const repoIdx = argv.indexOf('--repo');
+      if (repoIdx >= 0 && argv[repoIdx + 1]) {
+        const repoDir = path.resolve(argv[repoIdx + 1]!);
+        const edPath = path.join(repoDir, 'edit_decisions.json');
+        if (!fs.existsSync(edPath)) {
+          throw new VideoFlowError(
+            `BLOCKED EDIT_DECISIONS_MISSING: ${edPath} not found`,
+            EXIT_CODE.BLOCKED,
+            'BLOCKED',
+          );
+        }
+        const ed = JSON.parse(fs.readFileSync(edPath, 'utf8')) as { cuts?: unknown[] };
+        const cutsLen = Array.isArray(ed.cuts) ? ed.cuts.length : 0;
+        if (cutNum > cutsLen) {
+          throw new VideoFlowError(
+            `BLOCKED CUT_OUT_OF_RANGE: --cut ${cutNum} exceeds edit_decisions.cuts length (${cutsLen})`,
+            EXIT_CODE.BLOCKED,
+            'BLOCKED',
+          );
+        }
+      }
+      const wantsJson = argv.includes('--json');
       return {
         exitCode: 0,
         stdout: wantsJson ? printJson({ explicitCut: true, cut: cutNum, cutPointer }) : `${cutPointer}\n`,

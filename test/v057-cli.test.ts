@@ -155,7 +155,7 @@ describe('v0.5.7 A2: CLI vf save / show / show --ref / show --asset / show graph
     }
   });
 
-  it('vf remix pick --cut N maps explicit 1-based cut to JSON Pointer and rejects invalid N', () => {
+  it('vf remix pick --cut N maps explicit 1-based cut to JSON Pointer and rejects invalid/out-of-range N', () => {
     const ok = spawnSync('node', [CLI_BIN, 'remix', 'pick', '--cut', '2', '--json'], { encoding: 'utf8' });
     assert.equal(ok.status, 0);
     const parsed = JSON.parse(ok.stdout) as { explicitCut: boolean; cut: number; cutPointer: string };
@@ -165,5 +165,25 @@ describe('v0.5.7 A2: CLI vf save / show / show --ref / show --asset / show graph
 
     const bad = spawnSync('node', [CLI_BIN, 'remix', 'pick', '--cut', '0'], { encoding: 'utf8' });
     assert.equal(bad.status, 4);
+
+    const repoDir = initTempGitRepo();
+    try {
+      fs.writeFileSync(
+        path.join(repoDir, 'edit_decisions.json'),
+        JSON.stringify({ cuts: [{ source: 'a.mp4' }, { source: 'b.mp4' }] }),
+        'utf8',
+      );
+      const inRange = spawnSync('node', [CLI_BIN, 'remix', 'pick', '--repo', repoDir, '--cut', '2', '--json'], {
+        encoding: 'utf8',
+      });
+      assert.equal(inRange.status, 0);
+      const oor = spawnSync('node', [CLI_BIN, 'remix', 'pick', '--repo', repoDir, '--cut', '99'], {
+        encoding: 'utf8',
+      });
+      assert.equal(oor.status, 28);
+      assert.match(oor.stderr, /CUT_OUT_OF_RANGE/);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
   });
 });
