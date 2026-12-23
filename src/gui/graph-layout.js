@@ -461,3 +461,143 @@ export function layoutGraph(snapshots, options = {}) {
     headIndex,
   };
 }
+
+/**
+ * Greedy interval-based lane allocator for dashed reuse edges drawn in a
+ * corridor to the left of the commit lanes.
+ *
+ * @param {Map<string, number> | Record<string, number>} rowsIndexBySha
+ * @param {Array<{ from: string, to: string, dangling?: boolean }>} edges
+ * @returns {{ corridorLanes: number, paths: Array<{ fromRow: number, toRow: number, corridorLane: number, edgeKey: string, dangling: boolean }> }}
+ */
+export function layoutReuseCorridor(rowsIndexBySha, edges) {
+  const getRow = (sha) =>
+    rowsIndexBySha instanceof Map ? rowsIndexBySha.get(sha) : rowsIndexBySha?.[sha];
+
+  /** @type {Array<{ fromRow: number, toRow: number, minRow: number, maxRow: number, edgeKey: string, dangling: boolean }>} */
+  const items = [];
+  for (const e of edges ?? []) {
+    const toRow = getRow(e.to);
+    if (typeof toRow !== 'number') continue;
+    const dangling = Boolean(e.dangling);
+    const fromRow = dangling ? toRow : getRow(e.from);
+    if (typeof fromRow !== 'number') continue;
+    if (!dangling && fromRow === toRow) continue;
+    const minRow = Math.min(fromRow, toRow);
+    const maxRow = Math.max(fromRow, toRow);
+    const edgeKey = `${e.from}->${e.to}${dangling ? ':dangling' : ''}`;
+    items.push({ fromRow, toRow, minRow, maxRow, edgeKey, dangling });
+  }
+
+  // Sort by start row ascending, then span length ascending for tighter packing.
+  items.sort((a, b) => {
+    if (a.minRow !== b.minRow) return a.minRow - b.minRow;
+    const spanA = a.maxRow - a.minRow;
+    const spanB = b.maxRow - b.minRow;
+    if (spanA !== spanB) return spanA - spanB;
+    return a.edgeKey < b.edgeKey ? -1 : a.edgeKey > b.edgeKey ? 1 : 0;
+  });
+
+  /** @type {Array<Array<{ minRow: number, maxRow: number }>>} */
+  const laneIntervals = [];
+  /** @type {Array<{ fromRow: number, toRow: number, corridorLane: number, edgeKey: string, dangling: boolean }>} */
+  const paths = [];
+
+  for (const item of items) {
+    let assigned = -1;
+    for (let l = 0; l < laneIntervals.length; l++) {
+      const overlaps = laneIntervals[l].some(
+        (iv) => item.minRow <= iv.maxRow && item.maxRow >= iv.minRow,
+      );
+      if (!overlaps) {
+        assigned = l;
+        break;
+      }
+    }
+    if (assigned === -1) {
+      assigned = laneIntervals.length;
+      laneIntervals.push([]);
+    }
+    laneIntervals[assigned].push({ minRow: item.minRow, maxRow: item.maxRow });
+    paths.push({
+      fromRow: item.fromRow,
+      toRow: item.toRow,
+      corridorLane: assigned,
+      edgeKey: item.edgeKey,
+      dangling: item.dangling,
+    });
+  }
+
+  return { corridorLanes: laneIntervals.length, paths };
+}
+
+/**
+ * Convert a ReleaseGraph into a pseudo-snapshot list ordered topologically
+ * (children first, natural node index as tie-break) so layoutGraph() can be
+ * reused unchanged for the release view.
+ *
+ * @param {{ nodes: Array<{ id: string, tag: string, sha: string }>, ancestryEdges: Array<{ from: string, to: string }> }} graph
+ * @returns {Array<{ sha: string, parents: string[] }>}
+ */
+export function releaseGraphToSnapshots(graph) {
+  const nodes = graph?.nodes ?? [];
+  const ancestryEdges = graph?.ancestryEdges ?? [];
+  const orderById = new Map();
+  /** @type {Map<string, string[]>} */
+  const parentsById = new Map();
+  /** @type {Map<string, string[]>} */
+  const childrenById = new Map();
+  /** @type {Map<string, number>} */
+  const outDegree = new Map(); // number of children not yet emitted
+
+  nodes.forEach((n, idx) => {
+    orderById.set(n.id, idx);
+    parentsById.set(n.id, []);
+    childrenById.set(n.id, []);
+    outDegree.set(n.id, 0);
+  });
+
+  for (const e of ancestryEdges) {
+    if (!parentsById.has(e.to) || !childrenById.has(e.from)) continue;
+    parentsById.get(e.to).push(e.from);
+    childrenById.get(e.from).push(e.to);
+    outDegree.set(e.from, (outDegree.get(e.from) ?? 0) + 1);
+  }
+
+  // Children first: nodes with outDegree === 0 are ready.
+  const ready = nodes
+    .filter((n) => (outDegree.get(n.id) ?? 0) === 0)
+    .map((n) => n.id);
+  const sortReady = () => ready.sort((a, b) => (orderById.get(b) ?? 0) - (orderById.get(a) ?? 0));
+  sortReady();
+
+  /** @type {Array<{ sha: string, parents: string[] }>} */
+  const result = [];
+  const emitted = new Set();
+  while (ready.length > 0) {
+    const id = ready.shift();
+    if (emitted.has(id)) continue;
+    emitted.add(id);
+    const parents = [...(parentsById.get(id) ?? [])].sort(
+      (a, b) => (orderById.get(a) ?? 0) - (orderById.get(b) ?? 0),
+    );
+    result.push({ sha: id, parents });
+    for (const p of parents) {
+      const nextDeg = (outDegree.get(p) ?? 0) - 1;
+      outDegree.set(p, nextDeg);
+      if (nextDeg <= 0 && !emitted.has(p)) {
+        ready.push(p);
+      }
+    }
+    sortReady();
+  }
+
+  // Fallback for any disconnected/cyclic nodes
+  for (const n of nodes) {
+    if (!emitted.has(n.id)) {
+      result.push({ sha: n.id, parents: parentsById.get(n.id) ?? [] });
+    }
+  }
+
+  return result;
+}

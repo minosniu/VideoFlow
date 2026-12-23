@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
+import { buildReleaseGraph, toMermaidReleaseGraph } from './git/relations.js';
 import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
 import { startServer } from './service/server.js';
 
-const VERSION = '0.5.10';
+const VERSION = '0.5.11';
 
 const HELP_TEXT = `VideoFlow v${VERSION}
 
@@ -15,6 +16,7 @@ Usage:
   vf serve --repo <dir> [--port <n>]
   vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
+  vf releases --repo <dir> [--mermaid|--json]
   vf --help
   vf --version
 `;
@@ -127,6 +129,34 @@ function parseSaveArgs(args: string[]): {
   };
 }
 
+function parseReleasesArgs(args: string[]): {
+  repo: string;
+  format: 'mermaid' | 'json';
+} {
+  let repo = '';
+  let mermaid = false;
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--repo' && i + 1 < args.length) {
+      repo = args[++i]!;
+    } else if (arg === '--mermaid') {
+      mermaid = true;
+    } else if (arg === '--json') {
+      json = true;
+    } else {
+      die(`Unknown flag for releases: ${arg}`, EXIT_CODE.VALIDATION);
+    }
+  }
+  if (!repo) {
+    die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
+  }
+  if (mermaid && json) {
+    die('--mermaid and --json are mutually exclusive.', EXIT_CODE.VALIDATION);
+  }
+  return { repo: path.resolve(repo), format: json ? 'json' : 'mermaid' };
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
@@ -175,6 +205,24 @@ async function main(): Promise<void> {
       if (result.warning) {
         process.stderr.write(`${result.warning}: ${result.hint ?? ''}\n`);
       }
+    }
+    return;
+  }
+
+  if (cmd === 'releases') {
+    const parsed = parseReleasesArgs(rest);
+    const graph = buildReleaseGraph(parsed.repo);
+    for (const d of graph.diagnostics) {
+      const kv = Object.entries(d)
+        .filter(([k]) => k !== 'code')
+        .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+        .join(' ');
+      process.stderr.write(kv ? `${d.code} ${kv}\n` : `${d.code}\n`);
+    }
+    if (parsed.format === 'json') {
+      process.stdout.write(`${JSON.stringify(graph)}\n`);
+    } else if (graph.nodes.length > 0 || graph.diagnostics.every((d) => d.code !== 'TAG_LIGHTWEIGHT')) {
+      process.stdout.write(toMermaidReleaseGraph(graph));
     }
     return;
   }

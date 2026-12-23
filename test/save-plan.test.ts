@@ -80,7 +80,7 @@ describe('P3: saveCartPlan, journal, and CLI --plan', () => {
       assert.equal(resolveCommit(repo, 'HEAD'), res.sha);
       assert.equal(resolveCommit(repo, 'HEAD^'), oldHead);
       const changed = git(repo, ['diff', '--name-only', 'HEAD^', 'HEAD']).split(/\r?\n/).sort();
-      assert.deepEqual(changed, ['a.bin', 'b.bin']);
+      assert.deepEqual(changed, ['.videoflow/sources.json', 'a.bin', 'b.bin']);
 
       assert.equal(git(repo, ['diff', '--cached', '--name-only']), 'staged.txt');
       assert.equal(fs.readFileSync(path.join(repo, 'keep.txt'), 'utf8'), 'edited\n');
