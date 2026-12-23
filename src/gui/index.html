@@ -3,782 +3,219 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.6</title>
+  <title>VideoFlow v0.5.8</title>
   <style>
-    body { font-family: system-ui, sans-serif; margin: 1.5rem; }
-    nav { display: flex; gap: 0.75rem; margin-bottom: 1rem; flex-wrap: wrap; }
-    section { display: none; border: 1px solid #ddd; padding: 1rem; border-radius: 6px; }
-    section.active { display: block; }
-    pre { background: #f6f8fa; padding: 0.75rem; overflow: auto; }
-    table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
-    th, td { border: 1px solid #ddd; padding: 0.5rem; vertical-align: top; }
-    video, audio { max-width: 240px; display: block; margin-top: 0.25rem; }
-    .controls { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 0.75rem 0; padding: 0.75rem; background: #f6f8fa; border: 1px solid #ddd; border-radius: 4px; }
-    .controls label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 0.25rem; }
-    .decision { margin: 0.5rem 0; padding: 0.5rem; background: #fffbe6; border: 1px solid #ffe58f; border-radius: 4px; }
-    .error { color: #b00020; font-weight: 600; }
-    .meta { color: #555; font-size: 0.9rem; }
-    #release-status-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; padding: 0.6rem 0.75rem; margin-bottom: 0.75rem; background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; font-size: 0.9rem; }
-    #release-graph-wrap { position: relative; overflow: auto; min-height: 160px; border: 1px solid #eee; border-radius: 6px; padding: 0.75rem; background: #fff; }
-    #release-graph-svg g.node { cursor: pointer; }
-    #release-graph-svg g.node.vf-current rect,
-    #release-graph-svg g.node.vf-current polygon,
-    #release-graph-svg g.node.vf-current circle,
-    #release-graph-svg g.node.vf-current ellipse { stroke: #087660 !important; stroke-width: 4px !important; }
-    #release-popover-bridge { position: fixed; display: none; z-index: 999; background: transparent; }
-    #release-popover { position: fixed; display: none; z-index: 1000; width: 280px; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.14); padding: 0.75rem; font-size: 0.875rem; }
-    #release-popover.open { display: block; }
-    #release-popover-title { font-weight: 700; margin-bottom: 0.25rem; }
-    #release-popover-subject { color: #24292f; margin-bottom: 0.25rem; word-break: break-word; }
-    #release-popover-meta { color: #57606a; font-size: 0.8rem; margin-bottom: 0.4rem; }
-    #release-popover-hint { color: #087660; font-size: 0.8rem; margin-bottom: 0.5rem; }
-    #release-popover-error { color: #b00020; font-size: 0.8rem; margin-top: 0.4rem; }
-    #release-popover-action { width: 100%; padding: 0.45rem 0.6rem; border: 1px solid #087660; border-radius: 5px; background: #087660; color: #fff; cursor: pointer; font-weight: 600; }
-    #release-popover-action:disabled { background: #e5e7eb; border-color: #d1d5db; color: #6b7280; cursor: default; }
-    #release-diagnostics { margin-top: 0.75rem; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #111; color: #eee; font-size: 13px; }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-bottom: 1px solid #333; background: #181818; }
+    main { display: grid; grid-template-columns: 260px 1fr 320px; gap: 1px; background: #333; height: calc(100vh - 41px); }
+    section { background: #141414; overflow: auto; padding: 10px; }
+    h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #aaa; }
+    .row { padding: 6px 8px; border: 1px solid #262626; border-radius: 4px; margin-bottom: 6px; cursor: pointer; }
+    .row:hover, .row.active { border-color: #4f8cff; background: #1c2433; }
+    .meta { color: #888; font-size: 11px; font-family: ui-monospace, monospace; }
+    button { background: #262626; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 4px 8px; cursor: pointer; font-size: 12px; }
+    button:hover:not(:disabled) { border-color: #4f8cff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .primary { background: #2563eb; border-color: #2563eb; }
+    .badge { display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 10px; background: #333; color: #ccc; }
+    .badge.warn { background: #5c3b00; color: #ffd27a; }
+    .badge.err { background: #5c1919; color: #ff9c9c; }
+    video, audio, img { max-width: 100%; max-height: 220px; display: block; margin-top: 8px; background: #000; }
+    pre { background: #0d0d0d; border: 1px solid #2a2a2a; padding: 8px; overflow: auto; font-size: 11px; border-radius: 4px; }
+    .actions { display: flex; gap: 6px; margin: 8px 0; }
   </style>
 </head>
 <body>
-  <h1>VideoFlow v0.5.6</h1>
-  <nav>
-    <button onclick="show('snapshots')">Snapshot Tree</button>
-    <button onclick="show('releases')">Release Graph / 发布关系图</button>
-    <button onclick="show('assets')">Asset Relations</button>
-    <button onclick="show('remix')">Remix Grid</button>
-  </nav>
-  <section id="snapshots" class="active">
-    <h2>Snapshot Tree</h2>
-    <pre id="snapshots-out">Loading...</pre>
-  </section>
-  <section id="releases">
-    <h2>Release Graph / 发布关系图</h2>
-    <div id="release-status-bar">
-      <span id="release-status-text">加载中...</span>
-      <code id="release-status-sha"></code>
-      <code id="release-status-dir"></code>
-      <button id="release-copy-dir" style="display:none;" type="button">复制路径</button>
-    </div>
-    <div id="release-graph-wrap">
-      <div id="release-graph-empty" class="meta" style="display:none;">暂无有效发布</div>
-      <div id="release-graph-svg"></div>
-    </div>
-    <div id="release-diagnostics"></div>
-    <div id="release-popover-bridge"></div>
-    <div id="release-popover" role="dialog" aria-label="发布详情">
-      <div id="release-popover-title"></div>
-      <div id="release-popover-subject"></div>
-      <div id="release-popover-meta"></div>
-      <div id="release-popover-hint"></div>
-      <button id="release-popover-action" type="button">打开此发布</button>
-      <div id="release-popover-error"></div>
-    </div>
-  </section>
-  <section id="assets">
-    <h2>Asset Relations</h2>
-    <pre id="assets-out">Click to load</pre>
-  </section>
-  <section id="remix">
-    <h2>Remix Grid</h2>
-    <div class="controls">
-      <p class="meta">Replaced in v0.5.7 by the <strong>Snapshot Explorer</strong> panel below (supports arbitrary paths, <code>import</code>/<code>replace</code> modes, explicit <code>cutPointer</code>, preview, and apply).</p>
-    </div>
-    <p class="meta">Plan ID: <code id="plan-id">-</code> | Digest: <code id="plan-digest">-</code> | Duration: <span id="duration-summary">-</span></p>
-    <div id="remix-grid"></div>
-    <div id="decisions-box"></div>
-    <div id="status-box" class="meta"></div>
-    <div id="error-box" class="error"></div>
-    <div style="margin-top:0.75rem; display:flex; gap:0.5rem;">
-      <button id="plan-btn" onclick="refreshPlan()">Refresh Plan</button>
-      <button id="confirm-btn" disabled onclick="confirmPlan()">Confirm Remix</button>
-      <button id="execute-btn" disabled onclick="executePlan()">Execute Remix</button>
-    </div>
-  </section>
-  <script>
-    let currentPlan = null;
-    let lastConfirmedPlanId = null;
-    let resolutions = {};
-    let lastIntent = null;
-    let detectedProjectId = 'project';
-    let availableReleases = [];
-    let remixInitialized = false;
-
-    async function show(id) {
-      document.querySelectorAll('section').forEach(s => s.classList.remove('active'));
-      document.getElementById(id).classList.add('active');
-      if (id === 'snapshots') {
-        const res = await fetch('/api/snapshots');
-        document.getElementById('snapshots-out').textContent = JSON.stringify(await res.json(), null, 2);
-      } else if (id === 'releases') {
-        if (window.__vfRefreshReleaseGraph) {
-          await window.__vfRefreshReleaseGraph();
-        }
-      } else if (id === 'assets') {
-        const out = document.getElementById('assets-out');
-        out.textContent = '';
-        let atRef = 'HEAD';
-        const graphState = window.__vfReleaseGraphState;
-        if (
-          graphState &&
-          graphState.active &&
-          graphState.current &&
-          (graphState.current.kind === 'release' ||
-            graphState.current.kind === 'snapshot' ||
-            graphState.current.kind === 'stale-release')
-        ) {
-          atRef = graphState.active.snapshotSha;
-        }
-        const res = await fetch('/api/assets?at=' + encodeURIComponent(atRef));
-        const data = await res.json();
-        const items = Array.isArray(data.assets) ? data.assets : (Array.isArray(data.items) ? data.items : []);
-        if (items.length === 0) {
-          out.textContent = '该快照没有素材查询记录（不代表工程目录中没有素材文件）';
-        } else {
-          out.textContent = JSON.stringify(data, null, 2);
-        }
-      } else if (id === 'remix') {
-        if (!remixInitialized) {
-          }
-        await refreshPlan();
-      }
-    }
-
-    function fillSelect(id, options, selected) {
-      const el = document.getElementById(id);
-      el.innerHTML = options.map(o => `<option value="${o}" ${o === selected ? 'selected' : ''}>${o}</option>`).join('');
-    }
-
-    function mediaEl(path, sha) {
-      if (!path) return '';
-      const src = `/api/media?path=${encodeURIComponent(path)}${sha ? `&at=${encodeURIComponent(sha)}` : ''}`;
-      if (/\.(wav|mp3|m4a|aac|flac|ogg)$/i.test(path)) {
-        return `<audio controls preload="none" src="${src}"></audio>`;
-      }
-      if (/\.(mp4|mov|webm|mkv)$/i.test(path)) {
-        return `<video controls preload="none" src="${src}"></video>`;
-      }
-      return '';
-    }
-
-    function renderPlan(plan) {
-      currentPlan = plan;
-      document.getElementById('plan-id').textContent = plan.planId || '-';
-      document.getElementById('plan-digest').textContent = plan.planDigest || '-';
-      const shotSum = (plan.selections || [])
-        .filter(s => s.kind === 'shotClip')
-        .reduce((acc, s) => acc + (s.measuredDurationSeconds || s.sourceDurationSeconds || 0), 0);
-      const overrun = (plan.decisions || []).find(d => d.code === 'AV_OVERRUN');
-      document.getElementById('duration-summary').textContent = overrun
-        ? `${(shotSum + (overrun.deltaSeconds || 0)).toFixed(1)}s (+${overrun.deltaSeconds}s conflict)`
-        : `${shotSum.toFixed(1)}s, no conflict`;
-
-      const rows = (plan.selections || []).map(s => `
-        <tr>
-          <td>${s.kind}: ${s.target}</td>
-          <td>${s.sourceRef || s.sourceSha.slice(0, 7)}${s.inherited ? ' (inherited)' : ''}</td>
-          <td><code>${s.targetPath || s.sourcePath}</code>${mediaEl(s.targetPath || s.sourcePath, s.sourceSha)}</td>
-        </tr>
-      `).join('');
-      document.getElementById('remix-grid').innerHTML = `<table><thead><tr><th>Track</th><th>Source</th><th>Preview</th></tr></thead><tbody>${rows}</tbody></table>`;
-
-      const decHtml = (plan.decisions || []).map(d => {
-        const key = `${d.code}:${d.target}`;
-        const radios = (d.choices || []).map(c => {
-          const checked = d.chosen === c ? 'checked' : '';
-          return `<label style="margin-right:1rem;"><input type="radio" name="${key}" value="${c}" ${checked} onchange="selectResolution('${key}','${c}')" /> ${c}</label>`;
-        }).join('');
-        return `<div class="decision"><strong>${d.code}</strong> (${d.target}): ${d.message}<div>${radios}</div></div>`;
-      }).join('');
-      document.getElementById('decisions-box').innerHTML = decHtml;
-
-      const unresolved = (plan.decisions || []).some(d => (d.choices || []).length > 1 && !d.chosen);
-      const hasBlockers = (plan.blockers || []).length > 0;
-      document.getElementById('confirm-btn').disabled = hasBlockers || unresolved;
-      document.getElementById('execute-btn').disabled = !lastConfirmedPlanId || lastConfirmedPlanId !== plan.planId;
-      document.getElementById('error-box').textContent = hasBlockers
-        ? `Blockers: ${plan.blockers.map(b => b.code).join(', ')}`
-        : '';
-    }
-
-    async function selectResolution(key, value) {
-      resolutions[key] = value;
-      lastConfirmedPlanId = null;
-      await refreshPlan();
-    }
-
-    async function refreshPlan() {
-      return;
-      if (!remixInitialized) {
-      }
-      lastIntent = buildIntent();
-      document.getElementById('status-box').textContent = 'Planning...';
-      const res = await fetch('/api/remix/plan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...lastIntent, resolutions }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        document.getElementById('status-box').textContent = '';
-        document.getElementById('error-box').textContent = `${body.code || res.status}: ${body.error}`;
-        return;
-      }
-      document.getElementById('status-box').textContent = `Loaded plan ${body.planId}`;
-      renderPlan(body);
-    }
-
-    async function confirmPlan() {
-      if (!currentPlan) return;
-      const res = await fetch('/api/remix/confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          plan: currentPlan,
-          approver: 'creator',
-          issueRef: 'ISSUE-115',
-          ...(lastConfirmedPlanId ? { supersedes: lastConfirmedPlanId } : {}),
-        }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        document.getElementById('error-box').textContent = `${body.code || res.status}: ${body.error}`;
-        return;
-      }
-      lastConfirmedPlanId = currentPlan.planId;
-      document.getElementById('status-box').textContent = `Confirmed ${currentPlan.planId}`;
-      document.getElementById('execute-btn').disabled = false;
-    }
-
-    async function executePlan() {
-      if (!currentPlan) return;
-      const res = await fetch('/api/remix/apply', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: currentPlan, requestId: `ui-${Date.now()}` }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        document.getElementById('error-box').textContent = `${body.code || res.status}: ${body.error}`;
-        return;
-      }
-      document.getElementById('status-box').textContent = `Applied snapshot ${body.snapshotSha}`;
-    }
-
-    show('snapshots');
-  </script>
-  <script src="/gui/vendor/mermaid.min.js"></script>
+  <header>
+    <div><strong>VideoFlow</strong> <span class="meta">v0.5.8</span></div>
+    <div id="ws-info" class="meta">loading...</div>
+  </header>
+  <main>
+    <section>
+      <h2>Snapshots</h2>
+      <div id="snapshots"></div>
+    </section>
+    <section>
+      <h2>Assets</h2>
+      <div id="preview"></div>
+      <div id="assets"></div>
+    </section>
+    <section>
+      <h2>Cart (<span id="cart-count">0</span>)</h2>
+      <div class="actions">
+        <button id="btn-preview">Preview Plan</button>
+        <button id="btn-apply" class="primary" disabled>Apply</button>
+        <button id="btn-clear">Clear</button>
+      </div>
+      <div id="cart-items"></div>
+      <div id="result"></div>
+    </section>
+  </main>
   <script type="module">
-    import { createPopoverController, extractReleaseIdFromNodeId } from '/gui/release-popover.js';
+    import { createCartState } from '/gui/cart-state.js';
 
-    if (window.mermaid && typeof window.mermaid.initialize === 'function') {
-      window.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' });
+    const state = {
+      workspaceId: '',
+      baseSha: '',
+      selectedSha: '',
+      cart: createCartState(),
+      lastPlan: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    async function fetchJson(url, opts) {
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { data, status: res.status });
+      return data;
     }
 
-    let stateSeq = 0;
-    let lastMermaid = '';
-    let graphData = null;
-    let controller = null;
-    let currentNodeEl = null;
-    let renderCount = 0;
-
-    const svgWrap = document.getElementById('release-graph-wrap');
-    const svgHost = document.getElementById('release-graph-svg');
-    const emptyEl = document.getElementById('release-graph-empty');
-    const diagEl = document.getElementById('release-diagnostics');
-    const statusText = document.getElementById('release-status-text');
-    const statusSha = document.getElementById('release-status-sha');
-    const statusDir = document.getElementById('release-status-dir');
-    const copyBtn = document.getElementById('release-copy-dir');
-    const popover = document.getElementById('release-popover');
-    const bridge = document.getElementById('release-popover-bridge');
-    const popTitle = document.getElementById('release-popover-title');
-    const popSubject = document.getElementById('release-popover-subject');
-    const popMeta = document.getElementById('release-popover-meta');
-    const popHint = document.getElementById('release-popover-hint');
-    const popBtn = document.getElementById('release-popover-action');
-    const popErr = document.getElementById('release-popover-error');
-
-    function formatLocalTime(iso) {
-      if (!iso) return '';
-      const d = new Date(iso);
-      if (Number.isNaN(d.getTime())) return iso;
-      const pad = (n) => String(n).padStart(2, '0');
-      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    }
-
-    function getCurrentReleaseId() {
-      if (graphData && graphData.current && graphData.current.kind === 'release') {
-        return graphData.current.releaseId;
+    function renderCart() {
+      const items = state.cart.items();
+      $('cart-count').textContent = String(state.cart.count());
+      const root = $('cart-items');
+      root.innerHTML = '';
+      for (const item of items) {
+        const div = document.createElement('div');
+        div.className = 'row';
+        div.innerHTML = `<div>${item.sourcePath}</div><div class="meta">${item.sourceSha.slice(0, 7)} · ${item.oid.slice(0, 8)}</div>`;
+        const btn = document.createElement('button');
+        btn.textContent = 'Remove';
+        btn.onclick = () => { state.cart.remove(item); state.lastPlan = null; $('btn-apply').disabled = true; renderCart(); };
+        div.appendChild(btn);
+        root.appendChild(div);
       }
-      return null;
-    }
-
-    function findNodeData(releaseId) {
-      if (!graphData || !Array.isArray(graphData.nodes)) return null;
-      return graphData.nodes.find((n) => n.releaseId === releaseId) || null;
-    }
-
-    function mapSwitchError(code, releaseId, body) {
-      switch (code) {
-        case 'WORKTREE_DIRTY':
-          return `未能打开 ${releaseId}，请先保存当前工作区的改动`;
-        case 'RELEASE_STALE':
-          return `发布 ${releaseId} 已变化，请刷新后重新选择`;
-        case 'LOCKED':
-          return '另一项操作正在进行中，请稍后重试';
-        case 'GENERATION_MISMATCH':
-          return '工作区状态已更新，请刷新后重试';
-        case 'OP_INTERRUPTED':
-          return `检测到未完成的操作，请先运行 vf recover 再重试`;
-        case 'WORKTREE_HEAD_MISMATCH':
-          return '只读工作区版本不匹配，请检查工作区目录';
-        case 'SWITCH_COMMITTED_LOG_FAILED':
-          return `已切换，但完成日志写入失败（${body && body.recovery ? body.recovery : '请运行 vf recover'}）`;
-        default:
-          if (code && code.startsWith('LFS_')) {
-            return `素材 LFS 校验失败（${code}），请确认素材已下载`;
-          }
-          return (body && body.error) || `未能打开 ${releaseId}`;
+      if (items.length === 0) {
+        $('btn-apply').disabled = true;
       }
     }
 
-    function renderStatusBar(data) {
-      const cur = data.current || { kind: 'production' };
-      const active = data.active;
-      statusSha.textContent = '';
-      statusDir.textContent = '';
-      copyBtn.style.display = 'none';
-      if (cur.kind === 'release') {
-        statusText.textContent = `当前发布 ${cur.releaseId} · 只读`;
-        statusSha.textContent = cur.snapshotSha.slice(0, 12);
-        if (active && active.worktreeDir) {
-          statusDir.textContent = active.worktreeDir;
-          copyBtn.style.display = 'inline-block';
-        }
-      } else if (cur.kind === 'snapshot') {
-        statusText.textContent = `只读快照 ${cur.snapshotSha.slice(0, 12)}`;
-        if (active && active.worktreeDir) {
-          statusDir.textContent = active.worktreeDir;
-          copyBtn.style.display = 'inline-block';
-        }
-      } else if (cur.kind === 'stale-release') {
-        statusText.textContent = `标签 ${cur.releaseId} 已过期，仍打开原快照 ${cur.snapshotSha.slice(0, 12)}（只读）`;
-        if (active && active.worktreeDir) {
-          statusDir.textContent = active.worktreeDir;
-          copyBtn.style.display = 'inline-block';
-        }
-      } else {
-        statusText.textContent = '当前为制作工作区';
-      }
-    }
-
-    copyBtn.addEventListener('click', async () => {
-      const text = statusDir.textContent || '';
-      if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        copyBtn.textContent = '已复制';
-        setTimeout(() => { copyBtn.textContent = '复制路径'; }, 1200);
-      } catch {
-        const range = document.createRange();
-        range.selectNodeContents(statusDir);
-        const sel = window.getSelection();
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-    });
-
-    function positionPopover(nodeEl) {
-      if (!nodeEl) return;
-      const rect = nodeEl.getBoundingClientRect();
-      const gap = 10;
-      const popW = 280;
-      let left = rect.right + gap;
-      if (left + popW > window.innerWidth - 12) {
-        left = Math.max(12, rect.left - popW - gap);
-      }
-      const top = Math.max(12, Math.min(window.innerHeight - 200, rect.top));
-      popover.style.left = `${left}px`;
-      popover.style.top = `${top}px`;
-
-      const bLeft = Math.min(rect.right, left);
-      const bRight = Math.max(rect.left, left + popW);
-      bridge.style.display = 'block';
-      bridge.style.left = `${Math.min(rect.right, left) - 2}px`;
-      bridge.style.top = `${Math.min(rect.top, top)}px`;
-      bridge.style.width = `${Math.max(gap + 4, Math.abs(left - rect.right) + 4)}px`;
-      bridge.style.height = `${Math.max(rect.height, 80)}px`;
-      void bLeft;
-      void bRight;
-    }
-
-    function applyPopoverState(state) {
-      if (!state.open || !state.targetId) {
-        popover.classList.remove('open');
-        bridge.style.display = 'none';
+    function renderPreview(sha, asset) {
+      const root = $('preview');
+      root.innerHTML = '';
+      const url = `/api/media?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(asset.path)}&oid=${encodeURIComponent(asset.oid)}`;
+      const title = document.createElement('div');
+      title.className = 'meta';
+      title.textContent = `${asset.path} (${asset.size} bytes)`;
+      root.appendChild(title);
+      if (!asset.localAvailable) {
+        const warn = document.createElement('span');
+        warn.className = 'badge err';
+        warn.textContent = 'OBJECT_MISSING';
+        root.appendChild(warn);
         return;
       }
-      const node = findNodeData(state.targetId);
-      if (!node) {
-        popover.classList.remove('open');
-        bridge.style.display = 'none';
-        return;
-      }
-      popTitle.textContent = `${node.releaseId} · ${node.attemptId}`;
-      popSubject.textContent = node.subject || '无提交标题';
-      popMeta.textContent = `${formatLocalTime(node.committedAt)} · ${node.snapshotSha.slice(0, 12)}`;
-      popHint.textContent = `将在只读工作区打开 ${node.releaseId}`;
-      const isCurrent = getCurrentReleaseId() === node.releaseId;
-      if (state.inFlight) {
-        popBtn.disabled = true;
-        popBtn.textContent = `正在打开 ${node.releaseId}…`;
-      } else if (isCurrent) {
-        popBtn.disabled = true;
-        popBtn.textContent = '当前发布';
-      } else {
-        popBtn.disabled = false;
-        popBtn.textContent = `打开 ${node.releaseId}`;
-      }
-      popover.classList.add('open');
-      if (currentNodeEl) {
-        positionPopover(currentNodeEl);
+      const lower = asset.path.toLowerCase();
+      if (/\.(mp4|webm|mov)$/.test(lower)) {
+        const v = document.createElement('video');
+        v.controls = true; v.src = url; root.appendChild(v);
+      } else if (/\.(mp3|wav|ogg|m4a|flac)$/.test(lower)) {
+        const a = document.createElement('audio');
+        a.controls = true; a.src = url; root.appendChild(a);
+      } else if (/\.(png|jpg|jpeg|gif|webp)$/.test(lower)) {
+        const img = document.createElement('img');
+        img.src = url; root.appendChild(img);
       }
     }
 
-    function updateCurrentMarker() {
-      const curId = getCurrentReleaseId();
-      svgHost.querySelectorAll('g.node').forEach((g) => {
-        const rid = extractReleaseIdFromNodeId(g.id, g.getAttribute('data-id'));
-        if (curId && rid === curId) {
-          g.classList.add('vf-current');
-        } else {
-          g.classList.remove('vf-current');
-        }
-      });
-    }
-
-    function bindNodeEvents(ctrl) {
-      svgHost.querySelectorAll('g.node').forEach((g) => {
-        const rid = extractReleaseIdFromNodeId(g.id, g.getAttribute('data-id'));
-        if (!rid || !findNodeData(rid)) return;
-        g.setAttribute('tabindex', '0');
-        g.setAttribute('role', 'button');
-        g.setAttribute('aria-label', `发布 ${rid}`);
-        g.addEventListener('pointerenter', () => {
-          currentNodeEl = g;
-          popErr.textContent = '';
-          ctrl.enterNode(rid);
-        });
-        g.addEventListener('pointerleave', (e) => {
-          if (e.relatedTarget && (popover.contains(e.relatedTarget) || bridge.contains(e.relatedTarget))) {
-            return;
-          }
-          ctrl.leaveRegion();
-        });
-        g.addEventListener('focus', () => {
-          currentNodeEl = g;
-          popErr.textContent = '';
-          ctrl.focusIn(rid);
-        });
-        g.addEventListener('blur', (e) => {
-          if (e.relatedTarget && popover.contains(e.relatedTarget)) {
-            return;
-          }
-          ctrl.focusOut();
-        });
-        g.addEventListener('click', (e) => {
-          e.stopPropagation();
-          currentNodeEl = g;
-          popErr.textContent = '';
-          ctrl.activateNode(rid);
-        });
-        g.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            currentNodeEl = g;
-            popErr.textContent = '';
-            ctrl.activateNode(rid);
-          } else if (e.key === 'Escape') {
-            ctrl.escape();
-          }
-        });
-      });
-    }
-
-    function initController() {
-      if (controller) {
-        controller.destroy();
+    async function selectSnapshot(sha) {
+      state.selectedSha = sha;
+      document.querySelectorAll('#snapshots .row').forEach((el) => el.classList.toggle('active', el.dataset.sha === sha));
+      const data = await fetchJson(`/api/snapshot/assets?sha=${encodeURIComponent(sha)}`);
+      const root = $('assets');
+      root.innerHTML = '';
+      for (const inv of data.invalid || []) {
+        const div = document.createElement('div');
+        div.className = 'row';
+        div.innerHTML = `<div>${inv.path} <span class="badge err">${inv.reason}</span></div>`;
+        root.appendChild(div);
       }
-      controller = createPopoverController({
-        closeDelayMs: 200,
-        getCurrentReleaseId,
-        onChange: applyPopoverState,
-      });
-      return controller;
-    }
-
-    [popover, bridge].forEach((el) => {
-      el.addEventListener('pointerenter', () => {
-        if (controller) controller.enterRegion();
-      });
-      el.addEventListener('pointerleave', (e) => {
-        if (e.relatedTarget && (popover.contains(e.relatedTarget) || bridge.contains(e.relatedTarget) || (currentNodeEl && currentNodeEl.contains(e.relatedTarget)))) {
-          return;
-        }
-        if (controller) controller.leaveRegion();
-      });
-    });
-
-    popover.addEventListener('focusin', () => {
-      if (controller) controller.focusIn();
-    });
-    popover.addEventListener('focusout', (e) => {
-      if (e.relatedTarget && popover.contains(e.relatedTarget)) return;
-      if (controller) controller.focusOut();
-    });
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && controller) {
-        controller.escape();
-      }
-    });
-    document.addEventListener('click', (e) => {
-      if (!controller) return;
-      if (popover.contains(e.target) || bridge.contains(e.target)) return;
-      controller.clickOutside();
-    });
-
-    popBtn.addEventListener('click', async (event) => {
-      if (event.detail > 1) return;
-      if (!controller || !graphData) return;
-      const st = controller.getState();
-      if (!st.targetId) return;
-      const node = findNodeData(st.targetId);
-      if (!node) return;
-      if (!controller.beginSwitch(node.releaseId)) return;
-      popErr.textContent = '';
-      stateSeq += 1;
-      try {
-        const res = await fetch('/api/releases/switch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            releaseId: node.releaseId,
-            expectedSnapshotSha: node.snapshotSha,
-            expectedGeneration: graphData.generation,
-          }),
-        });
-        const body = await res.json().catch(() => ({}));
-        if (res.ok) {
-          controller.settle();
-          controller.clickOutside();
-          await refreshReleaseGraph();
-          return;
-        }
-        if (res.status === 409) {
-          popErr.textContent = mapSwitchError(body.code, node.releaseId, body);
-          controller.settle();
-          return;
-        }
-        if (body && body.code === 'SWITCH_COMMITTED_LOG_FAILED') {
-          popErr.textContent = mapSwitchError(body.code, node.releaseId, body);
-          controller.settle();
-          await refreshReleaseGraph();
-          return;
-        }
-        popErr.textContent = '正在核对当前工作区';
-        controller.settle();
-        await refreshReleaseGraph();
-      } catch {
-        popErr.textContent = '正在核对当前工作区';
-        controller.settle();
-        await refreshReleaseGraph();
-      }
-    });
-
-    function renderDiagnostics(diags) {
-      diagEl.textContent = '';
-      if (!Array.isArray(diags) || diags.length === 0) return;
-      const ul = document.createElement('ul');
-      ul.className = 'meta';
-      for (const d of diags) {
-        const li = document.createElement('li');
-        li.textContent = `${d.code}: ${d.message}`;
-        ul.appendChild(li);
-      }
-      diagEl.appendChild(ul);
-    }
-
-    async function refreshReleaseGraph() {
-      const seq = ++stateSeq;
-      let data;
-      try {
-        const res = await fetch('/api/releases/graph');
-        if (!res.ok) return;
-        data = await res.json();
-      } catch {
-        return;
-      }
-      if (seq !== stateSeq) return;
-      graphData = data;
-      window.__vfReleaseGraphState = data;
-      renderStatusBar(data);
-      renderDiagnostics(data.diagnostics);
-
-      if (!Array.isArray(data.nodes) || data.nodes.length === 0) {
-        emptyEl.style.display = 'block';
-        svgHost.textContent = '';
-        lastMermaid = '';
-        if (controller) controller.destroy();
-        controller = null;
-        popover.classList.remove('open');
-        bridge.style.display = 'none';
-        return;
-      }
-
-      emptyEl.style.display = 'none';
-      if (data.mermaid !== lastMermaid && window.mermaid && typeof window.mermaid.render === 'function') {
-        const prevLeft = svgWrap.scrollLeft;
-        const prevTop = svgWrap.scrollTop;
-        const ctrl = initController();
-        renderCount += 1;
-        const { svg } = await window.mermaid.render(`vf-rel-${renderCount}`, data.mermaid);
-        svgHost.innerHTML = svg;
-        lastMermaid = data.mermaid;
-        bindNodeEvents(ctrl);
-        svgWrap.scrollLeft = prevLeft;
-        svgWrap.scrollTop = prevTop;
-      }
-      updateCurrentMarker();
-    }
-
-    window.__vfRefreshReleaseGraph = refreshReleaseGraph;
-    window.addEventListener('focus', () => {
-      if (document.getElementById('releases').classList.contains('active')) {
-        refreshReleaseGraph();
-      }
-    });
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && document.getElementById('releases').classList.contains('active')) {
-        refreshReleaseGraph();
-      }
-    });
-  </script>
-
-  <!-- v0.5.7 Multi-View Panel: Snapshot Browser, Asset History, Pick List, Graph -->
-  <section id="vf-v057-panel" style="margin:16px;padding:16px;border:1px solid #334155;border-radius:8px;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;">
-    <h2 style="margin:0 0 12px;font-size:16px;">v0.5.7 Snapshot Explorer</h2>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-      <input id="vf-v057-ref" type="text" value="HEAD" placeholder="ref (HEAD / SHA / tag)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
-      <button id="vf-v057-load-show" type="button" style="padding:6px 12px;border-radius:4px;background:#2563eb;color:#fff;border:0;cursor:pointer;">Load Snapshot</button>
-      <input id="vf-v057-asset" type="text" placeholder="asset path (e.g. assets/a.mp4)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
-      <select id="vf-v057-mode" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;">
-        <option value="import">import</option>
-        <option value="replace">replace</option>
-      </select>
-      <input id="vf-v057-target" type="text" placeholder="targetPath (optional)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
-      <input id="vf-v057-cut" type="text" placeholder="cutPointer (e.g. /cuts/0)" style="padding:6px 8px;border:1px solid #475569;border-radius:4px;background:#1e293b;color:#f8fafc;" />
-      <button id="vf-v057-load-history" type="button" style="padding:6px 12px;border-radius:4px;background:#0d9488;color:#fff;border:0;cursor:pointer;">Asset History</button>
-      <button id="vf-v057-load-graph" type="button" style="padding:6px 12px;border-radius:4px;background:#7c3aed;color:#fff;border:0;cursor:pointer;">Load Graph</button>
-      <button id="vf-v057-preview-picks" type="button" style="padding:6px 12px;border-radius:4px;background:#d97706;color:#fff;border:0;cursor:pointer;">Preview Picks</button>
-      <button id="vf-v057-apply-picks" type="button" style="padding:6px 12px;border-radius:4px;background:#16a34a;color:#fff;border:0;cursor:pointer;">Apply Picks</button>
-    </div>
-    <div id="vf-v057-output" style="font-size:12px;background:#020617;padding:12px;border-radius:6px;max-height:320px;overflow:auto;">Ready.</div>
-    <div id="vf-v057-picks" style="margin-top:8px;font-size:12px;color:#94a3b8;">Pick list: empty</div>
-  </section>
-  <script>
-    (() => {
-      const out = document.getElementById('vf-v057-output');
-      const picksEl = document.getElementById('vf-v057-picks');
-      const picks = [];
-      let lastPlanDigest = null;
-      const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-      window.__vfAddPick = (item) => {
-        const modeEl = document.getElementById('vf-v057-mode');
-        const targetEl = document.getElementById('vf-v057-target');
-        const cutEl = document.getElementById('vf-v057-cut');
-        const entry = {
-          sourceRef: item.sourceRef,
-          sourcePath: item.sourcePath,
-          mode: (modeEl && modeEl.value) || item.mode || 'import',
-          targetPath: (targetEl && targetEl.value.trim()) || item.targetPath || item.sourcePath,
+      for (const asset of data.allAssets || []) {
+        const div = document.createElement('div');
+        div.className = 'row';
+        const avail = asset.localAvailable ? '' : '<span class="badge warn">missing locally</span>';
+        div.innerHTML = `<div>${asset.path} ${avail}</div><div class="meta">${asset.oid.slice(0, 12)} · ${asset.size} B</div>`;
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        const pBtn = document.createElement('button');
+        pBtn.textContent = 'Preview';
+        pBtn.onclick = () => renderPreview(sha, asset);
+        const aBtn = document.createElement('button');
+        aBtn.textContent = 'Add to Cart';
+        aBtn.onclick = () => {
+          state.cart.add({ sourceSha: sha, sourcePath: asset.path, oid: asset.oid });
+          state.lastPlan = null;
+          $('btn-apply').disabled = true;
+          renderCart();
         };
-        if (cutEl && cutEl.value.trim()) {
-          entry.cutPointer = cutEl.value.trim();
-        }
-        picks.push(entry);
-        lastPlanDigest = null;
-        picksEl.innerHTML = `<strong>Pick list (${picks.length}):</strong> ` + picks.map((p) => `<span style="display:inline-block;margin:2px 4px;padding:2px 6px;border-radius:4px;background:#1e293b;">${esc(p.sourceRef)}:${esc(p.sourcePath)} → ${esc(p.targetPath)} (${esc(p.mode)}${p.cutPointer ? `, ${esc(p.cutPointer)}` : ''})</span>`).join('');
-      };
-      document.getElementById('vf-v057-load-show').addEventListener('click', async () => {
-        const ref = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
-        const res = await fetch(`/api/show?ref=${encodeURIComponent(ref)}`);
-        const data = await res.json();
-        const sources = (data.directSources || []).map((s) =>
-          `<tr><td>${esc(s.path)}</td><td><strong>${esc(s.kind)}</strong></td><td>${esc(s.sourceSha ? s.sourceSha.slice(0, 7) : s.runRef || '—')}</td><td><button type="button" onclick="window.__vfAddPick({sourceRef:'${esc(data.sha)}',sourcePath:'${esc(s.path)}',mode:'import',targetPath:'${esc(s.path)}'})">Pick</button></td></tr>`
-        ).join('');
-        out.innerHTML = `<div><strong>Snapshot:</strong> ${esc((data.sha || '').slice(0, 12))} &nbsp;|&nbsp; <strong>Parents:</strong> ${esc((data.parents || []).map((p) => p.slice(0, 7)).join(', ') || 'root')} &nbsp;|&nbsp; <strong>Assets:</strong> ${(data.allAssets || []).length}</div>`
-          + `<table style="width:100%;margin-top:8px;border-collapse:collapse;text-align:left;"><thead><tr><th>Path</th><th>Source</th><th>Ref</th><th></th></tr></thead><tbody>${sources}</tbody></table>`;
-      });
-      document.getElementById('vf-v057-load-history').addEventListener('click', async () => {
-        const asset = document.getElementById('vf-v057-asset').value.trim();
-        const res = await fetch(`/api/asset-history?asset=${encodeURIComponent(asset)}`);
-        const data = await res.json();
-        const rows = (data.rows || []).map((r) =>
-          `<tr><td>${esc(r.snapshotSha ? r.snapshotSha.slice(0, 7) : '')}</td><td>${esc(r.grouping)}</td><td>${esc(r.sourceKind)}</td><td>${esc((r.refs || []).join(', '))}</td></tr>`
-        ).join('');
-        const cov = data.coverage || {};
-        out.innerHTML = `<div><strong>Asset:</strong> ${esc(data.asset)} &nbsp;|&nbsp; <strong>Coverage:</strong> ${(cov.refsScanned || []).length} refs, shallow=${esc(cov.shallow)}, missing=${esc(cov.missingObjects ?? 0)}</div>`
-          + `<table style="width:100%;margin-top:8px;border-collapse:collapse;text-align:left;"><thead><tr><th>Snapshot</th><th>Group</th><th>Source</th><th>Tags</th></tr></thead><tbody>${rows}</tbody></table>`;
-      });
-      document.getElementById('vf-v057-load-graph').addEventListener('click', async () => {
-        const res = await fetch('/api/graph');
-        const data = await res.json();
-        const nodesList = data.nodes || [];
-        const edgesList = data.edges || [];
-        const pos = new Map();
-        nodesList.forEach((n, i) => pos.set(n.sha, { x: 60 + i * 110, y: 60 }));
-        const width = Math.max(320, 120 + nodesList.length * 110);
-        const svgEdges = edgesList.map((e) => {
-          const a = pos.get(e.from);
-          const b = pos.get(e.to);
-          if (!a || !b) return '';
-          const dash = e.kind === 'pick' ? 'stroke-dasharray="5,4" stroke="#f59e0b"' : 'stroke="#64748b"';
-          return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke-width="2" ${dash} />`;
-        }).join('');
-        const svgNodes = nodesList.map((n) => {
-          const p = pos.get(n.sha);
-          return `<g><rect x="${p.x - 38}" y="${p.y - 18}" width="76" height="36" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5" /><text x="${p.x}" y="${p.y + 4}" text-anchor="middle" fill="#f8fafc" font-size="11">${esc(n.shortSha)}</text></g>`;
-        }).join('');
-        const nodes = nodesList.map((n) => `<li><strong>${esc(n.shortSha)}</strong> ${esc(n.subject)} ${n.tags && n.tags.length ? `[${esc(n.tags.join(', '))}]` : ''}</li>`).join('');
-        const edges = edgesList.map((e) => `<li>${esc(e.from.slice(0, 7))} → ${esc(e.to.slice(0, 7))} <em>(${esc(e.kind)}${e.path ? `: ${esc(e.path)}` : ''})</em></li>`).join('');
-        out.innerHTML = `<svg width="${width}" height="120" style="background:#0f172a;border-radius:6px;margin-bottom:8px;display:block;">${svgEdges}${svgNodes}</svg>`
-          + `<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"><div><strong>Nodes (${nodesList.length})</strong><ul>${nodes}</ul></div><div><strong>Edges (${edgesList.length})</strong><ul>${edges}</ul></div></div>`;
-      });
-      document.getElementById('vf-v057-preview-picks').addEventListener('click', async () => {
-        const baseRef = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
-        const res = await fetch('/api/remix/plan', {
+        actions.append(pBtn, aBtn);
+        div.appendChild(actions);
+        root.appendChild(div);
+      }
+    }
+
+    $('btn-clear').onclick = () => {
+      state.cart.clear();
+      state.lastPlan = null;
+      $('btn-apply').disabled = true;
+      $('result').innerHTML = '';
+      renderCart();
+    };
+
+    $('btn-preview').onclick = async () => {
+      const items = state.cart.items();
+      if (items.length === 0) return;
+      try {
+        const plan = await fetchJson('/api/cart/preview', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ baseRef, selections: picks }),
+          body: JSON.stringify({ workspaceId: state.workspaceId, baseSha: state.baseSha, items }),
         });
-        const data = await res.json();
-        lastPlanDigest = data.planDigest || null;
-        out.innerHTML = `<div><strong>Preview (replaced=${picks.length}, kept=${(data.keptPaths || []).length})</strong></div>` +
-          `<div style="margin-top:6px;">${esc((data.conflicts || []).join(' | ') || 'No conflicts')}</div>`;
-      });
-      document.getElementById('vf-v057-apply-picks').addEventListener('click', async () => {
-        const baseRef = document.getElementById('vf-v057-ref').value.trim() || 'HEAD';
-        const payload = { baseRef, selections: picks };
-        if (lastPlanDigest) payload.expectedPlanDigest = lastPlanDigest;
-        const res = await fetch('/api/remix/apply', {
+        state.lastPlan = plan;
+        const hasIssue = plan.items.some((i) => i.issue);
+        $('btn-apply').disabled = hasIssue;
+        $('result').innerHTML = `<pre>${JSON.stringify(plan, null, 2)}</pre>`;
+      } catch (err) {
+        $('btn-apply').disabled = true;
+        $('result').innerHTML = `<pre>${err.message}</pre>`;
+      }
+    };
+
+    $('btn-apply').onclick = async () => {
+      if (!state.lastPlan) return;
+      try {
+        const res = await fetchJson('/api/cart/apply', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ workspaceId: state.workspaceId, baseSha: state.baseSha, items: state.cart.items() }),
         });
-        const data = await res.json();
-        out.innerHTML = `<div><strong>Apply result:</strong> ${esc(data.sha || data.error || 'done')}</div>`;
-      });
-    })();
+        $('btn-apply').disabled = true;
+        $('result').innerHTML = `<pre>${JSON.stringify(res, null, 2)}</pre>`;
+      } catch (err) {
+        $('result').innerHTML = `<pre>${err.message}\n${JSON.stringify(err.data || {}, null, 2)}</pre>`;
+      }
+    };
+
+    async function boot() {
+      const data = await fetchJson('/api/snapshots');
+      state.workspaceId = data.workspaceId;
+      state.baseSha = data.baseSha;
+      $('ws-info').textContent = `ws:${data.workspaceId} · HEAD:${(data.baseSha || '').slice(0, 7)}`;
+      const root = $('snapshots');
+      root.innerHTML = '';
+      for (const s of data.snapshots || []) {
+        const div = document.createElement('div');
+        div.className = 'row';
+        div.dataset.sha = s.sha;
+        div.innerHTML = `<div>${s.subject || '(no subject)'}</div><div class="meta">${s.sha.slice(0, 7)} · ${s.committedAt.slice(0, 10)}</div>`;
+        div.onclick = () => selectSnapshot(s.sha);
+        root.appendChild(div);
+      }
+    }
+
+    boot().catch((err) => { $('ws-info').textContent = `Error: ${err.message}`; });
   </script>
 </body>
 </html>
