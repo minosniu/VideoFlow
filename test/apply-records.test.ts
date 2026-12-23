@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { appliedRecordKey, readAppliedRecords } from '../src/apply-records.js';
+import { applyCart, computeWorkspaceId, planCart } from '../src/cart.js';
+import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function makeTempRepo(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-p2-'));
+  git(dir, ['init', '-b', 'main']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'Test']);
+  git(dir, ['lfs', 'install', '--local']);
+  return dir;
+}
+
+describe('P2: apply records and pinned planning', () => {
+  it('apply persists record, plan pins same target as reuse/applied, edited file raises APPLIED_FILE_CHANGED without rename', async () => {
+    const repo = makeTempRepo();
+    try {
+      fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+      fs.writeFileSync(path.join(repo, 'clip.bin'), Buffer.from('v1-content'));
+      git(repo, ['add', '.']);
+      git(repo, ['commit', '-m', 's1']);
+      const s1 = resolveCommit(repo, 'HEAD');
+      const s1Assets = readSnapshotAssets(repo, s1).allAssets;
+      const asset = s1Assets[0]!;
+
+      // Remove from HEAD so apply creates it as untracked new file
+      git(repo, ['rm', 'clip.bin']);
+      git(repo, ['commit', '-m', 's2-remove']);
+      const baseSha = resolveCommit(repo, 'HEAD');
+      const workspaceId = computeWorkspaceId(repo);
+      const item = { sourceSha: s1, sourcePath: 'clip.bin', oid: asset.oid };
+
+      const applied = await applyCart(repo, { workspaceId, baseSha, items: [item] });
+      assert.equal(applied.summary.applied, true);
+      assert.equal(applied.items[0]!.target, 'clip.bin');
+      assert.equal(applied.items[0]!.untracked, true);
+
+      const records = readAppliedRecords(repo);
+      assert.ok(records[appliedRecordKey(item)]);
+
+      // Re-plan: pinned to clip.bin, reuse + applied: true
+      const replan = await planCart(repo, baseSha, [item], { mode: 'save' });
+      assert.equal(replan.items[0]!.target, 'clip.bin');
+      assert.equal(replan.items[0]!.action, 'reuse');
+      assert.equal(replan.items[0]!.applied, true);
+      assert.equal(replan.items[0]!.renamed, false);
+      assert.equal(replan.items[0]!.issue, undefined);
+
+      // Edit the applied file -> APPLIED_FILE_CHANGED, NO rename to clip_2.bin
+      fs.writeFileSync(path.join(repo, 'clip.bin'), Buffer.from('tampered-bytes'));
+      const conflictPlan = await planCart(repo, baseSha, [item], { mode: 'save' });
+      assert.equal(conflictPlan.items[0]!.target, 'clip.bin');
+      assert.equal(conflictPlan.items[0]!.renamed, false);
+      assert.equal(conflictPlan.items[0]!.issue, 'APPLIED_FILE_CHANGED');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});

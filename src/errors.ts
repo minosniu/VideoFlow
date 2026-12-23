@@ -73,3 +73,27 @@ export class ConflictError extends VideoFlowError {
     super(message, EXIT_CODE.CONFLICT, 'CONFLICT');
   }
 }
+
+export class SaveFailedError extends VideoFlowError {
+  readonly phase: 'write' | 'commit';
+  readonly rolledBack: string[];
+  readonly leftBehind: string[];
+  readonly targets: string[];
+
+  constructor(
+    message: string,
+    details: {
+      phase: 'write' | 'commit';
+      rolledBack: string[];
+      leftBehind: string[];
+      targets: string[];
+      code?: string;
+    },
+  ) {
+    super(message, EXIT_CODE.CONFLICT, details.code ?? 'SAVE_FAILED');
+    this.phase = details.phase;
+    this.rolledBack = details.rolledBack;
+    this.leftBehind = details.leftBehind;
+    this.targets = details.targets;
+  }
+}

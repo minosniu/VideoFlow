@@ -1,6 +1,12 @@
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  appliedRecordKey,
+  readAppliedRecords,
+  upsertAppliedRecords,
+  type AppliedRecordsMap,
+} from './apply-records.js';
 import { ConflictError, EXIT_CODE, InvalidPathError, VideoFlowError } from './errors.js';
 import { gitStdout, runGit } from './git/exec.js';
 import { checkObject, hashFile, lfsAttr, lfsObjectPath, parseLfsPointer } from './git/lfs.js';
@@ -32,6 +38,9 @@ export interface PlannedCartItem {
   target: string;
   action: 'new' | 'reuse';
   renamed: boolean;
+  applied?: boolean;
+  untracked?: boolean;
+  mode?: '100644';
   issue?: string;
 }
 
@@ -154,7 +163,7 @@ function assertSafeTargetPath(repoDir: string, relPath: string): void {
 
 const caseInsensitiveCache = new Map<string, boolean>();
 
-function probeCaseInsensitive(repoDir: string, env?: NodeJS.ProcessEnv): boolean {
+export function probeCaseInsensitive(repoDir: string, env?: NodeJS.ProcessEnv): boolean {
   const gitDir = gitStdout(['rev-parse', '--absolute-git-dir'], { cwd: repoDir, env });
   const realGitDir = fs.realpathSync(gitDir);
   const cached = caseInsensitiveCache.get(realGitDir);
@@ -185,7 +194,7 @@ function probeCaseInsensitive(repoDir: string, env?: NodeJS.ProcessEnv): boolean
   return result;
 }
 
-function normKey(relPath: string, caseInsensitive: boolean): string {
+export function normKey(relPath: string, caseInsensitive: boolean): string {
   const nfc = relPath.normalize('NFC');
   return caseInsensitive ? nfc.toLowerCase() : nfc;
 }
@@ -244,6 +253,8 @@ function checkFileDirConflict(
 export interface PlanCartOptions {
   env?: NodeJS.ProcessEnv;
   caseInsensitive?: boolean;
+  appliedRecords?: AppliedRecordsMap;
+  mode?: 'apply' | 'save';
 }
 
 export async function planCart(
@@ -261,6 +272,8 @@ export async function planCart(
   const assignedFiles = new Set<string>();
   const assignedDirs = new Set<string>();
   const planned: PlannedCartItem[] = [];
+  const appliedRecords = opts.appliedRecords ?? readAppliedRecords(repoDir, opts.env);
+  const mode = opts.mode ?? 'apply';
 
   for (const item of items) {
     assertSafeTargetPath(repoDir, item.sourcePath);
@@ -291,9 +304,85 @@ export async function planCart(
       throw new VideoFlowError(`Source pointer mismatch for ${item.sourcePath}`, EXIT_CODE.VALIDATION, 'POINTER_MISMATCH');
     }
 
-    // 2. Find candidate name
+    // 2. Check pinned apply record first
     let chosen: PlannedCartItem | null = null;
-    for (let n = 1; n <= 10_000; n++) {
+    const recKey = appliedRecordKey(item);
+    const appliedRec = appliedRecords[recKey];
+    if (appliedRec) {
+      const target = assertPosixRelativePath(appliedRec.target);
+      assertSafeTargetPath(repoDir, target);
+      const absTarget = path.join(repoDir, target);
+      let stat: fs.Stats | null = null;
+      try {
+        stat = fs.lstatSync(absTarget);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          throw err;
+        }
+      }
+      if (stat === null) {
+        chosen = {
+          sourceSha: item.sourceSha,
+          sourcePath: item.sourcePath,
+          oid: item.oid,
+          size: pointer.size,
+          target,
+          action: mode === 'save' ? 'reuse' : 'new',
+          renamed: target !== item.sourcePath,
+          applied: true,
+          untracked: !indexPaths.has(target),
+          mode: '100644',
+          ...(mode === 'save' ? { issue: 'APPLIED_FILE_CHANGED' } : {}),
+        };
+      } else if (stat.isSymbolicLink() || !stat.isFile()) {
+        chosen = {
+          sourceSha: item.sourceSha,
+          sourcePath: item.sourcePath,
+          oid: item.oid,
+          size: pointer.size,
+          target,
+          action: 'reuse',
+          renamed: target !== item.sourcePath,
+          applied: true,
+          untracked: !indexPaths.has(target),
+          mode: '100644',
+          issue: 'APPLIED_FILE_CHANGED',
+        };
+      } else {
+        const existing = await hashFile(absTarget);
+        if (existing.size === pointer.size && existing.oid === item.oid) {
+          chosen = {
+            sourceSha: item.sourceSha,
+            sourcePath: item.sourcePath,
+            oid: item.oid,
+            size: pointer.size,
+            target,
+            action: 'reuse',
+            renamed: target !== item.sourcePath,
+            applied: true,
+            untracked: !indexPaths.has(target),
+            mode: '100644',
+          };
+        } else {
+          chosen = {
+            sourceSha: item.sourceSha,
+            sourcePath: item.sourcePath,
+            oid: item.oid,
+            size: pointer.size,
+            target,
+            action: 'reuse',
+            renamed: target !== item.sourcePath,
+            applied: true,
+            untracked: !indexPaths.has(target),
+            mode: '100644',
+            issue: 'APPLIED_FILE_CHANGED',
+          };
+        }
+      }
+    }
+
+    // 2b. Find candidate name when not pinned by apply record
+    for (let n = 1; !chosen && n <= 10_000; n++) {
       const candidate = candidateName(item.sourcePath, n);
       const key = normKey(candidate, caseInsensitive);
 
@@ -396,6 +485,9 @@ export async function planCart(
       throw new ConflictError(`Could not find a free target name for ${item.sourcePath}`);
     }
 
+    chosen.untracked = !indexPaths.has(chosen.target);
+    chosen.mode = '100644';
+
     const key = normKey(chosen.target, caseInsensitive);
     if (!assignedByKey.has(key)) {
       assignedByKey.set(key, {
@@ -484,185 +576,206 @@ async function copyStreamVerified(srcPath: string, dstPath: string): Promise<{ o
   }
 }
 
+export async function applyCartLocked(
+  repoDir: string,
+  req: CartRequest,
+  opts: ApplyCartOptions = {},
+): Promise<CartApplyResult> {
+  const isBare = gitStdout(['rev-parse', '--is-bare-repository'], { cwd: repoDir, env: opts.env });
+  if (isBare === 'true') {
+    throw new VideoFlowError('Repository is bare.', EXIT_CODE.VALIDATION, 'BARE_REPO');
+  }
+  fs.accessSync(repoDir, fs.constants.W_OK);
+
+  const headSha = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env: opts.env });
+  if (headSha !== req.baseSha) {
+    throw new VideoFlowError(
+      `BASE_CHANGED: expected ${req.baseSha}, got ${headSha}`,
+      EXIT_CODE.CONFLICT,
+      'BASE_CHANGED',
+    );
+  }
+  const repoReal = fs.realpathSync(repoDir);
+
+  const createdDirs: string[] = [];
+  const createdFiles: Array<{ abs: string; rel: string; dev: number; ino: number; size: number; oid: string }> = [];
+  const tmpFiles: string[] = [];
+
+  const rollback = async (): Promise<{ rolledBack: string[]; leftBehind: string[] }> => {
+    for (const tmp of tmpFiles) {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
+    }
+    const rolledBack: string[] = [];
+    const leftBehind: string[] = [];
+    for (const rec of [...createdFiles].reverse()) {
+      try {
+        const st = fs.lstatSync(rec.abs);
+        if (st.dev === rec.dev && st.ino === rec.ino && st.size === rec.size) {
+          const h = await hashFile(rec.abs);
+          if (h.oid === rec.oid && h.size === rec.size) {
+            fs.unlinkSync(rec.abs);
+            rolledBack.push(rec.rel);
+            continue;
+          }
+        }
+        leftBehind.push(rec.rel);
+      } catch {
+        leftBehind.push(rec.rel);
+      }
+    }
+    for (const dir of [...createdDirs].reverse()) {
+      try {
+        fs.rmdirSync(dir);
+      } catch {
+        // only remove if empty
+      }
+    }
+    return { rolledBack, leftBehind };
+  };
+
+  try {
+    let plan = await planCart(repoDir, req.baseSha, req.items, opts);
+    const blocking = plan.items.find((i) => i.issue);
+    if (blocking) {
+      throw new ConflictError(`${blocking.issue}: ${blocking.target}`);
+    }
+
+    const writtenTargets = new Set<string>();
+    for (let i = 0; i < plan.items.length; i++) {
+      const item = plan.items[i]!;
+      if (item.action !== 'new' || writtenTargets.has(item.target)) {
+        continue;
+      }
+      const finalAbs = path.join(repoDir, item.target);
+      const parentAbs = path.dirname(finalAbs);
+
+      // Create missing parent dirs and record each one
+      const missingDirs: string[] = [];
+      let probe = parentAbs;
+      while (!fs.existsSync(probe)) {
+        missingDirs.push(probe);
+        probe = path.dirname(probe);
+      }
+      for (const d of missingDirs.reverse()) {
+        fs.mkdirSync(d);
+        createdDirs.push(d);
+      }
+
+      const objPath = lfsObjectPath(repoDir, item.oid, opts.env);
+      const tmpName = `.${path.basename(finalAbs)}.vf-${randomBytes(6).toString('hex')}.tmp`;
+      const tmpAbs = path.join(parentAbs, tmpName);
+      tmpFiles.push(tmpAbs);
+
+      const copied = await copyStreamVerified(objPath, tmpAbs);
+      if (copied.oid !== item.oid || copied.size !== item.size) {
+        throw new ConflictError(`OBJECT_CORRUPT: ${item.target}`);
+      }
+
+      if (opts.beforePublish) {
+        await opts.beforePublish(item.target, tmpAbs);
+      }
+
+      // Recheck HEAD and parent realpath
+      const curHead = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env: opts.env });
+      if (curHead !== req.baseSha) {
+        throw new VideoFlowError(
+          `BASE_CHANGED: expected ${req.baseSha}, got ${curHead}`,
+          EXIT_CODE.CONFLICT,
+          'BASE_CHANGED',
+        );
+      }
+      const expectedParentDir = path.dirname(path.join(repoReal, item.target));
+      const actualParentReal = fs.realpathSync(parentAbs);
+      if (actualParentReal !== expectedParentDir) {
+        throw new InvalidPathError(`Parent directory realpath changed for ${item.target}`);
+      }
+
+      try {
+        fs.linkSync(tmpAbs, finalAbs);
+        fs.unlinkSync(tmpAbs);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          try {
+            fs.unlinkSync(tmpAbs);
+          } catch {
+            // ignore
+          }
+          // Re-plan this item and every later item in original order
+          plan = await planCart(repoDir, req.baseSha, req.items, opts);
+          const nextBlocking = plan.items.find((p) => p.issue);
+          if (nextBlocking) {
+            throw new ConflictError(`${nextBlocking.issue}: ${nextBlocking.target}`);
+          }
+          i -= 1;
+          continue;
+        }
+        throw err;
+      }
+
+      const st = fs.lstatSync(finalAbs);
+      createdFiles.push({
+        abs: finalAbs,
+        rel: item.target,
+        dev: st.dev,
+        ino: st.ino,
+        size: st.size,
+        oid: item.oid,
+      });
+      writtenTargets.add(item.target);
+    }
+
+    // Verify reuse targets were not replaced
+    for (const item of plan.items) {
+      if (item.action === 'reuse') {
+        const h = await hashFile(path.join(repoDir, item.target));
+        if (h.oid !== item.oid || h.size !== item.size) {
+          throw new ConflictError(`REUSE_CHANGED: ${item.target}`);
+        }
+      }
+    }
+
+    const now = new Date().toISOString();
+    upsertAppliedRecords(
+      repoDir,
+      plan.items.map((item) => ({
+        key: appliedRecordKey(item),
+        record: {
+          target: item.target,
+          oid: item.oid,
+          size: item.size,
+          appliedAt: now,
+        },
+      })),
+      opts.env,
+    );
+
+    return {
+      ...plan,
+      summary: {
+        ...plan.summary,
+        applied: true,
+      },
+    };
+  } catch (err) {
+    const { rolledBack, leftBehind } = await rollback();
+    const origCode = err instanceof VideoFlowError ? err.code : 'APPLY_FAILED';
+    throw new CartRollbackError(
+      err instanceof Error ? err.message : String(err),
+      rolledBack,
+      leftBehind,
+      origCode,
+    );
+  }
+}
+
 export async function applyCart(
   repoDir: string,
   req: CartRequest,
   opts: ApplyCartOptions = {},
 ): Promise<CartApplyResult> {
-  return withWriteLock(repoDir, async () => {
-    const isBare = gitStdout(['rev-parse', '--is-bare-repository'], { cwd: repoDir, env: opts.env });
-    if (isBare === 'true') {
-      throw new VideoFlowError('Repository is bare.', EXIT_CODE.VALIDATION, 'BARE_REPO');
-    }
-    fs.accessSync(repoDir, fs.constants.W_OK);
-
-    const headSha = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env: opts.env });
-    if (headSha !== req.baseSha) {
-      throw new VideoFlowError(
-        `BASE_CHANGED: expected ${req.baseSha}, got ${headSha}`,
-        EXIT_CODE.CONFLICT,
-        'BASE_CHANGED',
-      );
-    }
-    const repoReal = fs.realpathSync(repoDir);
-
-    const createdDirs: string[] = [];
-    const createdFiles: Array<{ abs: string; rel: string; dev: number; ino: number; size: number; oid: string }> = [];
-    const tmpFiles: string[] = [];
-
-    const rollback = async (): Promise<{ rolledBack: string[]; leftBehind: string[] }> => {
-      for (const tmp of tmpFiles) {
-        try {
-          fs.unlinkSync(tmp);
-        } catch {
-          // ignore
-        }
-      }
-      const rolledBack: string[] = [];
-      const leftBehind: string[] = [];
-      for (const rec of [...createdFiles].reverse()) {
-        try {
-          const st = fs.lstatSync(rec.abs);
-          if (st.dev === rec.dev && st.ino === rec.ino && st.size === rec.size) {
-            const h = await hashFile(rec.abs);
-            if (h.oid === rec.oid && h.size === rec.size) {
-              fs.unlinkSync(rec.abs);
-              rolledBack.push(rec.rel);
-              continue;
-            }
-          }
-          leftBehind.push(rec.rel);
-        } catch {
-          leftBehind.push(rec.rel);
-        }
-      }
-      for (const dir of [...createdDirs].reverse()) {
-        try {
-          fs.rmdirSync(dir);
-        } catch {
-          // only remove if empty
-        }
-      }
-      return { rolledBack, leftBehind };
-    };
-
-    try {
-      let plan = await planCart(repoDir, req.baseSha, req.items, opts);
-      const blocking = plan.items.find((i) => i.issue);
-      if (blocking) {
-        throw new ConflictError(`${blocking.issue}: ${blocking.target}`);
-      }
-
-      const writtenTargets = new Set<string>();
-      for (let i = 0; i < plan.items.length; i++) {
-        const item = plan.items[i]!;
-        if (item.action !== 'new' || writtenTargets.has(item.target)) {
-          continue;
-        }
-        const finalAbs = path.join(repoDir, item.target);
-        const parentAbs = path.dirname(finalAbs);
-
-        // Create missing parent dirs and record each one
-        const missingDirs: string[] = [];
-        let probe = parentAbs;
-        while (!fs.existsSync(probe)) {
-          missingDirs.push(probe);
-          probe = path.dirname(probe);
-        }
-        for (const d of missingDirs.reverse()) {
-          fs.mkdirSync(d);
-          createdDirs.push(d);
-        }
-
-        const objPath = lfsObjectPath(repoDir, item.oid, opts.env);
-        const tmpName = `.${path.basename(finalAbs)}.vf-${randomBytes(6).toString('hex')}.tmp`;
-        const tmpAbs = path.join(parentAbs, tmpName);
-        tmpFiles.push(tmpAbs);
-
-        const copied = await copyStreamVerified(objPath, tmpAbs);
-        if (copied.oid !== item.oid || copied.size !== item.size) {
-          throw new ConflictError(`OBJECT_CORRUPT: ${item.target}`);
-        }
-
-        if (opts.beforePublish) {
-          await opts.beforePublish(item.target, tmpAbs);
-        }
-
-        // Recheck HEAD and parent realpath
-        const curHead = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env: opts.env });
-        if (curHead !== req.baseSha) {
-          throw new VideoFlowError(
-            `BASE_CHANGED: expected ${req.baseSha}, got ${curHead}`,
-            EXIT_CODE.CONFLICT,
-            'BASE_CHANGED',
-          );
-        }
-        const expectedParentDir = path.dirname(path.join(repoReal, item.target));
-        const actualParentReal = fs.realpathSync(parentAbs);
-        if (actualParentReal !== expectedParentDir) {
-          throw new InvalidPathError(`Parent directory realpath changed for ${item.target}`);
-        }
-
-        try {
-          fs.linkSync(tmpAbs, finalAbs);
-          fs.unlinkSync(tmpAbs);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-            try {
-              fs.unlinkSync(tmpAbs);
-            } catch {
-              // ignore
-            }
-            // Re-plan this item and every later item in original order
-            plan = await planCart(repoDir, req.baseSha, req.items, opts);
-            const nextBlocking = plan.items.find((p) => p.issue);
-            if (nextBlocking) {
-              throw new ConflictError(`${nextBlocking.issue}: ${nextBlocking.target}`);
-            }
-            i -= 1;
-            continue;
-          }
-          throw err;
-        }
-
-        const st = fs.lstatSync(finalAbs);
-        createdFiles.push({
-          abs: finalAbs,
-          rel: item.target,
-          dev: st.dev,
-          ino: st.ino,
-          size: st.size,
-          oid: item.oid,
-        });
-        writtenTargets.add(item.target);
-      }
-
-      // Verify reuse targets were not replaced
-      for (const item of plan.items) {
-        if (item.action === 'reuse') {
-          const h = await hashFile(path.join(repoDir, item.target));
-          if (h.oid !== item.oid || h.size !== item.size) {
-            throw new ConflictError(`REUSE_CHANGED: ${item.target}`);
-          }
-        }
-      }
-
-      return {
-        ...plan,
-        summary: {
-          ...plan.summary,
-          applied: true,
-        },
-      };
-    } catch (err) {
-      const { rolledBack, leftBehind } = await rollback();
-      const origCode = err instanceof VideoFlowError ? err.code : 'APPLY_FAILED';
-      throw new CartRollbackError(
-        err instanceof Error ? err.message : String(err),
-        rolledBack,
-        leftBehind,
-        origCode,
-      );
-    }
-  }, opts.env);
+  return withWriteLock(repoDir, () => applyCartLocked(repoDir, req, opts), opts.env);
 }

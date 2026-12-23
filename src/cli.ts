@@ -1,16 +1,20 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
-import { saveSnapshot } from './save.js';
+import { saveCartPlan, saveSnapshot } from './save.js';
+import { validateSaveCommitRequest } from './save-plan.js';
 import { startServer } from './service/server.js';
 
-const VERSION = '0.5.8';
+const VERSION = '0.5.9';
 
 const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
   vf serve --repo <dir> [--port <n>]
   vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]
+  vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf --help
   vf --version
 `;
@@ -47,6 +51,8 @@ function parseSaveArgs(args: string[]): {
   repo: string;
   message: string;
   paths: string[];
+  planFile?: string;
+  requestId?: string;
   json: boolean;
   projectId?: string;
   budgetCapMillionths?: number;
@@ -54,6 +60,8 @@ function parseSaveArgs(args: string[]): {
   let repo = '';
   let message = 'snapshot';
   let json = false;
+  let planFile: string | undefined;
+  let requestId: string | undefined;
   let projectId: string | undefined;
   let budgetCapMillionths: number | undefined;
   const paths: string[] = [];
@@ -70,6 +78,10 @@ function parseSaveArgs(args: string[]): {
       repo = args[++i]!;
     } else if ((arg === '-m' || arg === '--message') && i + 1 < args.length) {
       message = args[++i]!;
+    } else if (arg === '--plan' && i + 1 < args.length) {
+      planFile = args[++i]!;
+    } else if (arg === '--request-id' && i + 1 < args.length) {
+      requestId = args[++i]!;
     } else if (arg === '--paths' && i + 1 < args.length) {
       while (i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
         const raw = args[++i]!;
@@ -97,13 +109,18 @@ function parseSaveArgs(args: string[]): {
   if (!repo) {
     die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
   }
-  if (paths.length === 0) {
-    die('Missing required --paths <paths>.', EXIT_CODE.VALIDATION);
+  if (planFile && paths.length > 0) {
+    die('--plan and --paths are mutually exclusive.', EXIT_CODE.VALIDATION);
+  }
+  if (!planFile && paths.length === 0) {
+    die('Missing required --paths <paths> or --plan <file>.', EXIT_CODE.VALIDATION);
   }
   return {
     repo: path.resolve(repo),
     message,
     paths,
+    ...(planFile !== undefined ? { planFile: path.resolve(planFile) } : {}),
+    ...(requestId !== undefined ? { requestId } : {}),
     json,
     ...(projectId !== undefined ? { projectId } : {}),
     ...(budgetCapMillionths !== undefined ? { budgetCapMillionths } : {}),
@@ -134,7 +151,21 @@ async function main(): Promise<void> {
 
   if (cmd === 'save') {
     const parsed = parseSaveArgs(rest);
-    const result = await saveSnapshot(parsed.repo, parsed);
+    const result = parsed.planFile
+      ? await (() => {
+          const raw = JSON.parse(fs.readFileSync(parsed.planFile!, 'utf8')) as Record<string, unknown>;
+          if (!raw.requestId) raw.requestId = parsed.requestId ?? randomUUID();
+          if (parsed.message && !raw.message) raw.message = parsed.message;
+          const req = validateSaveCommitRequest(raw);
+          return saveCartPlan(parsed.repo, {
+            ...req,
+            ...(parsed.projectId !== undefined ? { projectId: parsed.projectId } : {}),
+            ...(parsed.budgetCapMillionths !== undefined
+              ? { budgetCapMillionths: parsed.budgetCapMillionths }
+              : {}),
+          });
+        })()
+      : await saveSnapshot(parsed.repo, parsed);
     if (parsed.json) {
       process.stdout.write(`${JSON.stringify(result)}\n`);
     } else if (result.status === 'no_change') {
