@@ -1,4 +1,4 @@
-# VideoFlow v0.5.9
+# VideoFlow v0.5.10
 
 Lean Git/LFS snapshot browser and cart applicator for video projects.
 
@@ -23,9 +23,15 @@ vf save --repo <dir> --plan <file.json> [-m <message>] [--request-id <uuid>] [--
 
 ## GUI (3 columns)
 
-- **Left:** commit graph with SVG lanes/merge edges and distinct `HEAD` vs selected markers.
+- **Left:** continuous single-SVG commit graph with reserved main line (blue), deterministic branch colours (first side line along main line uses reserved orange), non-overlapping dangling stubs, constant graph width, selection-only ring updates, and a "主线未确认" hint when `headSha` is not in the list.
 - **Middle:** LFS asset list with `kind` (`image`/`video`/`audio`/`other`) and hover/focus/click preview popover (abort-on-close, no autoplay).
 - **Right:** cart with per-item checkboxes (checked by default), missing-object Save guard, **Apply**, and **Save (n)** confirm dialog with receipt reconciliation.
+
+## Scope of Each Feature
+
+- **Read-only browsing & lookup:** `vf serve`, `GET /api/snapshots`, `GET /api/show`, `GET /api/media` (never modifies workspace or HEAD).
+- **Cut & save:** `vf save --paths` and `vf save --plan` (plus `/api/save/plan`, `/api/save/commit`, `/api/save/status` for `--plan`). Does not create release tags.
+- **Publish:** native `git tag -a` on an explicitly approved cut commit only (local annotated tag, no extra commit, no force overwrite, no push/upload). See `skills/videoflow/SKILL.md` for full agent workflow and scope rules.
 
 ## API
 

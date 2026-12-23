@@ -1,32 +1,52 @@
 ---
 name: videoflow
-description: Lean Git/LFS snapshot browser and cart applicator for video projects (v0.5.9).
+description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.10）。
 ---
 
-# VideoFlow v0.5.9
+# VideoFlow Skill (v0.5.10)
 
-## Commands
+本 Skill 仅使用 VideoFlow v0.5.10 现有命令集（`vf serve`、`vf save`）与原生 Git（`git tag -a`），不依赖已移除的子命令。
 
-- Start the local 3-column GUI and API server:
-  `vf serve --repo <dir> [--port <n>]`
-- Save a path-scoped snapshot:
-  `vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]`
-- Save a confirmed cart plan JSON (mutually exclusive with `--paths`):
-  `vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]`
+## 权限边界（Scopes）
 
-## GUI (3 columns)
+| 用户指令示例 | 允许操作 | 禁止操作（反例） |
+|---|---|---|
+| “找给我看” / “帮我找回上一版素材” | 只读查询 `/api/snapshots`、`/api/show`、`/api/media` | 不调用 `/api/save/plan`、不执行 `vf save`、不修改工作区 |
+| “用 B 做一版” / “混用几次提交” / “只换旁白，另存试剪” | 生成保存计划、提交试剪快照、调用 `vf save --paths` | 不自动打发布标签，不覆盖未授权路径 |
+| “批准试剪 2 发布为 V6” | 仅对指定的试剪提交与版本号创建本地附注标签 `git tag -a` | 不更改其他标签，不强制覆盖，不 push/上传 |
+| “继续” | 继续当前已授权步骤 | 不扩大权限范围，不自动从“试剪”升级到“发布” |
 
-- **Left:** commit graph with SVG lanes/merge edges and distinct `HEAD` vs selected markers.
-- **Middle:** LFS asset list with `kind` (`image`/`video`/`audio`/`other`) and hover/focus/click preview popover (abort-on-close, no autoplay).
-- **Right:** cart with checkboxes, missing-object Save guard, **Apply**, and **Save (n)** confirm dialog with idempotent `requestId` reconciliation.
+## 标准工作流
 
-## HTTP API
+### 1. 环境预检（Preflight）
+确认仓库路径、当前分支、`HEAD`、`vf`、`git`、`git-lfs` 与（剪辑时需要的）OpenMontage。若已有可用的 `vf serve` URL，直接复用。每次写入前重新核对工作区、分支、预期 `HEAD` 与目标路径。
 
-- `GET /api/snapshots` — list commits (`headSha`, `headRef`, `repo`, `baseSha`)
-- `GET /api/show?sha=<ref>` — list LFS assets determined by `filter=lfs` at `<sha>` (with `kind`)
-- `GET /api/media?sha=<ref>&path=<p>&oid=<oid>` — stream local LFS object with Byte Range support
-- `POST /api/cart/preview` — pure read-only allocation plan
-- `POST /api/cart/apply` — locked, streaming, no-overwrite apply with rollback
-- `POST /api/save/plan` — build save plan with `planHash` and blocking checks (same-origin)
-- `POST /api/save/commit` — commit confirmed plan with journal and CAS `update-ref` (same-origin)
-- `GET /api/save/status?requestId=<uuid>` — query save request status (`committed`, `not_committed`, `unknown`)
+### 2. 只读检索（Lookup）
+1. `GET /api/snapshots` 获取提交列表与 `headSha` / `headRef` / `workspaceId`。
+2. `GET /api/show?sha=<fullSha>` 获取该提交下由 `filter=lfs` 判定的素材列表。
+3. `GET /api/media?sha=<fullSha>&path=<p>&oid=<oid>` 读取本地 LFS 对象字节。
+- 对象缺失或 OID 不一致时立即停止，严禁以工作区同名文件替代。
+- 相同 OID 去重并保留全部来源；同名不同内容素材显式编号区分。
+
+### 3. 计划与提交（Plan & Commit）
+- `POST /api/save/plan`：同源请求（`Host`/`Origin` 为 `http://127.0.0.1:<port>`，`Content-Type: application/json`），请求体仅包含 `workspaceId` 与 `items`（不得传入 `message` 或 `requestId`）。响应体即为 `plan`。
+- 保存计划文件：精确包含 `requestId`、`message`、`planHash`、`plan` 四个键。
+- 执行 `vf save --repo <dir> --plan <file.json> --json` 提交快照。
+- 详见 [api-walkthrough.md](references/api-walkthrough.md) 与 `examples/*.json`。
+
+### 4. 试剪导出（Cut）
+使用 OpenMontage 完成时间轴与导出后，仅针对本轮改动路径执行 `vf save --repo <dir> --paths <paths...> --message <msg> --json`。对照时间轴与成片文件双重校验。向用户交付可播放媒体时必须使用附件，不得仅提供 `127.0.0.1` 链接。
+
+### 5. 发布定义（Publish — 依据 v0.5.10 §7）
+发布是指为**用户已明确批准的试剪提交**创建**本地附注标签（annotated tag）**：
+- 不生成额外提交。
+- 不执行 `git push` 或任何外部上传。
+- 不使用 `-f` 强制覆盖已有标签。
+- 完整审批核对、记录模板、标签回读与异常恢复流程见 [publish-and-recovery.md](references/publish-and-recovery.md)。
+
+## 参考文档
+
+- [api-walkthrough.md](references/api-walkthrough.md) — 完整 HTTP API 与 CLI 调用步骤
+- [publish-and-recovery.md](references/publish-and-recovery.md) — 6 个关键节点记录模板、发布步骤与异常处理表
+- [multica-setup.md](references/multica-setup.md) — Multica Agent 部署与依赖清单
+- [acceptance-template.md](references/acceptance-template.md) — §8.2 验收记录模板
