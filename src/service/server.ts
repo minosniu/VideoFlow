@@ -12,6 +12,7 @@ import {
 } from '../cart.js';
 import { BlockedError, SaveFailedError, VideoFlowError } from '../errors.js';
 import { checkObject, lfsObjectPath } from '../git/lfs.js';
+import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
 import { headRef, headSha, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
 import { mimeFromPath, parseByteRange } from '../gui/range.js';
 import { getSaveRequestStatus, PlanChangedError, saveCartPlan } from '../save.js';
@@ -59,9 +60,13 @@ function errorToStatus(err: unknown): number {
       err.code === 'TREE_VERIFY_FAILED' ||
       err.code === 'RESULT_UNKNOWN' ||
       err.code === 'REQUEST_ID_USED' ||
-      err.code === 'SAVE_FAILED'
+      err.code === 'SAVE_FAILED' ||
+      err.code === 'SOURCES_PATH_CONFLICT'
     ) {
       return 409;
+    }
+    if (err.code === 'TOO_MANY_RELEASES') {
+      return 422;
     }
     if (
       err.code === 'INVALID_REQUEST' ||
@@ -70,11 +75,16 @@ function errorToStatus(err: unknown): number {
       err.code === 'VALIDATION' ||
       err.code === 'NOT_LFS' ||
       err.code === 'POINTER_MISMATCH' ||
-      err.code === 'BARE_REPO'
+      err.code === 'BARE_REPO' ||
+      err.code === 'SOURCES_MALFORMED'
     ) {
       return 400;
     }
-    if (err.code === 'SOURCE_MISSING' || err.code === 'OBJECT_MISSING') {
+    if (
+      err.code === 'SOURCE_MISSING' ||
+      err.code === 'OBJECT_MISSING' ||
+      err.code === 'SOURCE_SHA_MISSING'
+    ) {
       return 404;
     }
   }
@@ -90,6 +100,16 @@ function checkSameOrigin(req: http.IncomingMessage, port: number): boolean {
   if (origin !== expectedOrigin) return false;
   const ct = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
   if (ct !== 'application/json') return false;
+  return true;
+}
+
+function checkReadOrigin(req: http.IncomingMessage, port: number): boolean {
+  const expectedHost = `127.0.0.1:${port}`;
+  const expectedOrigin = `http://${expectedHost}`;
+  if (req.headers.host !== expectedHost) return false;
+  if (req.headers.origin !== undefined && req.headers.origin !== expectedOrigin) return false;
+  const fetchSite = req.headers['sec-fetch-site'];
+  if (fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none') return false;
   return true;
 }
 
@@ -149,6 +169,17 @@ export async function startServer(
           res.end(js);
           return;
         }
+      }
+
+      if (method === 'GET' && pathname === '/api/graph/releases') {
+        if (!checkReadOrigin(req, listenPort)) {
+          sendJson(res, 403, { code: 'FORBIDDEN_ORIGIN', error: 'Forbidden origin.', items: [] });
+          return;
+        }
+        const graph = buildReleaseGraph(repoDir, options.env);
+        const snapshotReuse = buildSnapshotReuse(repoDir, options.env);
+        sendJson(res, 200, { ...graph, snapshotReuse });
+        return;
       }
 
       if (method === 'GET' && pathname === '/api/snapshots') {

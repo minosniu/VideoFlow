@@ -79,6 +79,7 @@ export class SaveFailedError extends VideoFlowError {
   readonly rolledBack: string[];
   readonly leftBehind: string[];
   readonly targets: string[];
+  readonly orphanObjects?: boolean;
 
   constructor(
     message: string,
@@ -88,6 +89,7 @@ export class SaveFailedError extends VideoFlowError {
       leftBehind: string[];
       targets: string[];
       code?: string;
+      orphanObjects?: boolean;
     },
   ) {
     super(message, EXIT_CODE.CONFLICT, details.code ?? 'SAVE_FAILED');
@@ -95,5 +97,8 @@ export class SaveFailedError extends VideoFlowError {
     this.rolledBack = details.rolledBack;
     this.leftBehind = details.leftBehind;
     this.targets = details.targets;
+    if (details.orphanObjects !== undefined) {
+      this.orphanObjects = details.orphanObjects;
+    }
   }
 }

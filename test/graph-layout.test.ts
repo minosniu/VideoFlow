@@ -222,4 +222,63 @@ describe('v0.5.10 graph-layout', () => {
     const r2 = layoutGraph(snaps, { headSha: snaps[0]!.sha });
     assert.deepEqual(r1, r2);
   });
+
+  it('v0.5.11 layoutReuseCorridor assigns non-overlapping lanes', async () => {
+    const { layoutReuseCorridor } = await loadGraphLayout();
+    const rows = new Map([
+      ['a', 0],
+      ['b', 1],
+      ['c', 2],
+      ['d', 3],
+    ]);
+    const res = layoutReuseCorridor(rows, [
+      { from: 'a', to: 'c' },
+      { from: 'b', to: 'd' },
+      { from: 'd', to: 'd', dangling: true },
+    ]);
+    assert.equal(res.corridorLanes, 2);
+    assert.equal(res.paths.length, 3);
+    const ac = res.paths.find((p: { edgeKey: string }) => p.edgeKey === 'a->c');
+    const bd = res.paths.find((p: { edgeKey: string }) => p.edgeKey === 'b->d');
+    assert.ok(ac && bd);
+    assert.notEqual(ac.corridorLane, bd.corridorLane);
+  });
+
+  it('v0.5.11 releaseGraphToSnapshots converts branch/merge DAG to 4 segments', async () => {
+    const { layoutGraph, releaseGraphToSnapshots } = await loadGraphLayout();
+    const graph = {
+      nodes: [
+        { id: 'n0', tag: 'V1', sha: 's1' },
+        { id: 'n1', tag: 'V2', sha: 's2' },
+        { id: 'n2', tag: 'V3', sha: 's3' },
+        { id: 'n3', tag: 'V4', sha: 's4' },
+      ],
+      ancestryEdges: [
+        { from: 'n0', to: 'n1' },
+        { from: 'n0', to: 'n2' },
+        { from: 'n1', to: 'n3' },
+        { from: 'n2', to: 'n3' },
+      ],
+    };
+    const pseudo = releaseGraphToSnapshots(graph);
+    assert.equal(pseudo.length, 4);
+    assert.equal(pseudo[0]!.sha, 'n3');
+    const laid = layoutGraph(pseudo, {});
+    assert.equal(laid.rows.length, 4);
+    assert.ok(laid.segments.length >= 4);
+    assert.ok(laid.segments.every((s: { kind: string }) => s.kind === 'solid'));
+  });
+
+  it('v0.5.11 index.html creates #graph-svg after both commits and releases branches in renderGraph', () => {
+    const html = fs.readFileSync(path.resolve(process.cwd(), 'src/gui/index.html'), 'utf8');
+    const fnStart = html.indexOf('function renderGraph()');
+    assert.ok(fnStart !== -1, 'renderGraph not found');
+    const fnSlice = html.slice(fnStart, fnStart + 4000);
+    const svgIdx = fnSlice.indexOf("svg.setAttribute('id', 'graph-svg')");
+    assert.ok(svgIdx !== -1, '#graph-svg creation missing in renderGraph');
+    const releasesBranchIdx = fnSlice.indexOf("state.graphMode === 'releases'");
+    assert.ok(releasesBranchIdx !== -1 && releasesBranchIdx < svgIdx);
+    const between = fnSlice.slice(releasesBranchIdx, svgIdx);
+    assert.equal(/\breturn\s*;/.test(between), false, 'releases branch must not return before creating #graph-svg');
+  });
 });

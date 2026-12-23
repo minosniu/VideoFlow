@@ -97,7 +97,7 @@ interface TreeBlob {
   blobSize: number;
 }
 
-function readBlobsBatch(
+export function readBlobsBatch(
   repoDir: string,
   blobShas: string[],
   env?: NodeJS.ProcessEnv,
@@ -156,6 +156,7 @@ export function readSnapshotAssets(
     const blobSha = meta[2] ?? '';
     const sizeRaw = meta[3] ?? '0';
     if (type !== 'blob') continue;
+    if (filePath.startsWith('.videoflow/')) continue;
     const blobSize = sizeRaw === '-' ? 0 : Number(sizeRaw);
     blobs.push({ path: filePath, blobSha, blobSize });
   }

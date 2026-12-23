@@ -8,7 +8,7 @@ import { BlockedError, EXIT_CODE, SaveFailedError, VideoFlowError } from './erro
 import { gitStdout, runGit } from './git/exec.js';
 import { checkObject, hashFile, isSecretPath, lfsAttr, parseLfsPointer } from './git/lfs.js';
 import { withWriteLock } from './git/lock.js';
-import { headRef, headSha } from './git/snapshots.js';
+import { assetKindFromPath, headRef, headSha } from './git/snapshots.js';
 import { assertPosixRelativePath } from './paths.js';
 import { checkReceiptsAndBudget, type SaveCheckOptions } from './save-checks.js';
 import { buildSavePlan, type SavePlanResult } from './save-plan.js';
@@ -289,6 +289,130 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
   }, opts.env);
 }
 
+const SOURCES_MANIFEST_PATH = '.videoflow/sources.json';
+const MAX_SOURCES_MANIFEST_BYTES = 256 * 1024;
+
+export interface SourcesManifestItem {
+  sourceSha: string;
+  sourcePath: string;
+  oid: string;
+  target: string;
+  kind: 'image' | 'video' | 'audio' | 'other';
+  size: number;
+}
+
+export interface SourcesManifest {
+  version: 1;
+  items: SourcesManifestItem[];
+}
+
+export function buildSourcesManifest(
+  planItems: ReadonlyArray<{
+    sourceSha: string;
+    sourcePath: string;
+    oid: string;
+    target: string;
+    size: number;
+  }>,
+  changedTargets: ReadonlyArray<string>,
+): { manifest: SourcesManifest; json: string } {
+  const changedSet = new Set(changedTargets);
+  const byTarget = new Map<string, SourcesManifestItem>();
+  for (const item of planItems) {
+    if (!changedSet.has(item.target)) continue;
+    if (byTarget.has(item.target)) continue;
+    byTarget.set(item.target, {
+      sourceSha: item.sourceSha,
+      sourcePath: item.sourcePath,
+      oid: item.oid,
+      target: item.target,
+      kind: assetKindFromPath(item.target),
+      size: item.size,
+    });
+  }
+  const items = [...byTarget.values()].sort((a, b) =>
+    a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+  );
+  const manifest: SourcesManifest = { version: 1, items };
+  const json = JSON.stringify(manifest, null, 2) + '\n';
+  if (Buffer.byteLength(json, 'utf8') > MAX_SOURCES_MANIFEST_BYTES) {
+    throw new VideoFlowError(
+      `SOURCES_MALFORMED: manifest exceeds ${MAX_SOURCES_MANIFEST_BYTES} bytes`,
+      EXIT_CODE.VALIDATION,
+      'SOURCES_MALFORMED',
+    );
+  }
+  return { manifest, json };
+}
+
+function checkSourcesPathConflict(
+  repoDir: string,
+  headCommit: string,
+  env?: NodeJS.ProcessEnv,
+): void {
+  const headBlobRes = runGit(['rev-parse', '--verify', `${headCommit}:${SOURCES_MANIFEST_PATH}`], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  const headBlob = headBlobRes.status === 0 ? headBlobRes.stdout.trim() : '';
+
+  const indexBlobRes = runGit(['rev-parse', '--verify', `:${SOURCES_MANIFEST_PATH}`], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  if (indexBlobRes.status === 0 && indexBlobRes.stdout.trim() !== headBlob) {
+    throw new VideoFlowError(
+      `SOURCES_PATH_CONFLICT: staged ${SOURCES_MANIFEST_PATH} differs from HEAD`,
+      EXIT_CODE.CONFLICT,
+      'SOURCES_PATH_CONFLICT',
+    );
+  }
+
+  const wtPath = path.join(repoDir, SOURCES_MANIFEST_PATH);
+  if (fs.existsSync(wtPath)) {
+    const wtBlob = gitStdout(['hash-object', '--no-filters', '--', SOURCES_MANIFEST_PATH], {
+      cwd: repoDir,
+      env,
+    });
+    if (wtBlob !== headBlob) {
+      throw new VideoFlowError(
+        `SOURCES_PATH_CONFLICT: worktree ${SOURCES_MANIFEST_PATH} differs from HEAD`,
+        EXIT_CODE.CONFLICT,
+        'SOURCES_PATH_CONFLICT',
+      );
+    }
+  }
+}
+
+function pinUntaggedSourceShas(
+  repoDir: string,
+  sourceShas: Iterable<string>,
+  env?: NodeJS.ProcessEnv,
+): void {
+  const distinct = [...new Set(sourceShas)];
+  if (distinct.length === 0) return;
+
+  for (const sha of distinct) {
+    const refName = `refs/videoflow/sources/${sha}`;
+    const existing = runGit(['rev-parse', '--verify', refName], {
+      cwd: repoDir,
+      env,
+      allowFail: true,
+    });
+    if (existing.status === 0) continue;
+
+    const containing = runGit(
+      ['for-each-ref', '--contains', sha, '--format=%(refname)', 'refs/tags', 'refs/heads'],
+      { cwd: repoDir, env },
+    ).stdout.trim();
+    if (containing.length > 0) continue;
+
+    runGit(['update-ref', refName, sha], { cwd: repoDir, env });
+  }
+}
+
 export async function saveCartPlan(
   repoDir: string,
   opts: SaveCartPlanOptions,
@@ -355,6 +479,23 @@ export async function saveCartPlan(
       targetOidCheck.set(item.target, item.oid);
     }
 
+    // Precheck that every distinct sourceSha exists as a commit in the object store
+    const distinctSourceShas = [...new Set(opts.plan.items.map((i) => i.sourceSha))];
+    for (const srcSha of distinctSourceShas) {
+      const exists = runGit(['cat-file', '-e', `${srcSha}^{commit}`], {
+        cwd: repoDir,
+        env: opts.env,
+        allowFail: true,
+      });
+      if (exists.status !== 0) {
+        throw new VideoFlowError(
+          `SOURCE_SHA_MISSING: ${srcSha} is not a commit in this repository`,
+          EXIT_CODE.VALIDATION,
+          'SOURCE_SHA_MISSING',
+        );
+      }
+    }
+
     const freshPlan = await buildSavePlan(
       repoDir,
       {
@@ -385,6 +526,7 @@ export async function saveCartPlan(
     }
 
     checkReceiptsAndBudget(repoDir, opts);
+    checkSourcesPathConflict(repoDir, currentHead, opts.env);
 
     const targets = [...new Set(freshPlan.items.map((i) => i.target))];
 
@@ -512,8 +654,21 @@ export async function saveCartPlan(
         throw new BlockedError('LFS_INTEGRITY_FAILED', badLfs);
       }
 
+      // 5b. Build and write .videoflow/sources.json into a second tree (after verification)
+      const { manifest, json: manifestJson } = buildSourcesManifest(freshPlan.items, changedTargets);
+      const manifestBlob = runGit(['hash-object', '-w', '--no-filters', '--stdin'], {
+        cwd: repoDir,
+        env: opts.env,
+        input: manifestJson,
+      }).stdout.trim();
+      runGit(['update-index', '--add', '--cacheinfo', `100644,${manifestBlob},${SOURCES_MANIFEST_PATH}`], {
+        cwd: repoDir,
+        env: idxEnv,
+      });
+      const finalTree = gitStdout(['write-tree'], { cwd: repoDir, env: idxEnv });
+
       // 6. Commit
-      const candidateSha = gitStdout(['commit-tree', newTree, '-p', currentHead, '-m', opts.message], {
+      const candidateSha = gitStdout(['commit-tree', finalTree, '-p', currentHead, '-m', opts.message], {
         cwd: repoDir,
         env: opts.env,
       });
@@ -543,7 +698,7 @@ export async function saveCartPlan(
       if (updRes.status !== 0) {
         throw new SaveFailedError(
           `CAS update-ref failed for ${currentRef}: ${updRes.stderr.trim() || 'ref moved'}`,
-          { phase: 'commit', rolledBack: [], leftBehind: [], targets, code: 'CONFLICT' },
+          { phase: 'commit', rolledBack: [], leftBehind: [], targets, code: 'CONFLICT', orphanObjects: true },
         );
       }
 
@@ -553,8 +708,16 @@ export async function saveCartPlan(
 
       writeJournal(repoDir, { ...journal, state: 'committed' }, opts.env);
 
+      // 8b. Pin untagged source SHAs
+      pinUntaggedSourceShas(
+        repoDir,
+        manifest.items.map((i) => i.sourceSha),
+        opts.env,
+      );
+
       // 9. Index sync
-      const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...changedTargets], {
+      const syncPaths = [...changedTargets, SOURCES_MANIFEST_PATH];
+      const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...syncPaths], {
         cwd: repoDir,
         env: opts.env,
         allowFail: true,
@@ -567,7 +730,7 @@ export async function saveCartPlan(
           ref: currentRef,
           targets,
           warning: 'INDEX_SYNC_FAILED',
-          hint: `Run: git reset -q HEAD -- ${changedTargets.join(' ')}`,
+          hint: `Run: git reset -q HEAD -- ${syncPaths.join(' ')}`,
         };
       }
 

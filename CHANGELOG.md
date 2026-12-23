@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.11
+
+- **Manifest write (`saveCartPlan`)**: Writes increment-only `.videoflow/sources.json` (version 1) after step-5 tree verification using `hash-object -w --no-filters --stdin` and `update-index --add --cacheinfo`, with `SOURCE_SHA_MISSING` precheck, `SOURCES_PATH_CONFLICT` conflict check, `orphanObjects: true` on post-hash commit failure, and `refs/videoflow/sources/<sha>` pinning for sources unreachable from `refs/tags` or `refs/heads`.
+- **Release relation graph (`src/git/relations.ts`)**: Read-only annotated-tag enumeration (>500 throws `TOO_MANY_RELEASES`), locale-independent natural sort, ancestry edges with transitive reduction, manifest ownership & restore detection, two-sided LFS/OID validation, `buildSnapshotReuse()`, and `toMermaidReleaseGraph()`.
+- **CLI & HTTP API**: Added `vf releases --repo <dir> [--mermaid|--json]` (default Mermaid, diagnostics to stderr) and `GET /api/graph/releases` with `checkReadOrigin()`.
+- **GUI**: Added `提交图 | 发布关系图` view toggle, left dashed-edge reuse corridor, dangling stub (`来源不在历史`), reuse edge popover, and collapsible diagnostics list.
+
+
 ## 0.5.10
 
 - **Commit graph (Work A):**
