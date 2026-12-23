@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { saveSnapshot } from '../src/archive/save.js';
 import { BlockedError } from '../src/errors.js';
 import { applyPickRemix } from '../src/remix/pick-plan.js';
+import { resolveCutAt } from '../src/remix/native.js';
 
 function initTempGitRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v057-cut-'));
@@ -97,5 +98,13 @@ describe('v0.5.7 A6/A7: cutPointer updates and AMBIGUOUS_TARGET blocking', () =>
     } finally {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
+  });
+
+  it('resolveCutAt refuses ordinal indexing unless explicitCut is true', () => {
+    const ed = { cuts: [{ source: 'assets/a.mp4', in_seconds: 0, out_seconds: 2 }] };
+    assert.equal(resolveCutAt(ed, { ordinal: 1 }), null);
+    const explicit = resolveCutAt(ed, { ordinal: 1, explicitCut: true });
+    assert.ok(explicit);
+    assert.equal(explicit.index, 0);
   });
 });

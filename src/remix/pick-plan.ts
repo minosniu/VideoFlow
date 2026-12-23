@@ -145,7 +145,7 @@ export function applyPickRemix(
   baseRef: string,
   selections: PickSelection[],
   envOrOptions?: NodeJS.ProcessEnv | ApplyPickRemixOptions,
-): { sha: string; opId: string; pickRecords: PickRecord[]; pinnedRefs: string[] } {
+): { sha: string; opId: string; pickRecords: PickRecord[]; pinnedRefs: string[]; schemaStatus: 'verified' | 'unverified' } {
   const opts: ApplyPickRemixOptions =
     envOrOptions && ('expectedPlanDigest' in envOrOptions || 'env' in envOrOptions)
       ? (envOrOptions as ApplyPickRemixOptions)
@@ -167,6 +167,7 @@ export function applyPickRemix(
   const evidence: Array<{ path: string; content: string }> = [];
   const pickRecords: PickRecord[] = [];
   const pinnedRefs: string[] = [];
+  let schemaStatus: 'verified' | 'unverified' = 'unverified';
 
   for (let i = 0; i < plan.items.length; i += 1) {
     const item = plan.items[i]!;
@@ -255,6 +256,9 @@ export function applyPickRemix(
               `BLOCKED EDIT_DECISIONS_SCHEMA_INVALID: ${errMsg}`,
             );
           }
+          schemaStatus = 'unverified';
+        } else {
+          schemaStatus = 'verified';
         }
       }
       if (!pathsToSave.includes('edit_decisions.json')) {
@@ -293,5 +297,5 @@ export function applyPickRemix(
     env,
   });
 
-  return { sha: saved.sha, opId, pickRecords, pinnedRefs };
+  return { sha: saved.sha, opId, pickRecords, pinnedRefs, schemaStatus };
 }
