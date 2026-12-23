@@ -400,11 +400,11 @@
         body.innerHTML = '';
 
         if (!asset.localAvailable) {
-          body.append(el('div', { class: 'banner error' }, '本地缺少对象'));
+          body.append(el('div', { class: 'banner error' }, t('preview.missingObject')));
           return;
         }
         if (asset.kind === 'other') {
-          body.append(el('div', { class: 'banner' }, '该格式不支持预览，仍可保存'));
+          body.append(el('div', { class: 'banner' }, t('preview.unsupported')));
           return;
         }
         if (!preview.isCurrent(req.token)) return;
@@ -462,7 +462,7 @@
         );
       }
       if (items.length === 0) {
-        body.append(el('div', { class: 'muted' }, '来源不在历史'));
+        body.append(el('div', { class: 'muted' }, t('graph.reuseMissing')));
       }
       pop.style.left = `${Math.min(ev.clientX + 10, window.innerWidth - 380)}px`;
       pop.style.top = `${Math.min(ev.clientY + 10, window.innerHeight - 160)}px`;
@@ -483,7 +483,7 @@
         return;
       }
       det.style.display = 'block';
-      sum.textContent = `诊断 (${diags.length})`;
+      sum.textContent = t('graph.diagSummary', { count: diags.length });
       for (const d of diags) {
         const extra = Object.entries(d)
           .filter(([k]) => k !== 'code')
@@ -536,7 +536,7 @@
             lbl.setAttribute('y', String(yTo - 12));
             lbl.setAttribute('fill', '#d29922');
             lbl.setAttribute('font-size', '9');
-            lbl.textContent = '来源不在历史';
+            lbl.textContent = t('graph.reuseMissing');
             gReuse.appendChild(lbl);
           } else {
             const yFrom = yc(p.fromRow);
@@ -859,10 +859,10 @@
       wrap.innerHTML = '';
       for (const it of plan.items) {
         const badges = [];
-        if (it.renamed) badges.push(el('span', { class: 'badge warn' }, '重命名'));
-        if (it.action === 'reuse') badges.push(el('span', { class: 'badge accent' }, '复用'));
-        if (it.applied) badges.push(el('span', { class: 'badge head' }, '已 Apply'));
-        if (it.untracked) badges.push(el('span', { class: 'badge' }, '未跟踪将提交'));
+        if (it.renamed) badges.push(el('span', { class: 'badge warn' }, t('save.renamed')));
+        if (it.action === 'reuse') badges.push(el('span', { class: 'badge accent' }, t('save.reuse')));
+        if (it.applied) badges.push(el('span', { class: 'badge head' }, t('save.applied')));
+        if (it.untracked) badges.push(el('span', { class: 'badge' }, t('save.untracked')));
         if (it.issue) badges.push(el('span', { class: 'badge danger' }, it.issue));
         wrap.append(el('div', { style: 'padding:5px 0;border-bottom:1px solid var(--border);' },
           el('div', { class: 'mono' }, `${it.sourcePath} → ${it.target}`),
@@ -1026,7 +1026,7 @@
       }
       localStorage.removeItem(PENDING_KEY);
       if (data.status === 'no_change') {
-        $('cart-feedback').append(el('div', { class: 'banner warn' }, '没有变化，未创建提交（所选素材与当前 HEAD 内容一致，若需新建提交请选择与 HEAD 不同的历史版本素材）'));
+        $('cart-feedback').append(el('div', { class: 'banner warn' }, t('cart.noChange')));
         return;
       }
       const checked = cart.checkedItems();
@@ -1066,12 +1066,12 @@
         wrap.innerHTML = '';
         if (st.status === 'committed') {
           localStorage.removeItem(PENDING_KEY);
-          wrap.append(el('div', { class: 'banner ok' }, `上次保存已提交: ${(st.sha || '').slice(0, 7)}`));
+          wrap.append(el('div', { class: 'banner ok' }, t('reconcile.committed', { sha: (st.sha || '').slice(0, 7) })));
         } else if (st.status === 'not_committed') {
           localStorage.removeItem(PENDING_KEY);
         } else {
           $('btn-save').disabled = true;
-          wrap.append(el('div', { class: 'banner error' }, `上次保存结果未知，请手动检查：${st.hint || 'git log -n 5'}`));
+          wrap.append(el('div', { class: 'banner error' }, t('reconcile.unknown', { hint: st.hint || 'git log -n 5' })));
         }
       } catch {
         localStorage.removeItem(PENDING_KEY);
