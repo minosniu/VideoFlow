@@ -166,7 +166,7 @@ export async function buildSavePlan(
   }
   const ref = headRef(repoDir, opts.env);
   if (!ref) {
-    throw new VideoFlowError('DETACHED_HEAD: checkout a branch before saving.', EXIT_CODE.CONFLICT, 'DETACHED_HEAD');
+    throw new VideoFlowError('checkout a branch before saving.', EXIT_CODE.CONFLICT, 'DETACHED_HEAD');
   }
   const sha = headSha(repoDir, opts.env);
   const repo = fs.realpathSync(repoDir);

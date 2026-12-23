@@ -341,7 +341,7 @@ export async function saveCartPlan(
     }
     const currentRef = headRef(repoDir, opts.env);
     if (!currentRef) {
-      throw new VideoFlowError('DETACHED_HEAD: checkout a branch before saving.', EXIT_CODE.CONFLICT, 'DETACHED_HEAD');
+      throw new VideoFlowError('checkout a branch before saving.', EXIT_CODE.CONFLICT, 'DETACHED_HEAD');
     }
     const currentHead = headSha(repoDir, opts.env);
 

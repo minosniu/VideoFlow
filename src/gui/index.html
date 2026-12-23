@@ -125,6 +125,7 @@
       background: #1b2029;
     }
     .banner.error { border-color: var(--danger); background: #2a1618; }
+    .banner.warn { border-color: var(--warn); background: #2b2412; }
     .banner.ok { border-color: var(--head); background: #14261c; }
     #popover {
       position: fixed;
@@ -597,7 +598,7 @@
       }
       localStorage.removeItem(PENDING_KEY);
       if (data.status === 'no_change') {
-        $('cart-feedback').append(el('div', { class: 'banner' }, '没有变化，未创建提交'));
+        $('cart-feedback').append(el('div', { class: 'banner warn' }, '没有变化，未创建提交（所选素材与当前 HEAD 内容一致，若需新建提交请选择与 HEAD 不同的历史版本素材）'));
         return;
       }
       const checked = cart.checkedItems();
