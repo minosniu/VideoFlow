@@ -45,6 +45,19 @@ describe('P4: CLI and server', () => {
     const help = execFileSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
     assert.match(help, /vf serve/);
     assert.match(help, /vf save --repo <dir> --paths/);
+    assert.match(help, /vf release --repo/);
+
+    let releaseStderr = '';
+    let releaseExit = 0;
+    try {
+      execFileSync(process.execPath, [cli, 'release'], { encoding: 'utf8', stdio: 'pipe' });
+    } catch (err) {
+      const e = err as { status?: number; stderr?: string };
+      releaseExit = e.status ?? 0;
+      releaseStderr = e.stderr ?? '';
+    }
+    assert.equal(releaseExit, 4);
+    assert.match(releaseStderr, /--repo/);
 
     const repo = makeTempRepo();
     try {
