@@ -24,15 +24,22 @@
 5. **试剪（Cut）**
    - 导出路径 / 时间轴与成片双重校验结果 / `vf save --paths` 提交 SHA / 附件交付记录（不使用 `127.0.0.1` 链接）
 6. **发布（Publish）**
-   - 用户批准原文 / 批准提交 SHA / 标签名 / `git tag -a` 附注字段 / `cat-file -t` 与 `rev-parse` 回读结果
+   - 项目 / 发布版本号 / 发布请求 ID / 批准提交完整 SHA / 最终成片相对路径与 SHA-256 / 来源清单（或快照内路径）/ Multica Issue 与批准消息引用 / `cat-file -t` 与 `rev-parse` 回读结果
 
 ## 批准核对（§7.2）与标签步骤（§7.3）
 
 1. 确认用户指令明确指定了**试剪提交**与**版本号**（例如“批准试剪 2 发布为 V6”）。
 2. 执行 `git check-ref-format refs/tags/<V>` 验证标签名合法。
-3. 确认 `refs/tags/<V>` 尚不存在；若已存在则立即停止并汇报。
-4. 编写标签附注文件（包含版本号、批准提交 SHA、批准人/时间、试剪摘要、关键素材 OID/SHA-256）。
-5. 执行 `git tag -a <V> <approved-full-sha> -F <msg-file>`（无 `-f`）。
+3. 编写标签附注文件，包含以下全部字段：
+   - 项目（project）
+   - 发布版本号（release）
+   - 发布请求 ID（release request ID）
+   - 批准提交完整 SHA（approved commit SHA）
+   - 最终成片相对路径与 SHA-256
+   - 来源清单（或其快照内路径）
+   - Multica Issue 与批准消息引用
+4. 执行 `git tag -a <V> <approved-full-sha> -F <msg-file>`（无 `-f`）。
+5. **若创建失败，先回读该引用**（`git cat-file -t refs/tags/<V>` 与 `git rev-parse <V>^{commit}` 与附注内容），再按 §7.4 异常表判断是同源已完成还是冲突。
 6. 回读验证：`git cat-file -t refs/tags/<V>` 输出 `tag`，且 `git rev-parse <V>^{commit}` 等于批准提交 SHA。
 
 ## 异常处理表（§7.4）
@@ -43,6 +50,11 @@
 | `BASE_CHANGED` / `HEAD` 已移动 | 重新预检并重新生成计划，提示用户确认 | 否（需重算计划） |
 | `PLAN_CHANGED` / `planHash` 不匹配 | 丢弃旧计划，重新调用 `/api/save/plan` | 否 |
 | `TARGET_STAGED` / `TARGET_IGNORED` / 锁冲突 | 停止写入，汇报冲突路径与原因 | 否 |
-| `--plan` 提交超时或连接中断 | 调用 `GET /api/save/status?requestId=<uuid>` 核对（`committed` / `not_committed` / `unknown`） | 仅 `not_committed` 可用同 `requestId` 重试 |
+| `--plan` 提交返回 `no_change` | 复用已有快照并汇报，不重复提交 | 否 |
+| `--plan` 提交超时或中断，`status` 为 `not_committed` | 先核对历史与现有内容，排除 `no_change`；确需继续时使用**新的** UUID 重新生成计划 | 否（需新 UUID 重算计划） |
+| `--plan` 提交超时或中断，`status` 为 `unknown` 或结果仍不明 | 停止重试，汇报状态与排查线索 | 否 |
 | `--paths` 提交超时或连接中断 | **不**调用 `/api/save/status`；检查 `git log -1` 与工作区状态后汇报 | 否 |
-| 标签已存在或 `check-ref-format` 失败 | 停止，严禁 `-f` 强制覆盖，请用户确认新版本号 | 否 |
+| 标签已存在，且标签/请求/批准快照均匹配 | 补齐缺失的回读核验并汇报已有发布，不重复创建 | 否 |
+| 标签已存在，为轻量标签或附注不匹配（即使 SHA 相同） | 保留原标签，汇报冲突，严禁 `-f` 强制覆盖 | 否 |
+| 打标后核验失败或批准失效 | 保留已创建的标签，在 Issue 中标记为 `未核验` 或 `授权失效` | 否 |
+| `check-ref-format` 失败 | 停止并请用户确认新版本号 | 否 |

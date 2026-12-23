@@ -151,9 +151,25 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
       const savePathsData = JSON.parse(savePathsOut) as { sha: string };
       assert.ok(savePathsData.sha);
 
-      // 7. Native git tag -a V6 (no -f), read-back, and verify duplicate fails
+      // 7. Native git tag -a V6 (no -f) with §7.3 annotation fields, read-back, and verify duplicate fails
       const msgFile = path.join(repo.dir, 'tag-msg.txt');
-      fs.writeFileSync(msgFile, `Release V6\nApproved commit: ${savePathsData.sha}\n`);
+      const notesSha256 = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(path.join(repo.dir, 'notes.txt')))
+        .digest('hex');
+      fs.writeFileSync(
+        msgFile,
+        [
+          'Project: videoflow-rehearsal',
+          'Release: V6',
+          `Release-Request-ID: ${requestId}`,
+          `Approved-Commit: ${savePathsData.sha}`,
+          `Final-Cut: notes.txt (sha256:${notesSha256})`,
+          `Sources: clips/sunset.mp4 (${v1Sha})`,
+          'Multica-Issue: ISSUE-135',
+          'Approval-Message: rehearsal-approval',
+        ].join('\n') + '\n',
+      );
       git(repo.dir, ['check-ref-format', 'refs/tags/V6']);
       git(repo.dir, ['tag', '-a', 'V6', savePathsData.sha, '-F', msgFile]);
       assert.equal(git(repo.dir, ['cat-file', '-t', 'refs/tags/V6']), 'tag');
