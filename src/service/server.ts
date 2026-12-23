@@ -41,7 +41,17 @@ export interface ServerHandle {
 }
 
 const GUI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'gui');
-const GUI_JS_ALLOWLIST = new Set(['cart-state.js', 'graph-layout.js', 'preview-state.js', 'i18n.js', 'checkout-state.js']);
+const GUI_JS_ALLOWLIST = new Set([
+  'cart-state.js',
+  'graph-layout.js',
+  'preview-state.js',
+  'i18n.js',
+  'checkout-state.js',
+  'api-client.js',
+  'release-state.js',
+  'release-modal.js',
+]);
+const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -171,6 +181,7 @@ export async function startServer(
         const html = fs.readFileSync(path.join(GUI_DIR, 'index.html'));
         res.statusCode = 200;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Length', String(html.length));
         res.end(html);
         return;
@@ -182,8 +193,18 @@ export async function startServer(
           const js = fs.readFileSync(path.join(GUI_DIR, file));
           res.statusCode = 200;
           res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Content-Length', String(js.length));
           res.end(js);
+          return;
+        }
+        if (GUI_CSS_ALLOWLIST.has(file)) {
+          const css = fs.readFileSync(path.join(GUI_DIR, file));
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/css; charset=utf-8');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Length', String(css.length));
+          res.end(css);
           return;
         }
       }
