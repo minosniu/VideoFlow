@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { appliedRecordKey, readAppliedRecords } from '../src/apply-records.js';
-import { applyCart, computeWorkspaceId } from '../src/cart.js';
+import { applyCart, computeWorkspaceId, releaseStaleAppliedRecords } from '../src/cart.js';
 import { BlockedError, SaveFailedError, VideoFlowError } from '../src/errors.js';
+import { checkoutCommit } from '../src/git/checkout.js';
 import { lfsObjectPath } from '../src/git/lfs.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 import { getSaveRequestStatus, PlanChangedError, saveCartPlan } from '../src/save.js';
@@ -431,6 +432,133 @@ describe('P3: saveCartPlan, journal, and CLI --plan', () => {
         exitCode = (err as { status?: number }).status ?? 1;
       }
       assert.equal(exitCode, 4);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('T1 & T3: marks applied lock stale after HEAD switch, releases it, reassigns target, and preserves disk bytes', async () => {
+    const repo = makeTempRepo();
+    try {
+      const v2 = addLfsCommit(repo, 'clip1.bin', 'v2-bytes', 'v2');
+      const v2Head = resolveCommit(repo, 'HEAD');
+      const ws = computeWorkspaceId(repo);
+      const item = { sourceSha: v2.sha, sourcePath: 'clip1.bin', oid: v2.oid };
+
+      await applyCart(repo, { workspaceId: ws, baseSha: v2Head, items: [item] });
+      assert.ok(readAppliedRecords(repo)[appliedRecordKey(item)]);
+
+      // Switch/advance HEAD so clip1.bin now holds V3 content
+      addLfsCommit(repo, 'clip1.bin', 'v3-bytes', 'v3');
+      const v3Bytes = fs.readFileSync(path.join(repo, 'clip1.bin'), 'utf8');
+      assert.equal(v3Bytes, 'v3-bytes');
+
+      // T1: stale APPLIED_FILE_CHANGED
+      const stalePlan = await buildSavePlan(repo, { workspaceId: ws, items: [item] });
+      assert.equal(stalePlan.blocking.length, 1);
+      assert.equal(stalePlan.items[0]!.issue, 'APPLIED_FILE_CHANGED');
+      assert.equal(stalePlan.items[0]!.appliedStale, true);
+
+      // T3: release stale record -> re-plan assigns clip1_2.bin -> commit succeeds without touching clip1.bin
+      const rel = await releaseStaleAppliedRecords(repo, { workspaceId: ws, items: [item] });
+      assert.equal(rel.released.length, 1);
+      assert.equal(rel.skipped.length, 0);
+      assert.equal(readAppliedRecords(repo)[appliedRecordKey(item)], undefined);
+
+      const newPlan = await buildSavePlan(repo, { workspaceId: ws, items: [item] });
+      assert.equal(newPlan.blocking.length, 0);
+      assert.equal(newPlan.items[0]!.target, 'clip1_2.bin');
+      assert.equal(newPlan.items[0]!.action, 'new');
+      assert.equal(newPlan.items[0]!.renamed, true);
+
+      const saved = await saveCartPlan(repo, {
+        requestId: randomUUID(),
+        message: 'save reassigned v2',
+        plan: newPlan,
+        planHash: newPlan.planHash,
+      });
+      assert.equal(saved.status, 'saved');
+      assert.equal(fs.readFileSync(path.join(repo, 'clip1.bin'), 'utf8'), 'v3-bytes');
+      assert.equal(fs.readFileSync(path.join(repo, 'clip1_2.bin'), 'utf8'), 'v2-bytes');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('T4: refuses to release user-edited applied file and leaves record, bytes, and HEAD intact', async () => {
+    const repo = makeTempRepo();
+    try {
+      const a = addLfsCommit(repo, 'clip1.bin', 'orig-bytes', 'add clip1');
+      git(repo, ['rm', 'clip1.bin']);
+      git(repo, ['commit', '-m', 'remove clip1']);
+      const baseSha = resolveCommit(repo, 'HEAD');
+      const ws = computeWorkspaceId(repo);
+      const item = { sourceSha: a.sha, sourcePath: 'clip1.bin', oid: a.oid };
+
+      await applyCart(repo, { workspaceId: ws, baseSha, items: [item] });
+      fs.writeFileSync(path.join(repo, 'clip1.bin'), Buffer.from('user-edited-bytes'));
+
+      await assert.rejects(
+        () => releaseStaleAppliedRecords(repo, { workspaceId: ws, items: [item] }),
+        (err: unknown) => err instanceof VideoFlowError && err.code === 'APPLIED_RELEASE_REJECTED',
+      );
+      assert.ok(readAppliedRecords(repo)[appliedRecordKey(item)]);
+      assert.equal(fs.readFileSync(path.join(repo, 'clip1.bin'), 'utf8'), 'user-edited-bytes');
+      assert.equal(resolveCommit(repo, 'HEAD'), baseSha);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('syncs .videoflow/sources.json into the working tree so checkout and follow-up Save succeed', async () => {
+    const repo = makeTempRepo();
+    try {
+      const v1 = addLfsCommit(repo, 'clip1.bin', 'v1-bytes', 'v1');
+      const v2 = addLfsCommit(repo, 'clip1.bin', 'v2-bytes', 'v2');
+      const c2 = addLfsCommit(repo, 'clip2.bin', 'c2-bytes', 'c2');
+      git(repo, ['rm', 'clip2.bin']);
+      git(repo, ['commit', '-m', 'remove clip2']);
+      const ws = computeWorkspaceId(repo);
+
+      const plan1 = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [{ sourceSha: v1.sha, sourcePath: 'clip1.bin', oid: v1.oid }],
+      });
+      const saved1 = await saveCartPlan(repo, {
+        requestId: randomUUID(),
+        message: 'save v1',
+        plan: plan1,
+        planHash: plan1.planHash,
+      });
+      assert.equal(saved1.status, 'saved');
+      assert.equal(saved1.warning, undefined);
+
+      // (a) clean tracked working tree
+      assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=no']), '');
+      // (b) disk file equals HEAD:.videoflow/sources.json
+      const diskBytes = fs.readFileSync(path.join(repo, '.videoflow/sources.json'));
+      const headBytes = execFileSync('git', ['show', 'HEAD:.videoflow/sources.json'], { cwd: repo });
+      assert.deepEqual(diskBytes, headBytes);
+
+      // (d) second cart Save on top produces a new commit without SOURCES_PATH_CONFLICT
+      const plan2 = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [{ sourceSha: c2.sha, sourcePath: 'clip2.bin', oid: c2.oid }],
+      });
+      const saved2 = await saveCartPlan(repo, {
+        requestId: randomUUID(),
+        message: 'save clip2',
+        plan: plan2,
+        planHash: plan2.planHash,
+      });
+      assert.equal(saved2.status, 'saved');
+      assert.equal(saved2.warning, undefined);
+      assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=no']), '');
+
+      // (c) checkoutCommit to parent commit succeeds
+      const co = await checkoutCommit(repo, { sha: saved2.parent! });
+      assert.equal(co.headSha, saved2.parent);
+      void v2;
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

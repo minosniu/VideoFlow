@@ -26,7 +26,7 @@ export interface SaveResult {
   ref?: string;
   targets?: string[];
   replayed?: boolean;
-  warning?: 'INDEX_SYNC_FAILED';
+  warning?: 'INDEX_SYNC_FAILED' | 'WORKTREE_SYNC_FAILED';
   hint?: string;
 }
 
@@ -715,6 +715,27 @@ export async function saveCartPlan(
         opts.env,
       );
 
+      // 8c. Sync .videoflow/sources.json into the working tree so checkout sees a clean tree
+      let warning: SaveResult['warning'];
+      let hint: string | undefined;
+      const manifestAbs = path.join(repoDir, SOURCES_MANIFEST_PATH);
+      const manifestTmp = `${manifestAbs}.vf-${randomBytes(6).toString('hex')}.tmp`;
+      try {
+        fs.mkdirSync(path.dirname(manifestAbs), { recursive: true });
+        const fd = fs.openSync(manifestTmp, 'wx', 0o644);
+        try {
+          fs.writeFileSync(fd, manifestJson, 'utf8');
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.renameSync(manifestTmp, manifestAbs);
+      } catch {
+        fs.rmSync(manifestTmp, { force: true });
+        warning = 'WORKTREE_SYNC_FAILED';
+        hint = `Run: git checkout HEAD -- ${SOURCES_MANIFEST_PATH}`;
+      }
+
       // 9. Index sync
       const syncPaths = [...changedTargets, SOURCES_MANIFEST_PATH];
       const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...syncPaths], {
@@ -722,16 +743,9 @@ export async function saveCartPlan(
         env: opts.env,
         allowFail: true,
       });
-      if (resetRes.status !== 0) {
-        return {
-          status: 'saved',
-          sha: candidateSha,
-          parent: currentHead,
-          ref: currentRef,
-          targets,
-          warning: 'INDEX_SYNC_FAILED',
-          hint: `Run: git reset -q HEAD -- ${syncPaths.join(' ')}`,
-        };
+      if (resetRes.status !== 0 && !warning) {
+        warning = 'INDEX_SYNC_FAILED';
+        hint = `Run: git reset -q HEAD -- ${syncPaths.join(' ')}`;
       }
 
       // 10. Clean up consumed apply records
@@ -747,6 +761,7 @@ export async function saveCartPlan(
         parent: currentHead,
         ref: currentRef,
         targets,
+        ...(warning ? { warning, hint } : {}),
       };
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

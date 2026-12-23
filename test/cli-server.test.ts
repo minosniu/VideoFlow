@@ -81,7 +81,7 @@ describe('P4: CLI and server', () => {
     assert.equal(cart.count(), 1);
   });
 
-  it('server exposes only the 5 API routes, enforces same-origin, and serves byte ranges', async () => {
+  it('server exposes the API routes, enforces same-origin, and serves byte ranges', async () => {
     const repo = makeTempRepo();
     const srv = await startServer(repo, { port: 0 });
     try {
@@ -117,8 +117,8 @@ describe('P4: CLI and server', () => {
       const staleBody = (await staleRes.json()) as { code: string };
       assert.equal(staleBody.code, 'BASE_CHANGED');
 
-      // Cross-origin POST on save routes -> 403
-      for (const p of ['/api/cart/preview', '/api/save/plan', '/api/save/commit']) {
+      // Cross-origin POST on save and release routes -> 403
+      for (const p of ['/api/cart/preview', '/api/cart/release-applied', '/api/save/plan', '/api/save/commit']) {
         const corsRes = await fetch(`${srv.url}${p}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Origin: 'http://evil.example' },
@@ -126,6 +126,45 @@ describe('P4: CLI and server', () => {
         });
         assert.equal(corsRes.status, 403);
       }
+
+      // T5: /api/cart/release-applied rejects extra key (400) and releases stale lock (200)
+      const badKeyRes = await fetch(`${srv.url}/api/cart/release-applied`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: srv.url },
+        body: JSON.stringify({
+          workspaceId: snaps.workspaceId,
+          items: [{ sourceSha: s1, sourcePath: 'clip.bin', oid: asset.oid }],
+          extra: true,
+        }),
+      });
+      assert.equal(badKeyRes.status, 400);
+
+      const applyRes = await fetch(`${srv.url}/api/cart/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: srv.url },
+        body: JSON.stringify({
+          workspaceId: snaps.workspaceId,
+          baseSha: s1,
+          items: [{ sourceSha: s1, sourcePath: 'clip.bin', oid: asset.oid }],
+        }),
+      });
+      assert.equal(applyRes.status, 200);
+
+      fs.writeFileSync(path.join(repo, 'clip.bin'), Buffer.from('v2-content-changed'));
+      git(repo, ['add', 'clip.bin']);
+      git(repo, ['commit', '-m', 's2']);
+
+      const relRes = await fetch(`${srv.url}/api/cart/release-applied`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: srv.url },
+        body: JSON.stringify({
+          workspaceId: snaps.workspaceId,
+          items: [{ sourceSha: s1, sourcePath: 'clip.bin', oid: asset.oid }],
+        }),
+      });
+      assert.equal(relRes.status, 200);
+      const relBody = (await relRes.json()) as { released: unknown[] };
+      assert.equal(relBody.released.length, 1);
 
       // Save status for unknown requestId -> not_committed
       const stRes = await fetch(`${srv.url}/api/save/status?requestId=00000000-0000-4000-8000-000000000000`);

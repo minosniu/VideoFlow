@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   appliedRecordKey,
   readAppliedRecords,
+  removeAppliedRecords,
   upsertAppliedRecords,
   type AppliedRecordsMap,
 } from './apply-records.js';
@@ -39,6 +40,7 @@ export interface PlannedCartItem {
   action: 'new' | 'reuse';
   renamed: boolean;
   applied?: boolean;
+  appliedStale?: boolean;
   untracked?: boolean;
   mode?: '100644';
   issue?: string;
@@ -364,6 +366,18 @@ export async function planCart(
             mode: '100644',
           };
         } else {
+          let appliedStale = false;
+          const headBlob = runGit(['cat-file', '-p', `${baseSha}:${target}`], {
+            cwd: repoDir,
+            env: opts.env,
+            allowFail: true,
+          });
+          if (headBlob.status === 0) {
+            const headPointer = parseLfsPointer(headBlob.stdout);
+            if (headPointer && headPointer.oid === existing.oid && headPointer.size === existing.size) {
+              appliedStale = true;
+            }
+          }
           chosen = {
             sourceSha: item.sourceSha,
             sourcePath: item.sourcePath,
@@ -373,6 +387,7 @@ export async function planCart(
             action: 'reuse',
             renamed: target !== item.sourcePath,
             applied: true,
+            ...(appliedStale ? { appliedStale: true } : {}),
             untracked: !indexPaths.has(target),
             mode: '100644',
             issue: 'APPLIED_FILE_CHANGED',
@@ -778,4 +793,85 @@ export async function applyCart(
   opts: ApplyCartOptions = {},
 ): Promise<CartApplyResult> {
   return withWriteLock(repoDir, () => applyCartLocked(repoDir, req, opts), opts.env);
+}
+
+export interface ReleasedAppliedItem {
+  sourceSha: string;
+  sourcePath: string;
+  oid: string;
+  target: string;
+}
+
+export interface SkippedAppliedItem {
+  sourceSha: string;
+  sourcePath: string;
+  oid: string;
+  reason: 'NOT_STALE' | 'NO_RECORD';
+}
+
+export interface ReleaseAppliedResult {
+  released: ReleasedAppliedItem[];
+  skipped: SkippedAppliedItem[];
+}
+
+export async function releaseStaleAppliedRecords(
+  repoDir: string,
+  req: { workspaceId: string; items: CartItemInput[] },
+  opts: { env?: NodeJS.ProcessEnv } = {},
+): Promise<ReleaseAppliedResult> {
+  return withWriteLock(repoDir, async () => {
+    const currentWs = computeWorkspaceId(repoDir, opts.env);
+    if (req.workspaceId !== currentWs) {
+      throw new VideoFlowError('workspaceId does not match server repo.', EXIT_CODE.CONFLICT, 'WORKSPACE_MISMATCH');
+    }
+    const head = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env: opts.env });
+    const records = readAppliedRecords(repoDir, opts.env);
+    const plan = await planCart(repoDir, head, req.items, {
+      mode: 'save',
+      appliedRecords: records,
+      env: opts.env,
+    });
+
+    const released: ReleasedAppliedItem[] = [];
+    const skipped: SkippedAppliedItem[] = [];
+    const keysToRemove: string[] = [];
+
+    for (const item of plan.items) {
+      const key = appliedRecordKey(item);
+      if (item.issue === 'APPLIED_FILE_CHANGED' && item.appliedStale) {
+        released.push({
+          sourceSha: item.sourceSha,
+          sourcePath: item.sourcePath,
+          oid: item.oid,
+          target: item.target,
+        });
+        keysToRemove.push(key);
+      } else if (records[key]) {
+        skipped.push({
+          sourceSha: item.sourceSha,
+          sourcePath: item.sourcePath,
+          oid: item.oid,
+          reason: 'NOT_STALE',
+        });
+      } else {
+        skipped.push({
+          sourceSha: item.sourceSha,
+          sourcePath: item.sourcePath,
+          oid: item.oid,
+          reason: 'NO_RECORD',
+        });
+      }
+    }
+
+    if (released.length === 0) {
+      throw new VideoFlowError(
+        'No stale applied lock records eligible for release.',
+        EXIT_CODE.CONFLICT,
+        'APPLIED_RELEASE_REJECTED',
+      );
+    }
+
+    removeAppliedRecords(repoDir, keysToRemove, opts.env);
+    return { released, skipped };
+  }, opts.env);
 }
