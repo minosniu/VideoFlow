@@ -1,0 +1,19 @@
+{
+  "requestId": "11111111-2222-4333-8444-555555555555",
+  "message": "cut: apply sunset-b clip",
+  "planHash": "d9863ea07ed070feea88b641a6eed3afffb196c79129b48d7f297f77b5739f64",
+  "plan": {
+    "workspaceId": "0123456789abcdef",
+    "headRef": "refs/heads/main",
+    "headSha": "31c2258608cb46d81500e2b51141870f73e40205",
+    "items": [
+      {
+        "sourceSha": "31c2258608cb46d81500e2b51141870f73e40205",
+        "sourcePath": "clips/sunset-b.mp4",
+        "oid": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target": "clips/sunset-b.mp4",
+        "action": "write"
+      }
+    ]
+  }
+}
