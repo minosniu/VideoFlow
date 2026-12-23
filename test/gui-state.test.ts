@@ -18,20 +18,30 @@ describe('P1: pure UI state modules and asset kind', () => {
 
   it('layoutGraph handles merge (2 edges), octopus (3 edges), and missing parent stub', async () => {
     const { layoutGraph } = await loadGui('graph-layout.js');
-    const rows = layoutGraph([
-      { sha: 'oct', parents: ['p1', 'p2', 'p3'] },
-      { sha: 'p1', parents: ['base'] },
-      { sha: 'p2', parents: ['base'] },
-      { sha: 'p3', parents: ['missing'] },
-      { sha: 'base', parents: [] },
-    ]);
-    assert.equal(rows[0].edges.length, 3);
-    assert.equal(rows[0].edges[0].parentIndex, 1);
-    assert.equal(rows[0].edges[1].parentIndex, 2);
-    assert.equal(rows[0].edges[2].parentIndex, 3);
-    const p3 = rows.find((r: { sha: string }) => r.sha === 'p3');
-    assert.equal(p3.edges.length, 1);
-    assert.equal(p3.edges[0].dangling, true);
+    const result = layoutGraph(
+      [
+        { sha: 'oct', parents: ['p1', 'p2', 'p3'] },
+        { sha: 'p1', parents: ['base'] },
+        { sha: 'p2', parents: ['base'] },
+        { sha: 'p3', parents: ['missing'] },
+        { sha: 'base', parents: [] },
+      ],
+      { headSha: 'oct' },
+    );
+    assert.equal(result.rows.length, 5);
+    assert.equal(result.mainlineConfirmed, true);
+    assert.equal(result.headIndex, 0);
+    const octOut = result.segments.filter((s: { fromRow: number }) => s.fromRow === 0);
+    assert.equal(octOut.length, 3);
+    assert.deepEqual(
+      octOut.map((s: { parentIndex: number }) => s.parentIndex).sort(),
+      [1, 2, 3],
+    );
+    const p3Idx = result.rows.findIndex((r: { sha: string }) => r.sha === 'p3');
+    const p3Stubs = result.segments.filter(
+      (s: { fromRow: number; kind: string }) => s.fromRow === p3Idx && s.kind === 'dangling',
+    );
+    assert.equal(p3Stubs.length, 1);
   });
 
   it('cart-state tracks checked state, toggle, checkedItems, and removeMany', async () => {

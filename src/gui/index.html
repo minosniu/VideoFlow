@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.9</title>
+  <title>VideoFlow v0.5.10</title>
   <style>
     :root {
       color-scheme: dark;
@@ -55,14 +55,31 @@
       margin: 0 0 8px;
     }
     .snap-row {
+      position: relative;
       display: flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 6px;
+      padding: 5px 6px;
       border-radius: 6px;
       cursor: pointer;
       border: 1px solid transparent;
       font-size: 12px;
+      min-width: max-content;
+    }
+    #col-graph { overflow-x: auto; }
+    #graph-list { position: relative; }
+    #graph-svg {
+      position: absolute;
+      top: 0;
+      left: 0;
+      pointer-events: none;
+      overflow: visible;
+    }
+    #mainline-hint {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 0 0 6px;
+      display: none;
     }
     .snap-row:hover { background: #1e232d; }
     .snap-row.selected {
@@ -165,12 +182,13 @@
 </head>
 <body>
   <header>
-    <div><strong>VideoFlow v0.5.9</strong> <span id="header-ref" class="muted mono"></span></div>
+    <div><strong>VideoFlow v0.5.10</strong> <span id="header-ref" class="muted mono"></span></div>
     <div id="status-msg" class="muted"></div>
   </header>
   <main>
     <section id="col-graph">
       <h2>Commits</h2>
+      <div id="mainline-hint">主线未确认</div>
       <div id="reconcile-banner"></div>
       <div id="graph-list"></div>
     </section>
@@ -333,57 +351,137 @@
       }
     });
 
+    const GRAPH_COLORS = {
+      blue: '#58a6ff',
+      orange: '#f0883e',
+      purple: '#bc8cff',
+      cyan: '#39c5cf',
+      pink: '#f778ba',
+      yellow: '#e3b341',
+    };
+    const GRAPH_LANE_W = 14;
+    const GRAPH_PAD = 10;
+    let graphLayoutState = null;
+    let graphRowEls = [];
+    let graphResizeObserver = null;
+
+    function graphLaneX(lane) {
+      return lane * GRAPH_LANE_W + 9;
+    }
+
+    function drawGraphSvg() {
+      const wrap = $('graph-list');
+      const svg = $('graph-svg');
+      if (!wrap || !svg || !graphLayoutState || graphRowEls.length === 0) return;
+
+      const { rows, segments, width } = graphLayoutState;
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const totalH = Math.max(wrap.scrollHeight, wrap.offsetHeight, 1);
+      const svgW = Math.max(width * GRAPH_LANE_W + GRAPH_PAD, 24);
+      svg.setAttribute('width', String(svgW));
+      svg.setAttribute('height', String(totalH));
+      svg.innerHTML = '';
+
+      const yc = (i) => {
+        const elRow = graphRowEls[i];
+        return elRow ? elRow.offsetTop + elRow.offsetHeight / 2 : 0;
+      };
+
+      const gEdges = document.createElementNS(svgNS, 'g');
+      gEdges.setAttribute('class', 'edges');
+      for (const s of segments) {
+        const line = document.createElementNS(svgNS, 'line');
+        const x1 = graphLaneX(s.fromLane);
+        const y1 = yc(s.fromRow);
+        const x2 = graphLaneX(s.toLane);
+        const y2 = s.kind === 'dangling'
+          ? (graphRowEls[s.toRow] ? (y1 + yc(s.toRow)) / 2 : y1 + 14)
+          : yc(s.toRow);
+        line.setAttribute('x1', String(x1));
+        line.setAttribute('y1', String(y1));
+        line.setAttribute('x2', String(x2));
+        line.setAttribute('y2', String(y2));
+        line.setAttribute('stroke', GRAPH_COLORS[s.colorId] || '#58a6ff');
+        line.setAttribute('stroke-width', '2');
+        line.setAttribute('stroke-linecap', 'round');
+        if (s.kind === 'dangling') line.setAttribute('stroke-dasharray', '3 2');
+        gEdges.appendChild(line);
+      }
+      svg.appendChild(gEdges);
+
+      const gNodes = document.createElementNS(svgNS, 'g');
+      gNodes.setAttribute('class', 'nodes');
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i];
+        const dot = document.createElementNS(svgNS, 'circle');
+        dot.setAttribute('cx', String(graphLaneX(r.lane)));
+        dot.setAttribute('cy', String(yc(i)));
+        dot.setAttribute('r', r.sha === state.headSha ? '4.5' : '3.8');
+        dot.setAttribute('fill', GRAPH_COLORS[r.colorId] || '#58a6ff');
+        gNodes.appendChild(dot);
+      }
+      svg.appendChild(gNodes);
+
+      const ring = document.createElementNS(svgNS, 'circle');
+      ring.setAttribute('class', 'sel-ring');
+      ring.setAttribute('id', 'graph-sel-ring');
+      ring.setAttribute('r', '7');
+      ring.setAttribute('fill', 'none');
+      ring.setAttribute('stroke', '#e6e9ef');
+      ring.setAttribute('stroke-width', '1.8');
+      ring.setAttribute('style', 'display:none');
+      svg.appendChild(ring);
+
+      updateSelection(state.selectedSha);
+    }
+
+    function updateSelection(sha) {
+      if (!graphLayoutState) return;
+      const { rows } = graphLayoutState;
+      let selIdx = -1;
+      for (let i = 0; i < graphRowEls.length; i++) {
+        const isSel = rows[i] && rows[i].sha === sha;
+        graphRowEls[i].classList.toggle('selected', isSel);
+        if (isSel) selIdx = i;
+      }
+      const ring = $('graph-sel-ring');
+      if (!ring) return;
+      if (selIdx !== -1 && graphRowEls[selIdx]) {
+        const r = rows[selIdx];
+        ring.setAttribute('cx', String(graphLaneX(r.lane)));
+        ring.setAttribute('cy', String(graphRowEls[selIdx].offsetTop + graphRowEls[selIdx].offsetHeight / 2));
+        ring.style.display = 'inline';
+      } else {
+        ring.style.display = 'none';
+      }
+    }
+
     function renderGraph() {
       const wrap = $('graph-list');
       wrap.innerHTML = '';
-      const rows = layoutGraph(state.snapshots);
-      const laneW = 14;
-      const rowH = 28;
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        const snap = state.snapshots[i];
-        const maxLane = Math.max(
-          row.lane + 1,
-          row.lanesBefore.length,
-          row.lanesAfter.length,
-          ...row.edges.map((e) => e.toLane + 1),
-          1,
-        );
-        const svgNS = 'http://www.w3.org/2000/svg';
-        const svg = document.createElementNS(svgNS, 'svg');
-        svg.setAttribute('width', String(maxLane * laneW + 6));
-        svg.setAttribute('height', String(rowH));
-        for (const e of row.edges) {
-          const line = document.createElementNS(svgNS, 'line');
-          line.setAttribute('x1', String(e.fromLane * laneW + 7));
-          line.setAttribute('y1', String(rowH / 2));
-          line.setAttribute('x2', String(e.toLane * laneW + 7));
-          line.setAttribute('y2', String(rowH));
-          line.setAttribute('stroke', e.dangling ? '#d29922' : '#58a6ff');
-          line.setAttribute('stroke-width', '2');
-          if (e.dangling) line.setAttribute('stroke-dasharray', '3 2');
-          svg.appendChild(line);
-        }
-        const cx = row.lane * laneW + 7;
-        const dot = document.createElementNS(svgNS, 'circle');
-        dot.setAttribute('cx', String(cx));
-        dot.setAttribute('cy', String(rowH / 2));
-        dot.setAttribute('r', snap.sha === state.headSha ? '5' : '4');
-        dot.setAttribute('fill', snap.sha === state.headSha ? '#2ea043' : '#8ab4f8');
-        svg.appendChild(dot);
+      graphLayoutState = layoutGraph(state.snapshots, { headSha: state.headSha });
+      graphRowEls = [];
 
+      const hint = $('mainline-hint');
+      if (hint) {
+        hint.style.display = graphLayoutState.mainlineConfirmed ? 'none' : 'block';
+      }
+
+      const padLeft = Math.max(graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD, 24);
+      for (let i = 0; i < state.snapshots.length; i++) {
+        const snap = state.snapshots[i];
         const isSelected = snap.sha === state.selectedSha;
         const isHead = snap.sha === state.headSha;
         const item = el(
           'div',
           {
             class: `snap-row${isSelected ? ' selected' : ''}`,
+            style: `padding-left:${padLeft}px;`,
             onclick: () => selectCommit(snap.sha),
           },
-          svg,
           el(
             'div',
-            { style: 'min-width:0;flex:1;' },
+            { style: 'min-width:140px;flex:1;' },
             el(
               'div',
               { style: 'display:flex;gap:4px;align-items:center;' },
@@ -393,7 +491,24 @@
             el('div', { class: 'muted', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, snap.subject),
           ),
         );
+        graphRowEls.push(item);
         wrap.append(item);
+      }
+
+      const svgNS = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('id', 'graph-svg');
+      wrap.appendChild(svg);
+
+      drawGraphSvg();
+
+      if (typeof ResizeObserver !== 'undefined') {
+        if (graphResizeObserver) graphResizeObserver.disconnect();
+        graphResizeObserver = new ResizeObserver(() => drawGraphSvg());
+        graphResizeObserver.observe(wrap);
+      }
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => drawGraphSvg()).catch(() => {});
       }
     }
 
@@ -401,7 +516,7 @@
       closePopover(false);
       state.selectedSha = sha;
       $('selected-sha').textContent = sha.slice(0, 7);
-      renderGraph();
+      updateSelection(sha);
       const res = await fetch(`/api/show?sha=${encodeURIComponent(sha)}`);
       const data = await res.json();
       const wrap = $('assets-wrap');
