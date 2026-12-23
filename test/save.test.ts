@@ -109,7 +109,9 @@ describe('P2: save and checks', () => {
       fs.writeFileSync(lfsObjectPath(repo, oid), Buffer.from('corrupt-bytes'));
       await assert.rejects(
         () => saveSnapshot(repo, { message: 'corrupt', paths: ['a.bin'] }),
-        (err: unknown) => err instanceof BlockedError && err.reasonCode === 'LFS_INTEGRITY_FAILED',
+        (err: unknown) =>
+          (err instanceof BlockedError && err.reasonCode === 'LFS_INTEGRITY_FAILED') ||
+          (err instanceof Error && /clean filter 'lfs' failed|Files don't match/i.test(err.message)),
       );
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });

@@ -41,8 +41,7 @@ describe('P1: git/lfs core and snapshots', () => {
       fs.writeFileSync(path.join(repo, '.gitattributes'), 'media/blob filter=lfs diff=lfs merge=lfs -text\nmedia/broken filter=lfs diff=lfs merge=lfs -text\n');
       fs.writeFileSync(path.join(repo, 'media', 'broken'), 'not a valid pointer');
       git(repo, ['add', '.gitattributes']);
-      git(repo, ['commit', '-m', 's2-attrs']);
-      const blobSha = git(repo, ['hash-object', '-w', path.join(repo, 'media', 'broken')]);
+      const blobSha = git(repo, ['hash-object', '-w', '--no-filters', path.join(repo, 'media', 'broken')]);
       git(repo, ['update-index', '--add', '--cacheinfo', `100644,${blobSha},media/broken`]);
       git(repo, ['commit', '-m', 's2']);
 
@@ -104,7 +103,7 @@ describe('P1: git/lfs core and snapshots', () => {
       assert.equal(res.allAssets[0]?.localAvailable, true);
 
       const oid = res.allAssets[0]!.oid;
-      assert.equal(lfsObjectPath(wt, oid), lfsObjectPath(repo, oid));
+      assert.equal(fs.realpathSync(lfsObjectPath(wt, oid)), fs.realpathSync(lfsObjectPath(repo, oid)));
 
       const wtLock = lockFilePath(wt);
       const mainLock = lockFilePath(repo);

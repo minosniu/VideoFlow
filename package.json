@@ -1,7 +1,7 @@
 {
   "name": "videoflow",
-  "version": "0.5.7",
-  "description": "Deterministic Git snapshot, provenance, and query tool for OpenMontage video projects",
+  "version": "0.5.8",
+  "description": "Lean Git/LFS snapshot browser and cart applicator for video projects",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -15,18 +15,11 @@
     "test": "npm run build && tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'"
   },
   "files": [
-    "dist",
-    "docs/v0.5.4/quickstart.md",
-    "docs/v0.5.4/multica-single-agent.md",
-    "docs/v0.5.4/uat.bash"
+    "dist"
   ],
   "license": "UNLICENSED",
-  "dependencies": {
-    "yaml": "^2.8.2"
-  },
   "devDependencies": {
     "@types/node": "^24.10.1",
-    "mermaid": "13.0.0",
     "typescript": "^5.9.3"
   }
 }
