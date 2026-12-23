@@ -675,11 +675,15 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
         const url = positionalArgs[0] ?? '';
         const targetDir = positionalArgs[1] ?? '';
         const cloned = cloneSnapshotRepo({ url, targetDir });
+        const missingNote =
+          cloned.missingMedia.length > 0
+            ? `missingMedia=${cloned.missingMedia.length} (${cloned.missingMedia.join(', ')}) — run git lfs pull\n`
+            : 'missingMedia=0\n';
         return {
           exitCode: 0,
           stdout: wantsJson
             ? printJson(cloned)
-            : `cloned ${cloned.url} -> ${cloned.targetDir} (refs=${cloned.fetchedRefs.length})\n`,
+            : `cloned ${cloned.url} -> ${cloned.targetDir} (refs=${cloned.fetchedRefs.length}) ${missingNote}`,
           stderr: '',
         };
       }

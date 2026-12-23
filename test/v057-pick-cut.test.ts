@@ -82,7 +82,7 @@ describe('v0.5.7 A6/A7: cutPointer updates and AMBIGUOUS_TARGET blocking', () =>
       );
 
       // Valid /cuts/0 updates edit_decisions.json and commits cleanly
-      applyPickRemix(repoDir, s2.sha, [
+      const applied = applyPickRemix(repoDir, s2.sha, [
         {
           sourceRef: s1.sha,
           sourcePath: 'assets/new.mp4',
@@ -91,6 +91,7 @@ describe('v0.5.7 A6/A7: cutPointer updates and AMBIGUOUS_TARGET blocking', () =>
           cutPointer: '/cuts/0',
         },
       ]);
+      assert.ok(applied.schemaStatus === 'verified' || applied.schemaStatus === 'unverified');
       const updated = JSON.parse(
         fs.readFileSync(path.join(repoDir, 'edit_decisions.json'), 'utf8'),
       ) as { cuts: Array<{ source: string }> };

@@ -112,4 +112,25 @@ describe('v0.5.7 A2: CLI vf save / show / show --ref / show --asset / show graph
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
   });
+
+  it('blocks vf save when a nested receipt has status timeout', () => {
+    const repoDir = initTempGitRepo();
+    try {
+      const nestedDir = path.join(repoDir, 'videoflow', 'receipts', 'run-to');
+      fs.mkdirSync(nestedDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(nestedDir, 'op-to.json'),
+        JSON.stringify({ receiptId: 'r-to', status: 'timeout' }),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(repoDir, 't.txt'), 'hello\n', 'utf8');
+      const res = spawnSync('node', [CLI_BIN, 'save', '--repo', repoDir, '--paths', 't.txt'], {
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 28);
+      assert.match(res.stderr, /RECEIPT_UNSETTLED/);
+    } finally {
+      fs.rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
 });
