@@ -143,4 +143,78 @@ describe('P3: cart engine', () => {
       fs.rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it('R6: preserves existing file bytes, HEAD, index, and refs', async () => {
+    const repo = makeTempRepo();
+    try {
+      fs.writeFileSync(path.join(repo, 'a.bin'), Buffer.from('original-bytes'));
+      git(repo, ['add', 'a.bin']);
+      git(repo, ['commit', '-m', 's1']);
+      const s1 = resolveCommit(repo, 'HEAD');
+      const asset = readSnapshotAssets(repo, s1).allAssets[0]!;
+
+      fs.writeFileSync(path.join(repo, 'a.bin'), Buffer.from('worktree-bytes'));
+      git(repo, ['add', 'a.bin']);
+      git(repo, ['commit', '-m', 's2']);
+      const baseSha = resolveCommit(repo, 'HEAD');
+
+      const beforeBytes = fs.readFileSync(path.join(repo, 'a.bin'));
+      const beforeHead = git(repo, ['rev-parse', 'HEAD']);
+      const beforeIndex = git(repo, ['ls-files', '--stage']);
+      const beforeRefs = git(repo, ['show-ref']);
+
+      const req = {
+        workspaceId: computeWorkspaceId(repo),
+        baseSha,
+        items: [{ sourceSha: s1, sourcePath: 'a.bin', oid: asset.oid }],
+      };
+      const res = await applyCart(repo, req);
+      assert.equal(res.summary.newFiles, 1);
+      assert.equal(res.items[0]?.target, 'a_2.bin');
+
+      assert.deepEqual(fs.readFileSync(path.join(repo, 'a.bin')), beforeBytes);
+      assert.equal(git(repo, ['rev-parse', 'HEAD']), beforeHead);
+      assert.equal(git(repo, ['ls-files', '--stage']), beforeIndex);
+      assert.equal(git(repo, ['show-ref']), beforeRefs);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('EEXIST re-plans to next free name without overwriting colliding file', async () => {
+    const repo = makeTempRepo();
+    try {
+      fs.writeFileSync(path.join(repo, 'd.bin'), Buffer.from('source-d'));
+      git(repo, ['add', 'd.bin']);
+      git(repo, ['commit', '-m', 's1']);
+      const s1 = resolveCommit(repo, 'HEAD');
+      const asset = readSnapshotAssets(repo, s1).allAssets[0]!;
+
+      fs.unlinkSync(path.join(repo, 'd.bin'));
+      git(repo, ['rm', 'd.bin']);
+      git(repo, ['commit', '-m', 's2']);
+      const baseSha = resolveCommit(repo, 'HEAD');
+
+      const req = {
+        workspaceId: computeWorkspaceId(repo),
+        baseSha,
+        items: [{ sourceSha: s1, sourcePath: 'd.bin', oid: asset.oid }],
+      };
+      let collided = false;
+      const res = await applyCart(repo, req, {
+        beforePublish: (target) => {
+          if (!collided && target === 'd.bin') {
+            collided = true;
+            fs.writeFileSync(path.join(repo, 'd.bin'), Buffer.from('racer-bytes'));
+          }
+        },
+      });
+      assert.equal(collided, true);
+      assert.equal(res.items[0]?.target, 'd_2.bin');
+      assert.equal(fs.readFileSync(path.join(repo, 'd.bin'), 'utf8'), 'racer-bytes');
+      assert.equal(fs.readFileSync(path.join(repo, 'd_2.bin'), 'utf8'), 'source-d');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });
