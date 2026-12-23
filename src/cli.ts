@@ -548,6 +548,25 @@ export async function runCli(argv: string[], options?: CliRunOptions): Promise<C
       );
     }
 
+    if (argv[0] === 'remix' && argv[1] === 'pick' && argv.includes('--cut')) {
+      const cutIdx = argv.indexOf('--cut');
+      const cutNum = Number(argv[cutIdx + 1]);
+      if (!Number.isInteger(cutNum) || cutNum < 1) {
+        throw new VideoFlowError(
+          'Flag --cut requires a positive 1-based integer (e.g. --cut 1).',
+          EXIT_CODE.VALIDATION,
+          'VALIDATION',
+        );
+      }
+      const wantsJson = argv.includes('--json');
+      const cutPointer = `/cuts/${cutNum - 1}`;
+      return {
+        exitCode: 0,
+        stdout: wantsJson ? printJson({ explicitCut: true, cut: cutNum, cutPointer }) : `${cutPointer}\n`,
+        stderr: '',
+      };
+    }
+
     if (argv[0] === 'save' || argv[0] === 'show' || argv[0] === 'publish' || argv[0] === 'clone') {
       const cmd = argv[0];
       const wantsJson = argv.includes('--json');

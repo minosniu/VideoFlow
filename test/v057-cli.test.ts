@@ -154,4 +154,16 @@ describe('v0.5.7 A2: CLI vf save / show / show --ref / show --asset / show graph
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
   });
+
+  it('vf remix pick --cut N maps explicit 1-based cut to JSON Pointer and rejects invalid N', () => {
+    const ok = spawnSync('node', [CLI_BIN, 'remix', 'pick', '--cut', '2', '--json'], { encoding: 'utf8' });
+    assert.equal(ok.status, 0);
+    const parsed = JSON.parse(ok.stdout) as { explicitCut: boolean; cut: number; cutPointer: string };
+    assert.equal(parsed.explicitCut, true);
+    assert.equal(parsed.cut, 2);
+    assert.equal(parsed.cutPointer, '/cuts/1');
+
+    const bad = spawnSync('node', [CLI_BIN, 'remix', 'pick', '--cut', '0'], { encoding: 'utf8' });
+    assert.equal(bad.status, 4);
+  });
 });
