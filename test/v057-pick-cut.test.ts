@@ -101,7 +101,7 @@ describe('v0.5.7 A6/A7: cutPointer updates and AMBIGUOUS_TARGET blocking', () =>
           targetPath: 'assets/imports/new2.mp4',
         },
       ]);
-      assert.equal(noCut.schemaStatus, 'unverified');
+      assert.equal(noCut.schemaStatus, 'not_applicable');
       const updated = JSON.parse(
         fs.readFileSync(path.join(repoDir, 'edit_decisions.json'), 'utf8'),
       ) as { cuts: Array<{ source: string }> };

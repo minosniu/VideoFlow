@@ -145,7 +145,7 @@ export function applyPickRemix(
   baseRef: string,
   selections: PickSelection[],
   envOrOptions?: NodeJS.ProcessEnv | ApplyPickRemixOptions,
-): { sha: string; opId: string; pickRecords: PickRecord[]; pinnedRefs: string[]; schemaStatus: 'verified' | 'unverified' } {
+): { sha: string; opId: string; pickRecords: PickRecord[]; pinnedRefs: string[]; schemaStatus: 'verified' | 'unverified' | 'not_applicable' } {
   const opts: ApplyPickRemixOptions =
     envOrOptions && ('expectedPlanDigest' in envOrOptions || 'env' in envOrOptions)
       ? (envOrOptions as ApplyPickRemixOptions)
@@ -167,7 +167,7 @@ export function applyPickRemix(
   const evidence: Array<{ path: string; content: string }> = [];
   const pickRecords: PickRecord[] = [];
   const pinnedRefs: string[] = [];
-  let schemaStatus: 'verified' | 'unverified' = 'unverified';
+  let schemaStatus: 'verified' | 'unverified' | 'not_applicable' = 'not_applicable';
 
   for (let i = 0; i < plan.items.length; i += 1) {
     const item = plan.items[i]!;
@@ -260,6 +260,8 @@ export function applyPickRemix(
         } else {
           schemaStatus = 'verified';
         }
+      } else {
+        schemaStatus = 'unverified';
       }
       if (!pathsToSave.includes('edit_decisions.json')) {
         pathsToSave.push('edit_decisions.json');
