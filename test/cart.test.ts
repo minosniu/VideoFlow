@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { applyCart, computeWorkspaceId, planCart, validateCartRequest } from '../src/cart.js';
-import { ConflictError } from '../src/errors.js';
+import { applyCart, CartRollbackError, computeWorkspaceId, planCart, validateCartRequest } from '../src/cart.js';
 import { lfsObjectPath } from '../src/git/lfs.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 
@@ -121,7 +120,10 @@ describe('P3: cart engine', () => {
         baseSha: s1,
         items: [{ sourceSha: s1, sourcePath: 'c.bin', oid: asset.oid }],
       };
-      await assert.rejects(() => applyCart(repo, staleReq), (e: unknown) => e instanceof ConflictError);
+      await assert.rejects(
+        () => applyCart(repo, staleReq),
+        (e: unknown) => e instanceof Error && (e as { code?: string }).code === 'BASE_CHANGED',
+      );
 
       const req = {
         workspaceId,

@@ -14,7 +14,7 @@ export interface GitExecResult {
   stderr: string;
 }
 
-export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return {
     ...base,
     GIT_TERMINAL_PROMPT: '0',

@@ -10,7 +10,7 @@ const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
   vf serve --repo <dir> [--port <n>]
-  vf save --repo <dir> -m <message> [--project <id> --budget-cap-millionths <n>] -- <paths...>
+  vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf --help
   vf --version
 `;
@@ -30,7 +30,7 @@ function parseServeArgs(args: string[]): { repo: string; port: number } {
     } else if (arg === '--port' && i + 1 < args.length) {
       const n = Number(args[++i]);
       if (!Number.isInteger(n) || n < 0 || n > 65535) {
-        die(`Invalid --port value.`, EXIT_CODE.VALIDATION);
+        die('Invalid --port value.', EXIT_CODE.VALIDATION);
       }
       port = n;
     } else {
@@ -47,30 +47,36 @@ function parseSaveArgs(args: string[]): {
   repo: string;
   message: string;
   paths: string[];
+  json: boolean;
   projectId?: string;
   budgetCapMillionths?: number;
 } {
   let repo = '';
-  let message = '';
+  let message = 'snapshot';
+  let json = false;
   let projectId: string | undefined;
   let budgetCapMillionths: number | undefined;
   const paths: string[] = [];
-  let afterDashDash = false;
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if (afterDashDash) {
-      paths.push(arg);
-      continue;
-    }
     if (arg === '--') {
-      afterDashDash = true;
-      continue;
+      paths.push(...args.slice(i + 1));
+      break;
     }
-    if (arg === '--repo' && i + 1 < args.length) {
+    if (arg === '--json') {
+      json = true;
+    } else if (arg === '--repo' && i + 1 < args.length) {
       repo = args[++i]!;
     } else if ((arg === '-m' || arg === '--message') && i + 1 < args.length) {
       message = args[++i]!;
+    } else if (arg === '--paths' && i + 1 < args.length) {
+      while (i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
+        const raw = args[++i]!;
+        for (const p of raw.split(',')) {
+          if (p) paths.push(p);
+        }
+      }
     } else if (arg === '--project' && i + 1 < args.length) {
       projectId = args[++i]!;
     } else if (arg === '--budget-cap-millionths' && i + 1 < args.length) {
@@ -91,16 +97,14 @@ function parseSaveArgs(args: string[]): {
   if (!repo) {
     die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
   }
-  if (!message) {
-    die('Missing required -m <message>.', EXIT_CODE.VALIDATION);
-  }
   if (paths.length === 0) {
-    die('Missing required paths after --.', EXIT_CODE.VALIDATION);
+    die('Missing required --paths <paths>.', EXIT_CODE.VALIDATION);
   }
   return {
     repo: path.resolve(repo),
     message,
     paths,
+    json,
     ...(projectId !== undefined ? { projectId } : {}),
     ...(budgetCapMillionths !== undefined ? { budgetCapMillionths } : {}),
   };
@@ -131,7 +135,16 @@ async function main(): Promise<void> {
   if (cmd === 'save') {
     const parsed = parseSaveArgs(rest);
     const result = await saveSnapshot(parsed.repo, parsed);
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+    } else if (result.status === 'no_change') {
+      process.stdout.write('NO_CHANGE\n');
+    } else {
+      process.stdout.write(`${result.sha ?? ''}\n`);
+      if (result.warning) {
+        process.stderr.write(`${result.warning}: ${result.hint ?? ''}\n`);
+      }
+    }
     return;
   }
 

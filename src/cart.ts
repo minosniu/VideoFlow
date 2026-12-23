@@ -59,8 +59,8 @@ export class CartRollbackError extends VideoFlowError {
   readonly rolledBack: string[];
   readonly leftBehind: string[];
 
-  constructor(message: string, rolledBack: string[], leftBehind: string[]) {
-    super(message, EXIT_CODE.CONFLICT, 'APPLY_FAILED');
+  constructor(message: string, rolledBack: string[], leftBehind: string[], code = 'APPLY_FAILED') {
+    super(message, EXIT_CODE.CONFLICT, code);
     this.rolledBack = rolledBack;
     this.leftBehind = leftBehind;
   }
@@ -152,20 +152,28 @@ function assertSafeTargetPath(repoDir: string, relPath: string): void {
   }
 }
 
-function probeCaseInsensitive(repoDir: string): boolean {
+const caseInsensitiveCache = new Map<string, boolean>();
+
+function probeCaseInsensitive(repoDir: string, env?: NodeJS.ProcessEnv): boolean {
+  const gitDir = gitStdout(['rev-parse', '--absolute-git-dir'], { cwd: repoDir, env });
+  const realGitDir = fs.realpathSync(gitDir);
+  const cached = caseInsensitiveCache.get(realGitDir);
+  if (cached !== undefined) return cached;
+
   const tag = `vf-probe-${randomBytes(6).toString('hex')}`;
-  const lower = path.join(repoDir, `.${tag}`);
-  const upper = path.join(repoDir, `.${tag.toUpperCase()}`);
+  const lower = path.join(realGitDir, tag);
+  const upper = path.join(realGitDir, tag.toUpperCase());
+  let result = false;
   try {
     fs.writeFileSync(lower, '', { flag: 'wx' });
     try {
       fs.lstatSync(upper);
-      return true;
+      result = true;
     } catch {
-      return false;
+      result = false;
     }
   } catch {
-    return false;
+    result = false;
   } finally {
     try {
       fs.unlinkSync(lower);
@@ -173,6 +181,8 @@ function probeCaseInsensitive(repoDir: string): boolean {
       // ignore
     }
   }
+  caseInsensitiveCache.set(realGitDir, result);
+  return result;
 }
 
 function normKey(relPath: string, caseInsensitive: boolean): string {
@@ -243,7 +253,7 @@ export async function planCart(
   opts: PlanCartOptions = {},
 ): Promise<CartPlanResult> {
   const workspaceId = computeWorkspaceId(repoDir, opts.env);
-  const caseInsensitive = opts.caseInsensitive ?? probeCaseInsensitive(repoDir);
+  const caseInsensitive = opts.caseInsensitive ?? probeCaseInsensitive(repoDir, opts.env);
   const basePaths = getBaseTreePaths(repoDir, baseSha, opts.env);
   const indexPaths = getIndexPaths(repoDir, opts.env);
 
@@ -488,8 +498,13 @@ export async function applyCart(
 
     const headSha = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env: opts.env });
     if (headSha !== req.baseSha) {
-      throw new ConflictError(`BASE_CHANGED: expected ${req.baseSha}, got ${headSha}`);
+      throw new VideoFlowError(
+        `BASE_CHANGED: expected ${req.baseSha}, got ${headSha}`,
+        EXIT_CODE.CONFLICT,
+        'BASE_CHANGED',
+      );
     }
+    const repoReal = fs.realpathSync(repoDir);
 
     const createdDirs: string[] = [];
     const createdFiles: Array<{ abs: string; rel: string; dev: number; ino: number; size: number; oid: string }> = [];
@@ -576,9 +591,17 @@ export async function applyCart(
         // Recheck HEAD and parent realpath
         const curHead = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env: opts.env });
         if (curHead !== req.baseSha) {
-          throw new ConflictError(`BASE_CHANGED: expected ${req.baseSha}, got ${curHead}`);
+          throw new VideoFlowError(
+            `BASE_CHANGED: expected ${req.baseSha}, got ${curHead}`,
+            EXIT_CODE.CONFLICT,
+            'BASE_CHANGED',
+          );
         }
-        fs.realpathSync(parentAbs);
+        const expectedParentDir = path.dirname(path.join(repoReal, item.target));
+        const actualParentReal = fs.realpathSync(parentAbs);
+        if (actualParentReal !== expectedParentDir) {
+          throw new InvalidPathError(`Parent directory realpath changed for ${item.target}`);
+        }
 
         try {
           fs.linkSync(tmpAbs, finalAbs);
@@ -633,13 +656,12 @@ export async function applyCart(
       };
     } catch (err) {
       const { rolledBack, leftBehind } = await rollback();
-      if (err instanceof VideoFlowError && err.code === 'CONFLICT') {
-        throw err;
-      }
+      const origCode = err instanceof VideoFlowError ? err.code : 'APPLY_FAILED';
       throw new CartRollbackError(
         err instanceof Error ? err.message : String(err),
         rolledBack,
         leftBehind,
+        origCode,
       );
     }
   }, opts.env);

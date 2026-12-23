@@ -123,7 +123,7 @@
     async function selectSnapshot(sha) {
       state.selectedSha = sha;
       document.querySelectorAll('#snapshots .row').forEach((el) => el.classList.toggle('active', el.dataset.sha === sha));
-      const data = await fetchJson(`/api/snapshot/assets?sha=${encodeURIComponent(sha)}`);
+      const data = await fetchJson(`/api/show?sha=${encodeURIComponent(sha)}`);
       const root = $('assets');
       root.innerHTML = '';
       for (const inv of data.invalid || []) {
@@ -194,6 +194,8 @@
         $('btn-apply').disabled = true;
         $('result').innerHTML = `<pre>${JSON.stringify(res, null, 2)}</pre>`;
       } catch (err) {
+        state.lastPlan = null;
+        $('btn-apply').disabled = true;
         $('result').innerHTML = `<pre>${err.message}\n${JSON.stringify(err.data || {}, null, 2)}</pre>`;
       }
     };

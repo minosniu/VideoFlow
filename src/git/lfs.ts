@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runGit } from './exec.js';
 
-export const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
+const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
 
 const SECRET_NAMES = new Set(['.env', '.env.local', '.env.production']);
 

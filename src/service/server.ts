@@ -34,9 +34,32 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
 
 function errorToStatus(err: unknown): number {
   if (err instanceof VideoFlowError) {
-    if (err.code === 'CONFLICT' || err.code === 'LOCKED' || err.code === 'APPLY_FAILED') return 409;
-    if (err.code === 'INVALID_REQUEST' || err.code === 'INVALID_PATH' || err.code === 'VALIDATION') return 400;
-    if (err.code === 'SOURCE_MISSING') return 404;
+    if (
+      err.code === 'CONFLICT' ||
+      err.code === 'BASE_CHANGED' ||
+      err.code === 'LOCKED' ||
+      err.code === 'APPLY_FAILED' ||
+      err.code === 'OBJECT_CORRUPT' ||
+      err.code === 'REUSE_CHANGED' ||
+      err.code === 'TRACKING_MISMATCH' ||
+      err.code === 'WORKSPACE_MISMATCH'
+    ) {
+      return 409;
+    }
+    if (
+      err.code === 'INVALID_REQUEST' ||
+      err.code === 'INVALID_PATH' ||
+      err.code === 'INVALID_ID' ||
+      err.code === 'VALIDATION' ||
+      err.code === 'NOT_LFS' ||
+      err.code === 'POINTER_MISMATCH' ||
+      err.code === 'BARE_REPO'
+    ) {
+      return 400;
+    }
+    if (err.code === 'SOURCE_MISSING' || err.code === 'OBJECT_MISSING') {
+      return 404;
+    }
   }
   return 500;
 }
@@ -116,7 +139,7 @@ export async function startServer(
         return;
       }
 
-      if (method === 'GET' && pathname === '/api/snapshot/assets') {
+      if (method === 'GET' && pathname === '/api/show') {
         const shaParam = url.searchParams.get('sha') ?? '';
         if (!shaParam) {
           sendJson(res, 400, { code: 'INVALID_REQUEST', error: 'Missing sha parameter.', items: [] });

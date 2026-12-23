@@ -31,9 +31,9 @@ function makeTempRepo(): string {
 }
 
 describe('P4: CLI and server', () => {
-  it('CLI rejects unknown commands and serve --project with exit 4', () => {
+  it('CLI rejects unknown commands and serve --project with exit 4, and supports vf save --paths --message --json', () => {
     const cli = path.resolve('dist/cli.js');
-    for (const args of [['unknown'], ['serve', '--repo', '.', '--project', 'p1']]) {
+    for (const args of [['unknown'], ['remix'], ['release'], ['serve', '--repo', '.', '--project', 'p1']]) {
       let exitCode = 0;
       try {
         execFileSync(process.execPath, [cli, ...args], { stdio: 'pipe' });
@@ -44,7 +44,41 @@ describe('P4: CLI and server', () => {
     }
     const help = execFileSync(process.execPath, [cli, '--help'], { encoding: 'utf8' });
     assert.match(help, /vf serve/);
-    assert.match(help, /vf save/);
+    assert.match(help, /vf save --repo <dir> --paths/);
+
+    const repo = makeTempRepo();
+    try {
+      fs.writeFileSync(path.join(repo, 'note.txt'), 'hello');
+      const out = execFileSync(
+        process.execPath,
+        [cli, 'save', '--repo', repo, '--paths', 'note.txt', '--message', 'add note', '--json'],
+        { encoding: 'utf8' },
+      );
+      const parsed = JSON.parse(out) as { status: string; sha: string };
+      assert.equal(parsed.status, 'saved');
+      assert.match(parsed.sha, /^[0-9a-f]{40}$/);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('cart-state.js produces R2 counts 1, 0, 2, 0, 1', async () => {
+    const { createCartState } = await import(path.resolve('dist/gui/cart-state.js'));
+    const cart = createCartState();
+    const a = { sourceSha: 'a'.repeat(40), sourcePath: 'a.bin', oid: '1'.repeat(64) };
+    const b = { sourceSha: 'a'.repeat(40), sourcePath: 'b.bin', oid: '2'.repeat(64) };
+    cart.add(a);
+    assert.equal(cart.count(), 1);
+    cart.remove(a);
+    assert.equal(cart.count(), 0);
+    cart.add(a);
+    cart.add(a); // duplicate ignored
+    cart.add(b);
+    assert.equal(cart.count(), 2);
+    cart.clear();
+    assert.equal(cart.count(), 0);
+    cart.add(b);
+    assert.equal(cart.count(), 1);
   });
 
   it('server exposes only the 5 API routes, enforces same-origin, and serves byte ranges', async () => {
@@ -54,6 +88,12 @@ describe('P4: CLI and server', () => {
       const s1 = resolveCommit(repo, 'HEAD');
       const asset = readSnapshotAssets(repo, s1).allAssets[0]!;
 
+      // /api/show works and /api/snapshot/assets is gone
+      const showRes = await fetch(`${srv.url}/api/show?sha=${s1}`);
+      assert.equal(showRes.status, 200);
+      const oldShowRes = await fetch(`${srv.url}/api/snapshot/assets?sha=${s1}`);
+      assert.equal(oldShowRes.status, 404);
+
       // Deleted route -> 404
       const dead = await fetch(`${srv.url}/api/releases`);
       assert.equal(dead.status, 404);
@@ -62,6 +102,20 @@ describe('P4: CLI and server', () => {
       const snapsRes = await fetch(`${srv.url}/api/snapshots`);
       assert.equal(snapsRes.status, 200);
       const snaps = (await snapsRes.json()) as { workspaceId: string; baseSha: string };
+
+      // BASE_CHANGED returns 409 with code BASE_CHANGED
+      const staleRes = await fetch(`${srv.url}/api/cart/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: srv.url },
+        body: JSON.stringify({
+          workspaceId: snaps.workspaceId,
+          baseSha: '0'.repeat(40),
+          items: [{ sourceSha: s1, sourcePath: 'clip.bin', oid: asset.oid }],
+        }),
+      });
+      assert.equal(staleRes.status, 409);
+      const staleBody = (await staleRes.json()) as { code: string };
+      assert.equal(staleBody.code, 'BASE_CHANGED');
 
       // Cross-origin POST -> 403
       const corsRes = await fetch(`${srv.url}/api/cart/preview`, {

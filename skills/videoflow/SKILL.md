@@ -1,30 +1,21 @@
-# VideoFlow engineering skill
+---
+name: videoflow
+description: Lean Git/LFS snapshot browser and cart applicator for video projects (v0.5.8).
+---
 
-VideoFlow stores OpenMontage results as Git snapshots. It does not launch agents.
-
-Use snapshot, pick, and release. `V1` is a release ID. `v0.5.7` is a software number. `OM-Revision` is the OpenMontage source SHA.
+# VideoFlow v0.5.8
 
 ## Commands
 
-```sh
-vf --help
-vf preflight --json
-vf project init --repo <project> --project <id> --json
-vf receipt begin|end --repo <project> --project <id> --file <receipt.json>
-vf save --repo <project> --paths <a,b> [--message <msg>] [--project <id>] [--budget-cap-millionths <n>] [--json]
-vf show [ref] [--ref <ref>] [--repo <project>] [--json]
-vf show --asset <path> [--repo <project>] [--json]
-vf show graph [--repo <project>] [--json]
-vf publish <tag> --repo <project> --project-id <id> --at <sha> --final-path <rel> --final-digest <sha256> --approval-ref <ref> --authorizer <who> [--json]
-vf clone <url> <dir> [--json]
-vf serve --repo <project> [--port <n>]
-```
+- Start the local GUI and API server:
+  `vf serve --repo <dir> [--port <n>]`
+- Save a path-scoped snapshot:
+  `vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]`
 
-## Rules
+## HTTP API
 
-- **§3.1 Save Rule:** Save every independent result before it can be overwritten; if the save fails, stop before overwriting.
-- Read native checkpoints and `decision_log.json`. Do not write them.
-- A generic continue is not full-run authorization. Require explicit authorization bound to project, full SHA, and final digest.
-- Query historical snapshots with `vf show` without switching the worktree.
-- Never fabricate local `schemas/`; validate against native `$OPENMONTAGE_DIR/schemas/` only.
-- Keep delivery files inside the project. Do not upload media unless a later authorization says so.
+- `GET /api/snapshots` — list commits
+- `GET /api/show?sha=<ref>` — list LFS assets determined by `filter=lfs` at `<sha>`
+- `GET /api/media?sha=<ref>&path=<p>&oid=<oid>` — stream local LFS object with Byte Range support
+- `POST /api/cart/preview` — pure read-only allocation plan
+- `POST /api/cart/apply` — locked, streaming, no-overwrite apply with rollback

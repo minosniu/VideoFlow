@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { InvalidIdError, InvalidPathError } from './errors.js';
 
-export const PROJECT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+const PROJECT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 function isEnoent(err: unknown): boolean {
   return (
@@ -58,18 +58,6 @@ export function resolveThroughExistingAncestor(
   }
 
   return fs.realpathSync(absolute);
-}
-
-export function isPathEqualOrInside(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  if (rel === '') {
-    return true;
-  }
-  return (
-    rel !== '..' &&
-    !rel.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(rel)
-  );
 }
 
 export function assertProjectId(id: string): void {

@@ -93,10 +93,20 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
         return { status: 'no_change' };
       }
 
-      // LFS integrity check for requested paths present in newTree
-      const attrs = lfsAttr(repoDir, normalizedPaths, newTree, opts.env);
+      // LFS integrity check for all changed files in newTree (supports directory paths like media/)
+      const changedRaw = headTree
+        ? runGit(['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', headTree, newTree], {
+            cwd: repoDir,
+            env: opts.env,
+          }).stdout
+        : runGit(['ls-tree', '-r', '--name-only', '-z', newTree], {
+            cwd: repoDir,
+            env: opts.env,
+          }).stdout;
+      const changedFiles = changedRaw.split('\0').filter(Boolean);
+      const attrs = lfsAttr(repoDir, changedFiles, newTree, opts.env);
       const badLfs: string[] = [];
-      for (const relPath of normalizedPaths) {
+      for (const relPath of changedFiles) {
         if (!attrs.get(relPath)) continue;
         const absPath = path.join(repoDir, relPath);
         if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
