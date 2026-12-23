@@ -97,6 +97,25 @@ describe('v0.5.7 A5 / §7.1(3) & save gates & clone', () => {
     }
   });
 
+  it('cloneSnapshotRepo reports missingMedia when an LFS pointer lacks its local object', () => {
+    const srcDir = initTempGitRepo();
+    const cloneDir = path.join(os.tmpdir(), `vf-v057-cloned-lfs-${Date.now()}`);
+    try {
+      const assetsDir = path.join(srcDir, 'assets');
+      fs.mkdirSync(assetsDir, { recursive: true });
+      const ptr = `version https://git-lfs.github.com/spec/v1\noid sha256:${'2'.repeat(64)}\nsize 12345\n`;
+      fs.writeFileSync(path.join(assetsDir, 'missing.mp4'), ptr, 'utf8');
+      execFileSync('git', ['add', 'assets/missing.mp4'], { cwd: srcDir });
+      execFileSync('git', ['commit', '-m', 'add lfs pointer without object'], { cwd: srcDir });
+
+      const cloned = cloneSnapshotRepo({ url: srcDir, targetDir: cloneDir });
+      assert.ok(cloned.missingMedia.includes('assets/missing.mp4'));
+    } finally {
+      fs.rmSync(srcDir, { recursive: true, force: true });
+      fs.rmSync(cloneDir, { recursive: true, force: true });
+    }
+  });
+
   it('§7.1(3) remaining 3 rows: same OID across S1->S2, import-only not used, replaced A only in old snapshot', () => {
     const repoDir = initTempGitRepo();
     try {

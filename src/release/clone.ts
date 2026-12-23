@@ -34,11 +34,20 @@ export function cloneSnapshotRepo(options: CloneSnapshotRepoOptions): CloneSnaps
   );
   const fetchedRefs =
     refsRes.status === 0 ? refsRes.stdout.split(/\r?\n/).filter(Boolean).sort() : [];
-  let missingMedia: string[] = [];
-  const headRes = runGit(['rev-parse', '-q', '--verify', 'HEAD'], { cwd: targetDir, env, allowFail: true });
-  if (headRes.status === 0 && headRes.stdout.trim()) {
-    const tree = readTreeAt(targetDir, headRes.stdout.trim(), env);
-    missingMedia = tree.filter((e) => e.lfs && !e.lfs.localAvailable).map((e) => e.path);
+  const missingSet = new Set<string>();
+  const scanTargets = ['HEAD', ...fetchedRefs];
+  for (const ref of scanTargets) {
+    const revRes = runGit(['rev-parse', '-q', '--verify', `${ref}^{commit}`], {
+      cwd: targetDir,
+      env,
+      allowFail: true,
+    });
+    if (revRes.status !== 0 || !revRes.stdout.trim()) continue;
+    const tree = readTreeAt(targetDir, revRes.stdout.trim(), env);
+    for (const e of tree) {
+      if (e.lfs && !e.lfs.localAvailable) missingSet.add(e.path);
+    }
   }
+  const missingMedia = [...missingSet].sort();
   return { url, targetDir, fetchedRefs, missingMedia };
 }
