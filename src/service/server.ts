@@ -20,6 +20,9 @@ import { BlockedError, CheckoutError, ReleaseError, SaveFailedError, VideoFlowEr
 import {
   createReleaseTag,
   MAX_RELEASE_BODY_BYTES,
+  normalizeCommitSha,
+  previewRelease,
+  ReleasePreviewError,
   validateReleaseRequest,
 } from '../git/release.js';
 import { checkObject, lfsObjectPath } from '../git/lfs.js';
@@ -41,7 +44,17 @@ export interface ServerHandle {
 }
 
 const GUI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'gui');
-const GUI_JS_ALLOWLIST = new Set(['cart-state.js', 'graph-layout.js', 'preview-state.js', 'i18n.js', 'checkout-state.js']);
+const GUI_JS_ALLOWLIST = new Set([
+  'cart-state.js',
+  'graph-layout.js',
+  'preview-state.js',
+  'i18n.js',
+  'checkout-state.js',
+  'api-client.js',
+  'release-state.js',
+  'release-modal.js',
+]);
+const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -51,7 +64,10 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(payload);
 }
 
-function errorToStatus(err: unknown): number {
+export function errorToStatus(err: unknown): number {
+  if (err instanceof VideoFlowError && 'httpStatus' in err && typeof err.httpStatus === 'number') {
+    return err.httpStatus;
+  }
   if (err instanceof VideoFlowError) {
     if (
       err.code === 'CONFLICT' ||
@@ -171,6 +187,7 @@ export async function startServer(
         const html = fs.readFileSync(path.join(GUI_DIR, 'index.html'));
         res.statusCode = 200;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Length', String(html.length));
         res.end(html);
         return;
@@ -182,10 +199,35 @@ export async function startServer(
           const js = fs.readFileSync(path.join(GUI_DIR, file));
           res.statusCode = 200;
           res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
           res.setHeader('Content-Length', String(js.length));
           res.end(js);
           return;
         }
+        if (GUI_CSS_ALLOWLIST.has(file)) {
+          const css = fs.readFileSync(path.join(GUI_DIR, file));
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/css; charset=utf-8');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Length', String(css.length));
+          res.end(css);
+          return;
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/release/preview') {
+        if (!checkReadOrigin(req, listenPort)) {
+          sendJson(res, 403, { code: 'FORBIDDEN_ORIGIN', error: 'Forbidden origin.', items: [] });
+          return;
+        }
+        const sha = normalizeCommitSha(url.searchParams.get('sha'));
+        if (!sha) {
+          sendJson(res, 400, { code: 'INVALID_COMMIT', error: 'Invalid commit SHA.', items: [] });
+          return;
+        }
+        const preview = previewRelease(repoDir, sha, { env: options.env });
+        sendJson(res, 200, preview);
+        return;
       }
 
       if (method === 'GET' && pathname === '/api/graph/releases') {
@@ -466,6 +508,14 @@ export async function startServer(
         return;
       }
       if (err instanceof CheckoutError) {
+        sendJson(res, err.httpStatus, {
+          code: err.code,
+          error: err.message,
+          items: err.items,
+        });
+        return;
+      }
+      if (err instanceof ReleasePreviewError) {
         sendJson(res, err.httpStatus, {
           code: err.code,
           error: err.message,

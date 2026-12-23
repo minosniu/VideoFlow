@@ -1,4 +1,4 @@
-# VideoFlow v0.5.12
+# VideoFlow v0.5.16
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 
@@ -52,6 +52,9 @@ vf save --repo <dir> --paths <paths...> [-m <message>] [--json] [--project <id> 
 
 # Save a confirmed cart plan JSON (mutually exclusive with --paths)
 vf save --repo <dir> --plan <file.json> [-m <message>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
+
+# Create a local annotated release tag on a full commit SHA
+vf release --repo <dir> --sha <full-sha> --tag <tag> [-m|--message <msg>] [--json]
 ```
 
 ## GUI (3 columns)
@@ -64,7 +67,7 @@ vf save --repo <dir> --plan <file.json> [-m <message>] [--request-id <uuid>] [--
 
 - **Read-only browsing & lookup:** `vf serve`, `GET /api/snapshots`, `GET /api/show`, `GET /api/media` (never modifies workspace or HEAD).
 - **Cut & save:** `vf save --paths` and `vf save --plan` (plus `/api/save/plan`, `/api/save/commit`, `/api/save/status` for `--plan`). Does not create release tags.
-- **Publish:** native `git tag -a` on an explicitly approved cut commit only (local annotated tag, no extra commit, no force overwrite, no push/upload). See [skills/videoflow/SKILL.md](skills/videoflow/SKILL.md) for the full agent workflow, recovery rules, and scope rules.
+- **Publish:** `vf release` or the GUI Release dialog on an explicitly approved cut commit only (local annotated tag, no extra commit, no force overwrite, no push/upload). Native `git tag -a` remains documented as a fallback. See [skills/videoflow/SKILL.md](skills/videoflow/SKILL.md) for the full agent workflow, recovery rules, and scope rules.
 
 ## API
 
@@ -76,7 +79,14 @@ vf save --repo <dir> --plan <file.json> [-m <message>] [--request-id <uuid>] [--
 - `POST /api/save/plan` — build a save plan with `planHash` and blocking checks (same-origin, 256 KB limit)
 - `POST /api/save/commit` — transactional save with request journal (`<git-dir>/videoflow/save-requests/<requestId>.json`) and CAS `update-ref` (same-origin, 256 KB limit)
 - `GET /api/save/status?requestId=<uuid>` — query journal state (`committed`, `not_committed`, `unknown`)
+- `POST /api/cart/release-applied` — release stale `applied.json` locks after HEAD switches when disk bytes remain unchanged (same-origin)
+- `POST /api/release` — create a local annotated release tag under `withWriteLock` (same-origin, 16 KB body limit, 4096-byte message limit). Accepts `{ workspaceId, sha, tag, message? }` and returns `{ tag, sha, tagOid }`.
+- `GET /api/release/preview?sha=<sha>` — strictly read-only release preview comparing `<sha>` against its nearest upstream annotated release tag(s), reporting `baseTags`, `multipleBaselines`, `added`, `modified`, `deleted`, `unchanged`, `reused`, and unmaterialized `missingObjects` (`422 PREVIEW_TOO_LARGE` when exceeding file/stat limits).
 - `POST /api/checkout` — safe checkout to a commit or branch tip (same-origin, 4 KB limit, 300 s git timeout for LFS smudge). Accepts `{ sha, ref?, expectedTagOid? }`; attaches to `ref` only when `refs/heads/<ref>` resolves to `sha` and `expectedTagOid` is absent, otherwise detaches HEAD. Returns `{ ok, headSha, headRef, previousRef, detached, changed }`. Error codes: `INVALID_REQUEST` (400), `INVALID_COMMIT` (400 malformed / 404 not found), `FORBIDDEN` (403), `PAYLOAD_TOO_LARGE` (413), `TAG_TARGET_MISMATCH` (409), `DIRTY_WORKTREE` (409, with `items` for tracked changes or untracked/ignored collisions), `LOCK_BUSY` (409).
+
+### Detached HEAD Save (v0.5.14)
+
+When saving from a detached HEAD (for example after double-clicking a historical commit), VideoFlow creates a new local draft branch named `draft/YYYYMMDD-HHmm-<sha7>` (with `-2` through `-99` collision suffixes) using create-only CAS, commits there without running `checkout`, and returns `createdBranch` and optional `warning` (`HEAD_ATTACH_FAILED` if HEAD moved before attaching).
 
 ## Development
 

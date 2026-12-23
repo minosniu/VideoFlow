@@ -3,200 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.15</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #0f1115;
-      --panel: #171a21;
-      --border: #2a2f3a;
-      --text: #e6e9ef;
-      --muted: #9aa3b2;
-      --accent: #4c8dff;
-      --head: #2ea043;
-      --danger: #e5534b;
-      --warn: #d29922;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      height: 100vh;
-      display: grid;
-      grid-template-rows: auto 1fr;
-    }
-    header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 8px 14px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-      font-size: 13px;
-    }
-    main {
-      display: grid;
-      grid-template-columns: 320px 1fr 340px;
-      min-height: 0;
-    }
-    section {
-      border-right: 1px solid var(--border);
-      overflow: auto;
-      padding: 10px;
-    }
-    section:last-child { border-right: none; }
-    h2 {
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin: 0 0 8px;
-    }
-    .snap-row {
-      position: relative;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 5px 6px;
-      border-radius: 6px;
-      cursor: pointer;
-      border: 1px solid transparent;
-      font-size: 12px;
-      min-width: max-content;
-    }
-    #col-graph { overflow-x: auto; }
-    #graph-list { position: relative; }
-    #graph-svg {
-      position: absolute;
-      top: 0;
-      left: 0;
-      pointer-events: none;
-      overflow: visible;
-    }
-    #mainline-hint {
-      font-size: 11px;
-      color: var(--muted);
-      margin: 0 0 6px;
-      display: none;
-    }
-    .snap-row:hover { background: #1e232d; }
-    .snap-row.selected {
-      background: #1c2d4a;
-      border-color: var(--accent);
-    }
-    .badge {
-      display: inline-block;
-      padding: 1px 5px;
-      border-radius: 4px;
-      font-size: 10px;
-      font-weight: 600;
-      background: #2a2f3a;
-      color: var(--text);
-    }
-    .badge.head { background: var(--head); color: #fff; }
-    .badge.danger { background: var(--danger); color: #fff; }
-    .badge.warn { background: var(--warn); color: #111; }
-    .badge.accent { background: var(--accent); color: #fff; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th, td {
-      text-align: left;
-      padding: 6px;
-      border-bottom: 1px solid var(--border);
-      vertical-align: middle;
-    }
-    th { color: var(--muted); font-weight: 600; }
-    a.asset-link { color: #8ab4f8; text-decoration: none; }
-    a.asset-link:hover, a.asset-link:focus { text-decoration: underline; }
-    button {
-      background: #242936;
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 4px 9px;
-      cursor: pointer;
-      font-size: 12px;
-    }
-    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .cart-item {
-      display: grid;
-      grid-template-columns: auto 1fr auto;
-      gap: 6px;
-      align-items: center;
-      padding: 6px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      margin-bottom: 6px;
-      font-size: 12px;
-    }
-    .cart-item.missing { border-color: var(--danger); background: #2a1618; }
-    .actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
-    .banner {
-      padding: 8px 10px;
-      border-radius: 6px;
-      margin-bottom: 8px;
-      font-size: 12px;
-      border: 1px solid var(--border);
-      background: #1b2029;
-    }
-    .banner.error { border-color: var(--danger); background: #2a1618; }
-    .banner.warn { border-color: var(--warn); background: #2b2412; }
-    .banner.ok { border-color: var(--head); background: #14261c; }
-    #popover {
-      position: fixed;
-      z-index: 50;
-      width: 340px;
-      max-width: 90vw;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px;
-      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-      display: none;
-    }
-    #popover img, #popover video, #popover audio { width: 100%; max-height: 220px; border-radius: 4px; }
-    dialog {
-      background: var(--panel);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      width: 560px;
-      max-width: 95vw;
-      padding: 14px;
-    }
-    dialog::backdrop { background: rgba(0,0,0,0.6); }
-    input[type="text"] {
-      width: 100%;
-      padding: 6px 8px;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      margin-top: 6px;
-    }
-    .muted { color: var(--muted); }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-    .view-toggle { display: flex; gap: 4px; margin-bottom: 6px; }
-    .view-toggle button { flex: 1; font-size: 11px; padding: 3px 6px; }
-    .view-toggle button.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
-    .reuse-edge { cursor: pointer; opacity: 0.35; transition: opacity 0.12s; }
-    .reuse-edge:hover, .reuse-edge.active { opacity: 1; }
-    #graph-legend { font-size: 11px; color: #8b949e; margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
-    #diag-details { margin-top: 4px; font-size: 11px; color: #d29922; }
-    #diag-details summary { cursor: pointer; }
-    #diag-list { margin: 4px 0 0; padding-left: 16px; max-height: 120px; overflow: auto; }
-    #reuse-popover { position: fixed; z-index: 60; background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; font-size: 11px; max-width: 360px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); display: none; }
-    #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 80; background: #1f242e; border: 1px solid var(--border); color: var(--text); padding: 8px 14px; border-radius: 8px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); display: none; max-width: 90vw; }
-    #toast.ok { border-color: var(--head); background: #14261c; }
-    #toast.error { border-color: var(--danger); background: #2a1618; }
-    #toast.warn { border-color: var(--warn); background: #2b2412; }
-  </style>
+  <title>VideoFlow v0.5.16</title>
+  <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
-    <div><strong>VideoFlow v0.5.15</strong> <span id="header-ref" class="muted mono"></span></div>
+    <div><strong>VideoFlow v0.5.16</strong> <span id="header-ref" class="muted mono"></span></div>
     <div style="display:flex;align-items:center;gap:10px;">
       <div id="status-msg" class="muted"></div>
       <button id="btn-lang" type="button">EN</button>
@@ -275,6 +87,7 @@
     <h3 style="margin:0 0 8px;" data-i18n="release.title">创建发布标签</h3>
     <div id="release-target" class="muted mono" style="font-size:11px;margin-bottom:6px;"></div>
     <div id="release-existing-tags" class="muted" style="font-size:12px;margin-bottom:8px;"></div>
+    <div id="release-preview" aria-live="polite" style="font-size:12px;margin-bottom:8px;"></div>
     <label style="display:block;margin-top:8px;font-size:12px;">
       <span data-i18n="release.tagLabel">标签名称</span>
       <input id="release-tag" type="text" required data-i18n-placeholder="release.tagPlaceholder" placeholder="v1.0.0" style="width:100%;box-sizing:border-box;margin-top:4px;" />
@@ -293,11 +106,13 @@
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script type="module">
+    import * as api from '/gui/api-client.js';
     import { createCartState } from '/gui/cart-state.js';
     import { createDoubleClickDetector, pickBranchRef } from '/gui/checkout-state.js';
     import { layoutGraph, layoutReuseCorridor, releaseGraphToSnapshots } from '/gui/graph-layout.js';
     import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState } from '/gui/preview-state.js';
+    import { initReleaseModal } from '/gui/release-modal.js';
 
     const langStore = createLangStore(typeof localStorage !== 'undefined' ? localStorage : undefined);
     let currentLang = langStore.get();
@@ -777,7 +592,7 @@
       state.selectedSha = sha;
       $('selected-sha').textContent = sha.slice(0, 7);
       updateSelection(sha);
-      const res = await fetch(`/api/show?sha=${encodeURIComponent(sha)}`);
+      const res = await api.getShow(sha);
       const data = await res.json();
       const wrap = $('assets-wrap');
       wrap.innerHTML = '';
@@ -885,13 +700,9 @@
           if (!confirm(t('applied.reassignConfirm', { count: staleItems.length }))) return;
           btn.disabled = true;
           try {
-            const res = await fetch('/api/cart/release-applied', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                workspaceId: state.workspaceId,
-                items: staleItems.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
-              }),
+            const res = await api.postCartReleaseApplied({
+              workspaceId: state.workspaceId,
+              items: staleItems.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
             });
             const data = await res.json();
             if (!res.ok) {
@@ -939,13 +750,9 @@
       }
       renderStaleAppliedNotice(plan.items, wrap, async (releaseData) => {
         const checked = cart.checkedItems();
-        const planRes = await fetch('/api/save/plan', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            workspaceId: state.workspaceId,
-            items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
-          }),
+        const planRes = await api.postSavePlan({
+          workspaceId: state.workspaceId,
+          items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
         });
         const newPlan = await planRes.json();
         if (!planRes.ok) {
@@ -1010,11 +817,7 @@
       if (state.checkoutInFlight) return;
       state.checkoutInFlight = true;
       try {
-        const res = await fetch('/api/checkout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
+        const res = await api.postCheckout(payload);
         const data = await res.json();
         if (!res.ok) {
           const errKey = data.code ? `error.${data.code}` : '';
@@ -1049,11 +852,7 @@
       };
       const baseChanged = Boolean(state.cartBaseSha && state.headSha && state.cartBaseSha !== state.headSha);
       if (baseChanged) {
-        const prevRes = await fetch('/api/cart/preview', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
+        const prevRes = await api.postCartPreview(body);
         const prevData = await prevRes.json();
         if (!prevRes.ok) {
           $('cart-feedback').innerHTML = '';
@@ -1061,11 +860,7 @@
           return;
         }
       }
-      const res = await fetch('/api/cart/apply', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      const res = await api.postCartApply(body);
       const data = await res.json();
       $('cart-feedback').innerHTML = '';
       $('cart-feedback').append(el('div', { class: `banner ${res.ok ? 'ok' : 'error'}` },
@@ -1073,11 +868,7 @@
       ));
       if (!res.ok) {
         try {
-          const prevRes = await fetch('/api/cart/preview', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-          });
+          const prevRes = await api.postCartPreview(body);
           if (prevRes.ok) {
             const prevData = await prevRes.json();
             renderStaleAppliedNotice(prevData.items, $('cart-feedback'), async (releaseData) => {
@@ -1100,13 +891,9 @@
     $('btn-save').addEventListener('click', async () => {
       const checked = cart.checkedItems();
       if (checked.length === 0) return;
-      const res = await fetch('/api/save/plan', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspaceId: state.workspaceId,
-          items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
-        }),
+      const res = await api.postSavePlan({
+        workspaceId: state.workspaceId,
+        items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1126,15 +913,11 @@
       btn.disabled = true;
       const reqId = state.currentRequestId;
       localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: reqId, workspaceId: state.workspaceId }));
-      const res = await fetch('/api/save/commit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          requestId: reqId,
-          message: $('save-message').value.trim() || 'Save selected assets',
-          planHash: state.currentPlan.planHash,
-          plan: state.currentPlan,
-        }),
+      const res = await api.postSaveCommit({
+        requestId: reqId,
+        message: $('save-message').value.trim() || 'Save selected assets',
+        planHash: state.currentPlan.planHash,
+        plan: state.currentPlan,
       });
       const data = await res.json();
       if (res.status === 409 && data.code === 'PLAN_CHANGED' && data.plan) {
@@ -1184,7 +967,7 @@
 
     async function loadSnapshots(selectSha, opts = {}) {
       const strict = Boolean(opts && opts.strict);
-      const res = await fetch('/api/snapshots');
+      const res = await api.getSnapshots();
       if (strict && !res.ok) {
         throw new Error(`loadSnapshots failed: ${res.status}`);
       }
@@ -1207,7 +990,7 @@
       try {
         const pending = JSON.parse(raw);
         if (!pending.requestId) return;
-        const res = await fetch(`/api/save/status?requestId=${encodeURIComponent(pending.requestId)}`);
+        const res = await api.getSaveStatus(pending.requestId);
         const st = await res.json();
         const wrap = $('reconcile-banner');
         wrap.innerHTML = '';
@@ -1228,7 +1011,7 @@
     async function loadReleases(opts = {}) {
       const strict = Boolean(opts && opts.strict);
       try {
-        const res = await fetch('/api/graph/releases');
+        const res = await api.getReleaseGraph();
         if (res.ok) {
           state.releaseData = await res.json();
         } else if (strict) {
@@ -1240,104 +1023,22 @@
       }
     }
 
-    let releaseSha = '';
-    const releaseDialog = $('release-dialog');
-    const releaseTagInput = $('release-tag');
-    const releaseMsgInput = $('release-message');
-    const releaseErrorEl = $('release-error');
-    const releaseConfirmBtn = $('release-confirm');
-    const releaseOpenBtn = $('btn-release');
-    const releaseBannerEl = $('release-banner');
-
-    function setReleaseBusy(busy) {
-      releaseConfirmBtn.disabled = busy;
-      releaseOpenBtn.disabled = busy;
-    }
-
-    async function refreshAfterRelease(tag, sha) {
-      setReleaseBusy(true);
-      try {
-        const results = await Promise.allSettled([
-          loadSnapshots(state.selectedSha, { strict: true }),
-          loadReleases({ strict: true }),
-        ]);
-        renderGraph();
-        drawGraphSvg();
-        const failed = results.some((r) => r.status === 'rejected');
-        if (failed) {
-          if (releaseDialog.open) releaseDialog.close();
-          releaseBannerEl.innerHTML = '';
-          const retryBtn = el('button', { type: 'button', style: 'margin-left:8px;' }, t('release.retryRefresh'));
-          retryBtn.addEventListener('click', () => { refreshAfterRelease(tag, sha); });
-          const banner = el('div', { class: 'banner warn' }, t('release.refreshFailed', { tag }));
-          banner.append(retryBtn);
-          releaseBannerEl.append(banner);
-          return;
-        }
-        releaseBannerEl.innerHTML = '';
-        if (releaseDialog.open) releaseDialog.close();
-        showToast(t('release.ok', { tag, sha: sha.slice(0, 7) }), 'ok');
-      } finally {
-        setReleaseBusy(false);
-      }
-    }
-
-    releaseOpenBtn.addEventListener('click', () => {
-      releaseSha = state.selectedSha || state.headSha || '';
-      const shortSha = releaseSha.slice(0, 7);
-      $('release-target').textContent = t('release.target', { sha: shortSha });
-      const existing = (state.releaseData && Array.isArray(state.releaseData.nodes))
-        ? state.releaseData.nodes.filter((n) => n.sha === releaseSha).map((n) => n.tag)
-        : [];
-      const existingWrap = $('release-existing-tags');
-      existingWrap.textContent = existing.length > 0
-        ? `${t('release.existingTags')}${existing.join(', ')}`
-        : t('release.noTags');
-      releaseTagInput.value = '';
-      releaseMsgInput.value = '';
-      releaseErrorEl.textContent = '';
-      releaseDialog.showModal();
-      releaseTagInput.focus();
-    });
-
-    $('release-cancel').addEventListener('click', () => {
-      releaseDialog.close();
-    });
-
-    releaseConfirmBtn.addEventListener('click', async () => {
-      const tag = releaseTagInput.value.trim();
-      const message = releaseMsgInput.value;
-      if (!tag) {
-        releaseErrorEl.textContent = t('release.tagRequired');
-        return;
-      }
-      releaseErrorEl.textContent = '';
-      setReleaseBusy(true);
-      try {
-        const res = await fetch('/api/release', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            workspaceId: state.workspaceId,
-            sha: releaseSha,
-            tag,
-            ...(message ? { message } : {}),
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          const code = data.code || 'RELEASE_FAILED';
-          const key = `error.${code}`;
-          const translated = t(key);
-          releaseErrorEl.textContent = translated !== key ? translated : `${code}: ${data.error || ''}`;
-          setReleaseBusy(false);
-          return;
-        }
-        await refreshAfterRelease(data.tag || tag, data.sha || releaseSha);
-      } catch (err) {
-        releaseErrorEl.textContent = err instanceof Error ? err.message : String(err);
-        setReleaseBusy(false);
-      }
+    initReleaseModal({
+      $,
+      el,
+      t,
+      api,
+      showToast,
+      getContext: () => ({
+        selectedSha: state.selectedSha,
+        headSha: state.headSha,
+        releaseData: state.releaseData,
+        workspaceId: state.workspaceId,
+      }),
+      loadSnapshots,
+      loadReleases,
+      renderGraph,
+      drawGraphSvg,
     });
 
     $('btn-view-commits').addEventListener('click', () => {

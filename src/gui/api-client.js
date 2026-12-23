@@ -1,0 +1,57 @@
+function postJson(path, body) {
+  return fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+export function getSnapshots() {
+  return fetch('/api/snapshots');
+}
+
+export function getShow(sha) {
+  return fetch(`/api/show?sha=${encodeURIComponent(sha)}`);
+}
+
+export function getReleaseGraph() {
+  return fetch('/api/graph/releases');
+}
+
+export function getSaveStatus(requestId) {
+  return fetch(`/api/save/status?requestId=${encodeURIComponent(requestId)}`);
+}
+
+export function postCartPreview(body) {
+  return postJson('/api/cart/preview', body);
+}
+
+export function postCartApply(body) {
+  return postJson('/api/cart/apply', body);
+}
+
+export function postCartReleaseApplied(body) {
+  return postJson('/api/cart/release-applied', body);
+}
+
+export function postSavePlan(body) {
+  return postJson('/api/save/plan', body);
+}
+
+export function postSaveCommit(body) {
+  return postJson('/api/save/commit', body);
+}
+
+export function postCheckout(body) {
+  return postJson('/api/checkout', body);
+}
+
+export function postRelease(body) {
+  return postJson('/api/release', body);
+}
+
+export function getReleasePreview(sha, opts = {}) {
+  return fetch(`/api/release/preview?sha=${encodeURIComponent(sha)}`, {
+    signal: opts.signal,
+  });
+}

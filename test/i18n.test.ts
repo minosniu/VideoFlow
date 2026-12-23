@@ -100,4 +100,22 @@ describe('i18n module', () => {
     assert.match(saved, /def5678/);
     assert.match(saved, /draft\/20261223-1200-abc1234/);
   });
+
+  it('v0.5.16: includes all release.preview.* keys in zh-CN and en-US', async () => {
+    const { MESSAGES } = await loadI18n();
+    const required = [
+      'release.preview.loading',
+      'release.preview.unavailable',
+      'release.preview.summary',
+      'release.preview.base',
+      'release.preview.noBase',
+      'release.preview.multiBase',
+      'release.preview.missingObjects',
+      'release.preview.sizeMismatch',
+    ];
+    for (const k of required) {
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['zh-CN'], k), `missing zh-CN: ${k}`);
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['en-US'], k), `missing en-US: ${k}`);
+    }
+  });
 });

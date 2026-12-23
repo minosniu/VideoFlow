@@ -446,6 +446,112 @@ export function buildSnapshotReuse(
   };
 }
 
+export interface AnnotatedRelease {
+  tag: string;
+  sha: string;
+  tagOid?: string;
+}
+
+export function listAnnotatedReleases(
+  repoDir: string,
+  env?: NodeJS.ProcessEnv,
+): { releases: AnnotatedRelease[]; lightweight: string[] } {
+  const tagOut = runGit(
+    ['for-each-ref', 'refs/tags', '--format=%(refname:strip=2)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(objectname)'],
+    { cwd: repoDir, env },
+  ).stdout;
+
+  const releases: AnnotatedRelease[] = [];
+  const lightweight: string[] = [];
+  for (const line of tagOut.split(/\r?\n/)) {
+    if (!line) continue;
+    const [tag = '', objType = '', peeled = '', peeledType = '', objName = ''] = line.split('\0');
+    if (objType === 'tag' && peeledType === 'commit' && peeled) {
+      releases.push({ tag, sha: peeled, ...(objName ? { tagOid: objName } : {}) });
+    } else if (objType === 'commit') {
+      lightweight.push(tag);
+    }
+  }
+
+  if (releases.length > MAX_RELEASES) {
+    throw new VideoFlowError(
+      `TOO_MANY_RELEASES: found ${releases.length} annotated tags (max ${MAX_RELEASES})`,
+      EXIT_CODE.VALIDATION,
+      'TOO_MANY_RELEASES',
+    );
+  }
+
+  return { releases, lightweight };
+}
+
+export function loadParentsMap(
+  repoDir: string,
+  shas: string[],
+  env?: NodeJS.ProcessEnv,
+): Map<string, string[]> {
+  const parentsMap = new Map<string, string[]>();
+  if (shas.length === 0) return parentsMap;
+  const revOut = gitStdout(['rev-list', '--parents', ...shas], { cwd: repoDir, env });
+  for (const line of revOut.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.trim().split(/\s+/);
+    parentsMap.set(parts[0]!, parts.slice(1));
+  }
+  return parentsMap;
+}
+
+export function nearestUpstreamReleaseShas(
+  parentsMap: Map<string, string[]>,
+  releaseShas: Set<string>,
+  targetSha: string,
+  isAncestorCache: Map<string, boolean> = new Map(),
+): string[] {
+  function isStrictAncestor(cand: string, desc: string): boolean {
+    if (cand === desc) return false;
+    const key = `${cand}\0${desc}`;
+    if (isAncestorCache.has(key)) return isAncestorCache.get(key)!;
+    const visited = new Set<string>();
+    const stack = [...(parentsMap.get(desc) ?? [])];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (cur === cand) {
+        isAncestorCache.set(key, true);
+        return true;
+      }
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      const ps = parentsMap.get(cur);
+      if (ps) {
+        for (const p of ps) stack.push(p);
+      }
+    }
+    isAncestorCache.set(key, false);
+    return false;
+  }
+
+  const candidates = new Set<string>();
+  const visited = new Set<string>();
+  const stack = [...(parentsMap.get(targetSha) ?? [])];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (visited.has(cur)) continue;
+    visited.add(cur);
+    if (releaseShas.has(cur) && cur !== targetSha) {
+      candidates.add(cur);
+      continue; // stop at any release sha
+    }
+    const ps = parentsMap.get(cur);
+    if (ps) {
+      for (const p of ps) stack.push(p);
+    }
+  }
+
+  const candList = [...candidates];
+  return candList.filter(
+    (u) => !candList.some((other) => other !== u && isStrictAncestor(u, other)),
+  );
+}
+
 export function buildReleaseGraph(
   repoDir: string,
   env?: NodeJS.ProcessEnv,
@@ -454,28 +560,9 @@ export function buildReleaseGraph(
   const diagnostics: Diagnostic[] = [];
 
   // 1. Enumerate tags
-  const tagOut = runGit(
-    ['for-each-ref', 'refs/tags', '--format=%(refname:strip=2)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(objectname)'],
-    { cwd: repoDir, env },
-  ).stdout;
-
-  const rawReleases: Array<{ tag: string; sha: string; tagOid?: string }> = [];
-  for (const line of tagOut.split(/\r?\n/)) {
-    if (!line) continue;
-    const [tag = '', objType = '', peeled = '', peeledType = '', objName = ''] = line.split('\0');
-    if (objType === 'tag' && peeledType === 'commit' && peeled) {
-      rawReleases.push({ tag, sha: peeled, ...(objName ? { tagOid: objName } : {}) });
-    } else if (objType === 'commit') {
-      diagnostics.push({ code: 'TAG_LIGHTWEIGHT', tag });
-    }
-  }
-
-  if (rawReleases.length > MAX_RELEASES) {
-    throw new VideoFlowError(
-      `TOO_MANY_RELEASES: found ${rawReleases.length} annotated tags (max ${MAX_RELEASES})`,
-      EXIT_CODE.VALIDATION,
-      'TOO_MANY_RELEASES',
-    );
+  const { releases: rawReleases, lightweight } = listAnnotatedReleases(repoDir, env);
+  for (const tag of lightweight) {
+    diagnostics.push({ code: 'TAG_LIGHTWEIGHT', tag });
   }
 
   // 2. Natural sort & assign ids n0..
@@ -511,38 +598,8 @@ export function buildReleaseGraph(
   const releaseShas = new Set(nodesBySha.keys());
 
   // 3. Load commit graph once
-  const allShas = [...releaseShas];
-  const revOut = gitStdout(['rev-list', '--parents', ...allShas], { cwd: repoDir, env });
-  const parentsMap = new Map<string, string[]>();
-  for (const line of revOut.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const parts = line.trim().split(/\s+/);
-    parentsMap.set(parts[0]!, parts.slice(1));
-  }
-
+  const parentsMap = loadParentsMap(repoDir, [...releaseShas], env);
   const isAncestorCache = new Map<string, boolean>();
-  function isStrictAncestor(cand: string, desc: string): boolean {
-    if (cand === desc) return false;
-    const key = `${cand}\0${desc}`;
-    if (isAncestorCache.has(key)) return isAncestorCache.get(key)!;
-    const visited = new Set<string>();
-    const stack = [...(parentsMap.get(desc) ?? [])];
-    while (stack.length > 0) {
-      const cur = stack.pop()!;
-      if (cur === cand) {
-        isAncestorCache.set(key, true);
-        return true;
-      }
-      if (visited.has(cur)) continue;
-      visited.add(cur);
-      const ps = parentsMap.get(cur);
-      if (ps) {
-        for (const p of ps) stack.push(p);
-      }
-    }
-    isAncestorCache.set(key, false);
-    return false;
-  }
 
   // 4. Ancestry edges (nearest upstream release with transitive reduction)
   const nearestUpstreamBySha = new Map<string, string[]>();
@@ -550,27 +607,7 @@ export function buildReleaseGraph(
   const ancestryEdges: AncestryEdge[] = [];
 
   for (const tSha of releaseShas) {
-    const candidates = new Set<string>();
-    const visited = new Set<string>();
-    const stack = [...(parentsMap.get(tSha) ?? [])];
-    while (stack.length > 0) {
-      const cur = stack.pop()!;
-      if (visited.has(cur)) continue;
-      visited.add(cur);
-      if (releaseShas.has(cur) && cur !== tSha) {
-        candidates.add(cur);
-        continue; // stop at any release sha
-      }
-      const ps = parentsMap.get(cur);
-      if (ps) {
-        for (const p of ps) stack.push(p);
-      }
-    }
-
-    const candList = [...candidates];
-    const nearest = candList.filter(
-      (u) => !candList.some((other) => other !== u && isStrictAncestor(u, other)),
-    );
+    const nearest = nearestUpstreamReleaseShas(parentsMap, releaseShas, tSha, isAncestorCache);
     nearestUpstreamBySha.set(tSha, nearest);
 
     const targetNodes = nodesBySha.get(tSha) ?? [];
