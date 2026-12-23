@@ -67,11 +67,32 @@ describe('v0.5.7 retained invariants (migrated onto saveSnapshot / showSnapshot)
       assert.ok(readme.includes(cmd), `README.md missing ${cmd}`);
       assert.ok(help.includes(cmd), `help missing ${cmd}`);
     }
+    const workflow = fs.readFileSync(path.join(REPO_ROOT, 'integrations/multica/workflow.md'), 'utf8');
     assert.deepEqual(productNameHits(help, 'help'), []);
     assert.deepEqual(productNameHits(skill, 'SKILL.md'), []);
     assert.doesNotMatch(skill, /\b(launches agents|launch an agent)\b/i);
-    for (const retired of ['vf archive', 'vf pipeline', 'vf attempt', 'vf attempts', 'vf change', 'vf rework', 'vf index', 'vf impact']) {
-      assert.equal(skill.includes(retired), false, `SKILL.md must not reference retired command: ${retired}`);
+    const retiredList = [
+      'vf archive',
+      'vf pipeline',
+      'vf attempt',
+      'vf attempts',
+      'vf change',
+      'vf rework',
+      'vf index',
+      'vf impact',
+      'vf remix evidence-import',
+      'vf remix task-init',
+      'vf remix handoff',
+      'vf remix reopen',
+    ];
+    for (const [docName, text] of [
+      ['SKILL.md', skill],
+      ['README.md', readme],
+      ['workflow.md', workflow],
+    ] as const) {
+      for (const retired of retiredList) {
+        assert.equal(text.includes(retired), false, `${docName} must not reference retired command: ${retired}`);
+      }
     }
 
     const repoDir = initTempGitRepo();
