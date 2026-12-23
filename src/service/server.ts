@@ -8,6 +8,7 @@ import {
   computeWorkspaceId,
   MAX_CART_BODY_BYTES,
   planCart,
+  releaseStaleAppliedRecords,
   validateCartRequest,
 } from '../cart.js';
 import {
@@ -312,6 +313,25 @@ export async function startServer(
           return;
         }
         const result = await applyCart(repoDir, cartReq, { env: options.env });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/cart/release-applied') {
+        if (!checkSameOrigin(req, listenPort)) {
+          sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, MAX_SAVE_BODY_BYTES);
+        } catch (err) {
+          const e = err as { statusCode?: number; code?: string; message?: string };
+          sendJson(res, e.statusCode ?? 400, { code: e.code ?? 'INVALID_REQUEST', error: e.message ?? 'Bad request', items: [] });
+          return;
+        }
+        const releaseReq = validateSavePlanRequest(body);
+        const result = await releaseStaleAppliedRecords(repoDir, releaseReq, { env: options.env });
         sendJson(res, 200, result);
         return;
       }

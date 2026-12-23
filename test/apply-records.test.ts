@@ -61,12 +61,13 @@ describe('P2: apply records and pinned planning', () => {
       assert.equal(replan.items[0]!.renamed, false);
       assert.equal(replan.items[0]!.issue, undefined);
 
-      // Edit the applied file -> APPLIED_FILE_CHANGED, NO rename to clip_2.bin
+      // Edit the applied file -> APPLIED_FILE_CHANGED, NO rename to clip_2.bin, NOT stale
       fs.writeFileSync(path.join(repo, 'clip.bin'), Buffer.from('tampered-bytes'));
       const conflictPlan = await planCart(repo, baseSha, [item], { mode: 'save' });
       assert.equal(conflictPlan.items[0]!.target, 'clip.bin');
       assert.equal(conflictPlan.items[0]!.renamed, false);
       assert.equal(conflictPlan.items[0]!.issue, 'APPLIED_FILE_CHANGED');
+      assert.ok(!conflictPlan.items[0]!.appliedStale);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

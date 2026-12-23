@@ -50,6 +50,13 @@ export const MESSAGES = {
     'error.INVALID_REQUEST': '无效的请求',
     'error.FORBIDDEN': '来源校验失败',
     'error.PAYLOAD_TOO_LARGE': '请求体过大',
+    'applied.staleBadge': '旧锁定',
+    'applied.staleWarning': '{count} 个素材仍被切换 HEAD 前的 Apply 记录锁定在原文件名（{targets}）；该文件已随当前 HEAD 改变，因此报 APPLIED_FILE_CHANGED。',
+    'applied.reassign': '重新分配文件名',
+    'applied.reassignConfirm': '将解除 {count} 条旧 Apply 记录，并按当前 HEAD 重新分配不冲突的文件名；磁盘上现有文件不会被修改。继续？',
+    'applied.reassigned': '已解除 {count} 条旧锁定，计划已更新',
+    'applied.changedHint': '已 Apply 的文件在磁盘上被修改，为保护你的改动不能自动重新分配；请恢复该文件或将其移出购物车。',
+    'error.APPLIED_RELEASE_REJECTED': '没有可重新分配的旧锁定（文件可能已被手动修改）',
   },
   'en-US': {
     'col.commits': 'Commits',
@@ -98,6 +105,13 @@ export const MESSAGES = {
     'error.INVALID_REQUEST': 'Invalid request',
     'error.FORBIDDEN': 'Origin check failed',
     'error.PAYLOAD_TOO_LARGE': 'Request body too large',
+    'applied.staleBadge': 'Stale lock',
+    'applied.staleWarning': '{count} item(s) are still locked to their original name ({targets}) by an Apply made before the HEAD switch; the file now has the current HEAD\'s content, so APPLIED_FILE_CHANGED is reported.',
+    'applied.reassign': 'Reassign target name',
+    'applied.reassignConfirm': 'Release {count} stale Apply record(s) and reassign a non-conflicting name for the current HEAD? Existing files on disk are not modified.',
+    'applied.reassigned': 'Released {count} stale lock(s); plan refreshed',
+    'applied.changedHint': 'The applied file was modified on disk; to protect your edits it cannot be reassigned automatically. Restore the file or remove it from the cart.',
+    'error.APPLIED_RELEASE_REJECTED': 'No stale lock to reassign (the file may have been edited manually)',
   },
 };
 

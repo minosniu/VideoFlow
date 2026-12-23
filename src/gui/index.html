@@ -852,22 +852,88 @@
       }
     }
 
+    function renderStaleAppliedNotice(items, container, onDone) {
+      const staleItems = (items || []).filter((it) => it.issue === 'APPLIED_FILE_CHANGED' && it.appliedStale);
+      if (staleItems.length === 0) return false;
+      const targets = [...new Set(staleItems.map((it) => it.target))].join(', ');
+      const btn = el('button', {
+        style: 'margin-left:8px;',
+        onclick: async () => {
+          if (!confirm(t('applied.reassignConfirm', { count: staleItems.length }))) return;
+          btn.disabled = true;
+          try {
+            const res = await fetch('/api/cart/release-applied', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                workspaceId: state.workspaceId,
+                items: staleItems.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
+              }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+              const errKey = data.code ? `error.${data.code}` : '';
+              const msg = errKey && t(errKey) !== errKey ? t(errKey) : `${data.code}: ${data.error}`;
+              container.prepend(el('div', { class: 'banner error' }, msg));
+              btn.disabled = false;
+              return;
+            }
+            await onDone(data);
+          } catch (err) {
+            container.prepend(el('div', { class: 'banner error' }, String(err)));
+            btn.disabled = false;
+          }
+        },
+      }, t('applied.reassign'));
+      container.append(el('div', { class: 'banner warn', style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;' },
+        el('span', {}, t('applied.staleWarning', { count: staleItems.length, targets })),
+        btn,
+      ));
+      return true;
+    }
+
     function renderSaveDialog(plan) {
       state.currentPlan = plan;
       $('save-meta').textContent = `repo: ${plan.repo}\nbranch: ${plan.headRef}\nHEAD: ${plan.headSha.slice(0, 12)}`;
       const wrap = $('save-items');
       wrap.innerHTML = '';
+      renderStaleAppliedNotice(plan.items, wrap, async (releaseData) => {
+        const checked = cart.checkedItems();
+        const planRes = await fetch('/api/save/plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspaceId: state.workspaceId,
+            items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
+          }),
+        });
+        const newPlan = await planRes.json();
+        if (!planRes.ok) {
+          wrap.prepend(el('div', { class: 'banner error' }, `${newPlan.code}: ${newPlan.error}`));
+          return;
+        }
+        state.currentRequestId = crypto.randomUUID();
+        renderSaveDialog(newPlan);
+        wrap.prepend(el('div', { class: 'banner ok', style: 'margin-bottom:8px;' },
+          t('applied.reassigned', { count: (releaseData.released || []).length }),
+        ));
+      });
       for (const it of plan.items) {
         const badges = [];
         if (it.renamed) badges.push(el('span', { class: 'badge warn' }, t('save.renamed')));
         if (it.action === 'reuse') badges.push(el('span', { class: 'badge accent' }, t('save.reuse')));
         if (it.applied) badges.push(el('span', { class: 'badge head' }, t('save.applied')));
+        if (it.appliedStale) badges.push(el('span', { class: 'badge warn' }, t('applied.staleBadge')));
         if (it.untracked) badges.push(el('span', { class: 'badge' }, t('save.untracked')));
         if (it.issue) badges.push(el('span', { class: 'badge danger' }, it.issue));
-        wrap.append(el('div', { style: 'padding:5px 0;border-bottom:1px solid var(--border);' },
+        const row = el('div', { style: 'padding:5px 0;border-bottom:1px solid var(--border);' },
           el('div', { class: 'mono' }, `${it.sourcePath} → ${it.target}`),
           el('div', { style: 'display:flex;gap:4px;margin-top:3px;' }, ...badges),
-        ));
+        );
+        if (it.issue === 'APPLIED_FILE_CHANGED' && !it.appliedStale) {
+          row.append(el('div', { class: 'muted', style: 'font-size:11px;margin-top:3px;' }, t('applied.changedHint')));
+        }
+        wrap.append(row);
       }
       $('save-confirm').disabled = (plan.blocking || []).length > 0;
     }
@@ -964,6 +1030,26 @@
       $('cart-feedback').append(el('div', { class: `banner ${res.ok ? 'ok' : 'error'}` },
         res.ok ? `Applied: new=${data.summary.newFiles}, reused=${data.summary.reused}` : `${data.code}: ${data.error}`,
       ));
+      if (!res.ok) {
+        try {
+          const prevRes = await fetch('/api/cart/preview', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (prevRes.ok) {
+            const prevData = await prevRes.json();
+            renderStaleAppliedNotice(prevData.items, $('cart-feedback'), async (releaseData) => {
+              $('cart-feedback').innerHTML = '';
+              $('cart-feedback').append(el('div', { class: 'banner ok' },
+                t('applied.reassigned', { count: (releaseData.released || []).length }),
+              ));
+            });
+          }
+        } catch {
+          // ignore preview failure
+        }
+      }
       if (res.ok) {
         state.cartBaseSha = state.headSha;
         renderHeadStatus();

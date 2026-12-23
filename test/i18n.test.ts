@@ -55,4 +55,24 @@ describe('i18n module', () => {
     const enKeys = Object.keys(MESSAGES['en-US']).sort();
     assert.deepEqual(zhKeys, enKeys);
   });
+
+  it('T6: includes all 7 applied stale/reassign keys and interpolates warning', async () => {
+    const { MESSAGES, t } = await loadI18n();
+    const required = [
+      'applied.staleBadge',
+      'applied.staleWarning',
+      'applied.reassign',
+      'applied.reassignConfirm',
+      'applied.reassigned',
+      'applied.changedHint',
+      'error.APPLIED_RELEASE_REJECTED',
+    ];
+    for (const k of required) {
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['zh-CN'], k), `missing zh-CN: ${k}`);
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['en-US'], k), `missing en-US: ${k}`);
+    }
+    const msg = t('applied.staleWarning', { count: 1, targets: 'clip1.bin' }, 'en-US');
+    assert.match(msg, /1 item\(s\)/);
+    assert.match(msg, /clip1\.bin/);
+  });
 });
