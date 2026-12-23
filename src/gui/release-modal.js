@@ -1,4 +1,9 @@
-import { createReleaseState, normalizeTagInput, releaseErrorText } from './release-state.js';
+import {
+  createReleaseState,
+  normalizeTagInput,
+  releaseErrorText,
+  summarizePreview,
+} from './release-state.js';
 
 export function initReleaseModal(deps) {
   const {
@@ -23,6 +28,64 @@ export function initReleaseModal(deps) {
   const releaseConfirmBtn = $('release-confirm');
   const releaseOpenBtn = $('btn-release');
   const releaseBannerEl = $('release-banner');
+  const releasePreviewEl = $('release-preview');
+
+  function renderPreviewLoading() {
+    if (!releasePreviewEl) return;
+    releasePreviewEl.innerHTML = '';
+    releasePreviewEl.append(el('div', { class: 'muted' }, t('release.preview.loading')));
+  }
+
+  function renderPreviewUnavailable() {
+    if (!releasePreviewEl) return;
+    releasePreviewEl.innerHTML = '';
+    releasePreviewEl.append(el('div', { class: 'banner warn' }, t('release.preview.unavailable')));
+  }
+
+  function renderPreviewData(data) {
+    if (!releasePreviewEl) return;
+    const s = summarizePreview(data);
+    releasePreviewEl.innerHTML = '';
+    const box = el('div', { class: 'banner' });
+    const baseText = s.baseTags.length > 0
+      ? t('release.preview.base', { tags: s.baseTags.join(', ') })
+      : t('release.preview.noBase');
+    box.append(el('div', { class: 'muted' }, baseText));
+    if (s.multipleBaselines) {
+      box.append(el('div', { class: 'muted' }, t('release.preview.multiBase')));
+    }
+    box.append(el('div', {}, t('release.preview.summary', s.counts)));
+    if (s.missingCount > 0) {
+      const warnParts = [t('release.preview.missingObjects', { count: s.missingCount })];
+      if (s.sizeMismatchCount > 0) {
+        warnParts.push(t('release.preview.sizeMismatch', { count: s.sizeMismatchCount }));
+      }
+      box.append(el('div', { class: 'banner warn', style: 'margin-top:6px;margin-bottom:0;' }, warnParts.join(' ')));
+    }
+    releasePreviewEl.append(box);
+  }
+
+  async function loadReleasePreview(sha) {
+    const { seq, signal } = state.open(sha);
+    renderPreviewLoading();
+    try {
+      const res = await api.getReleasePreview(sha, { signal });
+      if (!res.ok) {
+        if (state.failPreview(seq, new Error(`HTTP ${res.status}`))) {
+          renderPreviewUnavailable();
+        }
+        return;
+      }
+      const data = await res.json();
+      if (state.acceptPreview(seq, data)) {
+        renderPreviewData(data);
+      }
+    } catch (err) {
+      if (state.failPreview(seq, err)) {
+        renderPreviewUnavailable();
+      }
+    }
+  }
 
   function setReleaseBusy(busy) {
     releaseConfirmBtn.disabled = busy;
@@ -61,7 +124,6 @@ export function initReleaseModal(deps) {
   releaseOpenBtn.addEventListener('click', () => {
     const ctx = getContext();
     releaseSha = ctx.selectedSha || ctx.headSha || '';
-    state.open(releaseSha);
     const shortSha = releaseSha.slice(0, 7);
     $('release-target').textContent = t('release.target', { sha: shortSha });
     const existing = (ctx.releaseData && Array.isArray(ctx.releaseData.nodes))
@@ -76,6 +138,11 @@ export function initReleaseModal(deps) {
     releaseErrorEl.textContent = '';
     releaseDialog.showModal();
     releaseTagInput.focus();
+    if (releaseSha) {
+      void loadReleasePreview(releaseSha);
+    } else {
+      renderPreviewUnavailable();
+    }
   });
 
   $('release-cancel').addEventListener('click', () => {
