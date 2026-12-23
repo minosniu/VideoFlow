@@ -1,40 +1,27 @@
-# VideoFlow
+# VideoFlow v0.5.8
 
-VideoFlow is a deterministic Git snapshot, provenance, and query tool for OpenMontage video projects. It does not launch agents.
+Lean Git/LFS snapshot browser and cart applicator for video projects.
 
-## Terms
+## Requirements
 
-- **Snapshot**: one saved Git commit, addressed by full SHA, branch, or tag.
-- **Pick**: a verified selection from any snapshot (`videoflow/picks/<opId>.json`).
-- **Release**: a verified deliverable such as `V1`, pinned to one snapshot via an annotated tag.
+- **Node.js ≥ 22.13.0**
+- **Git ≥ 2.40** (required for `git check-attr --source=<sha>`)
+- **Git LFS**
 
-## v0.5.7 Commands
+## Usage
 
-```sh
-vf --help
-vf preflight --json
-vf project init --repo <project> --project <id> --json
-vf receipt begin|end --repo <project> --project <id> --file <receipt.json>
-vf save --repo <project> --paths <a,b> [--message <msg>] [--project <id>] [--budget-cap-millionths <n>] [--json]
-vf show [ref] [--ref <ref>] [--repo <project>] [--json]
-vf show --asset <path> [--repo <project>] [--json]
-vf show graph [--repo <project>] [--json]
-vf publish <tag> --repo <project> --project-id <id> --at <sha> --final-path <rel> --final-digest <sha256> --approval-ref <ref> --authorizer <who> [--json]
-vf clone <url> <dir> [--json]
-vf serve --repo <project> [--port <n>]
+```bash
+# Start the local web UI and API
+vf serve --repo <dir> [--port <n>]
+
+# Save a path-scoped snapshot with receipt and optional budget checks
+vf save --repo <dir> -m <message> [--project <id> --budget-cap-millionths <n>] -- <paths...>
 ```
 
-## Rules
+## API
 
-- **§3.1 Save Rule:** Save every independent result before it can be overwritten; if the save fails, stop before overwriting.
-- Read-only browsing (`vf show`, `vf show --asset`, `vf show graph`) never modifies the worktree.
-- Validate against native `$OPENMONTAGE_DIR/schemas/` only (never create a local `schemas/` directory).
-- Optional Python prerequisite: `jsonschema` must be installed in `python3` for `applyPickRemix` to report `schemaStatus: "verified"` (otherwise it reports `"unverified"`).
-- See [docs/v0.5.7-migration.md](docs/v0.5.7-migration.md) for the v0.5.7 summary and retired commands.
-
-## Development & Tests
-
-```sh
-export OPENMONTAGE_DIR=/path/to/OpenMontage
-npm run typecheck && rm -rf dist-test && npm test
-```
+- `GET /api/snapshots` — list commits via a single `git log --all`
+- `GET /api/snapshot/assets?sha=<ref>` — list LFS assets determined by `filter=lfs` at `<sha>`
+- `GET /api/media?sha=<ref>&path=<p>&oid=<oid>` — stream local LFS object with HTTP Byte Range support
+- `POST /api/cart/preview` — pure read-only allocation plan
+- `POST /api/cart/apply` — locked, streaming, no-overwrite apply with rollback on failure
