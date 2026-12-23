@@ -13,7 +13,7 @@ import {
 import { VideoFlowError } from '../errors.js';
 import { gitStdout } from '../git/exec.js';
 import { checkObject, lfsObjectPath } from '../git/lfs.js';
-import { listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
+import { headRef, headSha, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
 import { mimeFromPath, parseByteRange } from '../gui/range.js';
 
 export interface ServerHandle {
@@ -23,6 +23,7 @@ export interface ServerHandle {
 }
 
 const GUI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'gui');
+const GUI_JS_ALLOWLIST = new Set(['cart-state.js', 'graph-layout.js', 'preview-state.js']);
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -122,20 +123,25 @@ export async function startServer(
         return;
       }
 
-      if (method === 'GET' && pathname === '/gui/cart-state.js') {
-        const js = fs.readFileSync(path.join(GUI_DIR, 'cart-state.js'));
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
-        res.setHeader('Content-Length', String(js.length));
-        res.end(js);
-        return;
+      if (method === 'GET' && pathname.startsWith('/gui/')) {
+        const file = pathname.slice('/gui/'.length);
+        if (GUI_JS_ALLOWLIST.has(file)) {
+          const js = fs.readFileSync(path.join(GUI_DIR, file));
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+          res.setHeader('Content-Length', String(js.length));
+          res.end(js);
+          return;
+        }
       }
 
       if (method === 'GET' && pathname === '/api/snapshots') {
         const graph = listSnapshots(repoDir, options.env);
         const workspaceId = computeWorkspaceId(repoDir, options.env);
-        const baseSha = gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env: options.env });
-        sendJson(res, 200, { workspaceId, baseSha, ...graph });
+        const sha = headSha(repoDir, options.env);
+        const ref = headRef(repoDir, options.env);
+        const repo = fs.realpathSync(repoDir);
+        sendJson(res, 200, { workspaceId, baseSha: sha, headSha: sha, headRef: ref, repo, ...graph });
         return;
       }
 

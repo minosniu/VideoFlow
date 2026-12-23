@@ -1,6 +1,28 @@
 import fs from 'node:fs';
 import { gitStdout, runGit } from './exec.js';
 import { lfsAttr, lfsObjectPath, parseLfsPointer } from './lfs.js';
+import { mimeFromPath } from '../gui/range.js';
+
+export type AssetKind = 'image' | 'video' | 'audio' | 'other';
+
+export function assetKindFromPath(filePath: string): AssetKind {
+  const mime = mimeFromPath(filePath);
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  return 'other';
+}
+
+export function headSha(repoDir: string, env?: NodeJS.ProcessEnv): string {
+  return gitStdout(['rev-parse', 'HEAD'], { cwd: repoDir, env });
+}
+
+export function headRef(repoDir: string, env?: NodeJS.ProcessEnv): string | null {
+  const res = runGit(['symbolic-ref', '-q', 'HEAD'], { cwd: repoDir, env, allowFail: true });
+  if (res.status !== 0) return null;
+  const ref = res.stdout.trim();
+  return ref || null;
+}
 
 export interface SnapshotNode {
   sha: string;
@@ -19,6 +41,7 @@ export interface SnapshotAsset {
   path: string;
   oid: string;
   size: number;
+  kind: AssetKind;
   localAvailable: boolean;
 }
 
@@ -181,6 +204,7 @@ export function readSnapshotAssets(
       path: blob.path,
       oid: pointer.oid,
       size: pointer.size,
+      kind: assetKindFromPath(blob.path),
       localAvailable,
     });
   }
