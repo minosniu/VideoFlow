@@ -15,6 +15,7 @@ export interface ReleaseNode {
   id: string;
   tag: string;
   sha: string;
+  tagOid?: string;
 }
 
 export interface AncestryEdge {
@@ -458,12 +459,12 @@ export function buildReleaseGraph(
     { cwd: repoDir, env },
   ).stdout;
 
-  const rawReleases: Array<{ tag: string; sha: string }> = [];
+  const rawReleases: Array<{ tag: string; sha: string; tagOid?: string }> = [];
   for (const line of tagOut.split(/\r?\n/)) {
     if (!line) continue;
-    const [tag = '', objType = '', peeled = '', peeledType = ''] = line.split('\0');
+    const [tag = '', objType = '', peeled = '', peeledType = '', objName = ''] = line.split('\0');
     if (objType === 'tag' && peeledType === 'commit' && peeled) {
-      rawReleases.push({ tag, sha: peeled });
+      rawReleases.push({ tag, sha: peeled, ...(objName ? { tagOid: objName } : {}) });
     } else if (objType === 'commit') {
       diagnostics.push({ code: 'TAG_LIGHTWEIGHT', tag });
     }
@@ -483,6 +484,7 @@ export function buildReleaseGraph(
     id: `n${idx}`,
     tag: r.tag,
     sha: r.sha,
+    ...(r.tagOid ? { tagOid: r.tagOid } : {}),
   }));
 
   if (nodes.length === 0) {

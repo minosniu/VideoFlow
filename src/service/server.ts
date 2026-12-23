@@ -10,7 +10,12 @@ import {
   planCart,
   validateCartRequest,
 } from '../cart.js';
-import { BlockedError, SaveFailedError, VideoFlowError } from '../errors.js';
+import {
+  checkoutCommit,
+  MAX_CHECKOUT_BODY_BYTES,
+  validateCheckoutRequest,
+} from '../git/checkout.js';
+import { BlockedError, CheckoutError, SaveFailedError, VideoFlowError } from '../errors.js';
 import { checkObject, lfsObjectPath } from '../git/lfs.js';
 import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
 import { headRef, headSha, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
@@ -30,7 +35,7 @@ export interface ServerHandle {
 }
 
 const GUI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'gui');
-const GUI_JS_ALLOWLIST = new Set(['cart-state.js', 'graph-layout.js', 'preview-state.js']);
+const GUI_JS_ALLOWLIST = new Set(['cart-state.js', 'graph-layout.js', 'preview-state.js', 'i18n.js', 'checkout-state.js']);
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -117,23 +122,28 @@ function readJsonBody(req: http.IncomingMessage, limit: number): Promise<unknown
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let tooLarge = false;
     req.on('data', (chunk: Buffer) => {
+      if (tooLarge) return;
       total += chunk.length;
       if (total > limit) {
+        tooLarge = true;
         reject(Object.assign(new Error('Request body too large.'), { statusCode: 413, code: 'PAYLOAD_TOO_LARGE' }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) return;
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       } catch {
         reject(Object.assign(new Error('Invalid JSON body.'), { statusCode: 400, code: 'INVALID_JSON' }));
       }
     });
-    req.on('error', reject);
+    req.on('error', (err) => {
+      if (!tooLarge) reject(err);
+    });
   });
 }
 
@@ -347,6 +357,25 @@ export async function startServer(
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/checkout') {
+        if (!checkSameOrigin(req, listenPort)) {
+          sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, MAX_CHECKOUT_BODY_BYTES);
+        } catch (err) {
+          const e = err as { statusCode?: number; code?: string; message?: string };
+          sendJson(res, e.statusCode ?? 400, { code: e.code ?? 'INVALID_REQUEST', error: e.message ?? 'Bad request', items: [] });
+          return;
+        }
+        const checkoutReq = validateCheckoutRequest(body);
+        const result = await checkoutCommit(repoDir, checkoutReq, { env: options.env });
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/save/status') {
         const requestId = url.searchParams.get('requestId') ?? '';
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)) {
@@ -388,6 +417,14 @@ export async function startServer(
           error: err.message,
           items: [],
           plan: err.freshPlan,
+        });
+        return;
+      }
+      if (err instanceof CheckoutError) {
+        sendJson(res, err.httpStatus, {
+          code: err.code,
+          error: err.message,
+          items: err.items,
         });
         return;
       }

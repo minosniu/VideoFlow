@@ -6,6 +6,7 @@ export interface GitExecOptions {
   env?: NodeJS.ProcessEnv;
   allowFail?: boolean;
   input?: string;
+  timeoutMs?: number;
 }
 
 export interface GitExecResult {
@@ -31,7 +32,7 @@ export function runGit(
       cwd: options.cwd,
       env: gitEnv(options.env ?? process.env),
       encoding: 'utf8',
-      timeout: 30_000,
+      timeout: options.timeoutMs ?? 30_000,
       ...(options.input !== undefined
         ? { input: options.input, stdio: ['pipe', 'pipe', 'pipe'] }
         : { stdio: ['ignore', 'pipe', 'pipe'] }),
