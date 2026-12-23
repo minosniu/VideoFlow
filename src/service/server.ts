@@ -60,6 +60,7 @@ function errorToStatus(err: unknown): number {
       err.code === 'BLOCKED' ||
       err.code === 'PLAN_CHANGED' ||
       err.code === 'DETACHED_HEAD' ||
+      err.code === 'BRANCH_NAME_UNAVAILABLE' ||
       err.code === 'TARGET_IGNORED' ||
       err.code === 'TARGET_STAGED' ||
       err.code === 'APPLIED_FILE_CHANGED' ||
