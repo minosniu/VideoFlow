@@ -2,7 +2,9 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeWorkspaceId } from './cart.js';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
+import { createReleaseTag, normalizeCommitSha } from './git/release.js';
 import { buildReleaseGraph, toMermaidReleaseGraph } from './git/relations.js';
 import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
@@ -26,6 +28,7 @@ Usage:
   vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf releases --repo <dir> [--mermaid|--json]
+  vf release --repo <dir> --sha <sha> --tag <tag> [-m|--message <msg>] [--json]
   vf --help
   vf --version
 `;
@@ -166,6 +169,61 @@ function parseReleasesArgs(args: string[]): {
   return { repo: path.resolve(repo), format: json ? 'json' : 'mermaid' };
 }
 
+function parseReleaseArgs(args: string[]): {
+  repo: string;
+  sha: string;
+  tag: string;
+  message?: string;
+  json: boolean;
+} {
+  let repo = '';
+  let shaRaw = '';
+  let tag = '';
+  let message: string | undefined;
+  let messageSet = false;
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === '--json') {
+      json = true;
+    } else if (arg === '--repo' && i + 1 < args.length) {
+      repo = args[++i]!;
+    } else if (arg === '--sha' && i + 1 < args.length) {
+      shaRaw = args[++i]!;
+    } else if (arg === '--tag' && i + 1 < args.length) {
+      tag = args[++i]!;
+    } else if ((arg === '-m' || arg === '--message') && i + 1 < args.length) {
+      message = args[++i]!;
+      messageSet = true;
+    } else {
+      die(`INVALID_REQUEST: Unknown flag for release: ${arg}`, EXIT_CODE.VALIDATION);
+    }
+  }
+  if (!repo) {
+    die('INVALID_REQUEST: Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
+  }
+  if (!shaRaw) {
+    die('INVALID_COMMIT: Missing required --sha <sha>.', EXIT_CODE.VALIDATION);
+  }
+  const sha = normalizeCommitSha(shaRaw);
+  if (!sha) {
+    die(`INVALID_COMMIT: Invalid commit SHA: ${shaRaw}`, EXIT_CODE.VALIDATION);
+  }
+  if (!tag) {
+    die('INVALID_REQUEST: Missing required --tag <tag>.', EXIT_CODE.VALIDATION);
+  }
+  if (messageSet && (message ?? '').trim() === '') {
+    die('INVALID_REQUEST: Release message must not be empty.', EXIT_CODE.VALIDATION);
+  }
+  return {
+    repo: path.resolve(repo),
+    sha,
+    tag,
+    ...(messageSet ? { message } : {}),
+    json,
+  };
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
@@ -237,6 +295,55 @@ async function main(): Promise<void> {
       process.stdout.write(toMermaidReleaseGraph(graph));
     }
     return;
+  }
+
+  if (cmd === 'release') {
+    const parsed = parseReleaseArgs(rest);
+    const hint = `Interrupted: tag ${parsed.tag} may already exist. Verify with "git -C ${parsed.repo} tag -l ${parsed.tag}" before retrying.`;
+    const onSigint = (): void => {
+      process.stderr.write(`${hint}\n`);
+      process.exit(130);
+    };
+    process.once('SIGINT', onSigint);
+    try {
+      const workspaceId = computeWorkspaceId(parsed.repo);
+      const result = await createReleaseTag(parsed.repo, {
+        workspaceId,
+        sha: parsed.sha,
+        tag: parsed.tag,
+        ...(parsed.message !== undefined ? { message: parsed.message } : {}),
+      });
+      if (parsed.json) {
+        process.stdout.write(`${JSON.stringify(result)}\n`);
+      } else {
+        process.stdout.write(`${result.tag}\n`);
+      }
+      return;
+    } catch (err) {
+      if (err instanceof VideoFlowError) {
+        if (parsed.json) {
+          process.stderr.write(
+            `${JSON.stringify({ code: err.code, error: err.message, items: [] })}\n`,
+          );
+        } else {
+          process.stderr.write(`${err.code}: ${err.message}\n`);
+        }
+        if (err.code === 'RELEASE_FAILED') {
+          process.stderr.write(`${hint}\n`);
+        }
+        process.exit(err.exitCode);
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (parsed.json) {
+        process.stderr.write(`${JSON.stringify({ code: 'RELEASE_FAILED', error: msg, items: [] })}\n`);
+      } else {
+        process.stderr.write(`${msg}\n`);
+      }
+      process.stderr.write(`${hint}\n`);
+      process.exit(EXIT_CODE.GENERIC);
+    } finally {
+      process.removeListener('SIGINT', onSigint);
+    }
   }
 
   die(`Unknown command: ${cmd}`, EXIT_CODE.VALIDATION);
