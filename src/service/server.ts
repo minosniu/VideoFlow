@@ -16,7 +16,12 @@ import {
   MAX_CHECKOUT_BODY_BYTES,
   validateCheckoutRequest,
 } from '../git/checkout.js';
-import { BlockedError, CheckoutError, SaveFailedError, VideoFlowError } from '../errors.js';
+import { BlockedError, CheckoutError, ReleaseError, SaveFailedError, VideoFlowError } from '../errors.js';
+import {
+  createReleaseTag,
+  MAX_RELEASE_BODY_BYTES,
+  validateReleaseRequest,
+} from '../git/release.js';
 import { checkObject, lfsObjectPath } from '../git/lfs.js';
 import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
 import { headRef, headSha, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
@@ -397,6 +402,25 @@ export async function startServer(
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/release') {
+        if (!checkSameOrigin(req, listenPort)) {
+          sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, MAX_RELEASE_BODY_BYTES);
+        } catch (err) {
+          const e = err as { statusCode?: number; code?: string; message?: string };
+          sendJson(res, e.statusCode ?? 400, { code: e.code ?? 'INVALID_REQUEST', error: e.message ?? 'Bad request', items: [] });
+          return;
+        }
+        const releaseReq = validateReleaseRequest(body);
+        const result = await createReleaseTag(repoDir, releaseReq, { env: options.env });
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/save/status') {
         const requestId = url.searchParams.get('requestId') ?? '';
         if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)) {
@@ -442,6 +466,14 @@ export async function startServer(
         return;
       }
       if (err instanceof CheckoutError) {
+        sendJson(res, err.httpStatus, {
+          code: err.code,
+          error: err.message,
+          items: err.items,
+        });
+        return;
+      }
+      if (err instanceof ReleaseError) {
         sendJson(res, err.httpStatus, {
           code: err.code,
           error: err.message,

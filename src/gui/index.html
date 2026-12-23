@@ -209,6 +209,10 @@
         <button id="btn-view-commits" class="active" data-i18n="view.commits">提交图</button>
         <button id="btn-view-releases" data-i18n="view.releases">发布关系图</button>
       </div>
+      <div style="margin:6px 0 4px;">
+        <button id="btn-release" type="button" data-i18n="release.button">发布版本</button>
+      </div>
+      <div id="release-banner"></div>
       <div id="mainline-hint" data-i18n="graph.mainlineHint">主线未确认</div>
       <div id="reconcile-banner"></div>
       <div id="graph-list"></div>
@@ -264,6 +268,25 @@
     <div class="actions" style="justify-content:flex-end;margin-top:12px;">
       <button id="save-cancel">取消</button>
       <button id="save-confirm" class="primary">确认并提交</button>
+    </div>
+  </dialog>
+
+  <dialog id="release-dialog">
+    <h3 style="margin:0 0 8px;" data-i18n="release.title">创建发布标签</h3>
+    <div id="release-target" class="muted mono" style="font-size:11px;margin-bottom:6px;"></div>
+    <div id="release-existing-tags" class="muted" style="font-size:12px;margin-bottom:8px;"></div>
+    <label style="display:block;margin-top:8px;font-size:12px;">
+      <span data-i18n="release.tagLabel">标签名称</span>
+      <input id="release-tag" type="text" required data-i18n-placeholder="release.tagPlaceholder" placeholder="v1.0.0" style="width:100%;box-sizing:border-box;margin-top:4px;" />
+    </label>
+    <label style="display:block;margin-top:10px;font-size:12px;">
+      <span data-i18n="release.messageLabel">发布说明（可选）</span>
+      <textarea id="release-message" rows="3" data-i18n-placeholder="release.messagePlaceholder" placeholder="Release v1.0.0" style="width:100%;box-sizing:border-box;margin-top:4px;"></textarea>
+    </label>
+    <div id="release-error" style="color:var(--err, #c62828);font-size:12px;margin-top:8px;"></div>
+    <div class="actions" style="justify-content:flex-end;margin-top:12px;">
+      <button id="release-cancel" type="button" data-i18n="release.cancel">取消</button>
+      <button id="release-confirm" type="button" class="primary" data-i18n="release.confirm">确认发布</button>
     </div>
   </dialog>
 
@@ -1159,8 +1182,12 @@
       await loadSnapshots(data.sha);
     });
 
-    async function loadSnapshots(selectSha) {
+    async function loadSnapshots(selectSha, opts = {}) {
+      const strict = Boolean(opts && opts.strict);
       const res = await fetch('/api/snapshots');
+      if (strict && !res.ok) {
+        throw new Error(`loadSnapshots failed: ${res.status}`);
+      }
       const data = await res.json();
       state.workspaceId = data.workspaceId;
       state.repo = data.repo || '';
@@ -1198,16 +1225,120 @@
       }
     }
 
-    async function loadReleases() {
+    async function loadReleases(opts = {}) {
+      const strict = Boolean(opts && opts.strict);
       try {
         const res = await fetch('/api/graph/releases');
         if (res.ok) {
           state.releaseData = await res.json();
+        } else if (strict) {
+          throw new Error(`loadReleases failed: ${res.status}`);
         }
-      } catch {
+      } catch (err) {
+        if (strict) throw err;
         state.releaseData = null;
       }
     }
+
+    let releaseSha = '';
+    const releaseDialog = $('release-dialog');
+    const releaseTagInput = $('release-tag');
+    const releaseMsgInput = $('release-message');
+    const releaseErrorEl = $('release-error');
+    const releaseConfirmBtn = $('release-confirm');
+    const releaseOpenBtn = $('btn-release');
+    const releaseBannerEl = $('release-banner');
+
+    function setReleaseBusy(busy) {
+      releaseConfirmBtn.disabled = busy;
+      releaseOpenBtn.disabled = busy;
+    }
+
+    async function refreshAfterRelease(tag, sha) {
+      setReleaseBusy(true);
+      try {
+        const results = await Promise.allSettled([
+          loadSnapshots(state.selectedSha, { strict: true }),
+          loadReleases({ strict: true }),
+        ]);
+        renderGraph();
+        drawGraphSvg();
+        const failed = results.some((r) => r.status === 'rejected');
+        if (failed) {
+          if (releaseDialog.open) releaseDialog.close();
+          releaseBannerEl.innerHTML = '';
+          const retryBtn = el('button', { type: 'button', style: 'margin-left:8px;' }, t('release.retryRefresh'));
+          retryBtn.addEventListener('click', () => { refreshAfterRelease(tag, sha); });
+          const banner = el('div', { class: 'banner warn' }, t('release.refreshFailed', { tag }));
+          banner.append(retryBtn);
+          releaseBannerEl.append(banner);
+          return;
+        }
+        releaseBannerEl.innerHTML = '';
+        if (releaseDialog.open) releaseDialog.close();
+        showToast(t('release.ok', { tag, sha: sha.slice(0, 7) }), 'ok');
+      } finally {
+        setReleaseBusy(false);
+      }
+    }
+
+    releaseOpenBtn.addEventListener('click', () => {
+      releaseSha = state.selectedSha || state.headSha || '';
+      const shortSha = releaseSha.slice(0, 7);
+      $('release-target').textContent = t('release.target', { sha: shortSha });
+      const existing = (state.releaseData && Array.isArray(state.releaseData.nodes))
+        ? state.releaseData.nodes.filter((n) => n.sha === releaseSha).map((n) => n.tag)
+        : [];
+      const existingWrap = $('release-existing-tags');
+      existingWrap.textContent = existing.length > 0
+        ? `${t('release.existingTags')}${existing.join(', ')}`
+        : t('release.noTags');
+      releaseTagInput.value = '';
+      releaseMsgInput.value = '';
+      releaseErrorEl.textContent = '';
+      releaseDialog.showModal();
+      releaseTagInput.focus();
+    });
+
+    $('release-cancel').addEventListener('click', () => {
+      releaseDialog.close();
+    });
+
+    releaseConfirmBtn.addEventListener('click', async () => {
+      const tag = releaseTagInput.value.trim();
+      const message = releaseMsgInput.value;
+      if (!tag) {
+        releaseErrorEl.textContent = t('release.tagRequired');
+        return;
+      }
+      releaseErrorEl.textContent = '';
+      setReleaseBusy(true);
+      try {
+        const res = await fetch('/api/release', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspaceId: state.workspaceId,
+            sha: releaseSha,
+            tag,
+            ...(message ? { message } : {}),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const code = data.code || 'RELEASE_FAILED';
+          const key = `error.${code}`;
+          const translated = t(key);
+          releaseErrorEl.textContent = translated !== key ? translated : `${code}: ${data.error || ''}`;
+          setReleaseBusy(false);
+          return;
+        }
+        await refreshAfterRelease(data.tag || tag, data.sha || releaseSha);
+      } catch (err) {
+        releaseErrorEl.textContent = err instanceof Error ? err.message : String(err);
+        setReleaseBusy(false);
+      }
+    });
 
     $('btn-view-commits').addEventListener('click', () => {
       state.graphMode = 'commits';

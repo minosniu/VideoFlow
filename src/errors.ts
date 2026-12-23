@@ -91,6 +91,32 @@ export class CheckoutError extends VideoFlowError {
   }
 }
 
+export const RELEASE_ERROR_STATUS = {
+  INVALID_REQUEST: 400,
+  INVALID_TAG_NAME: 400,
+  INVALID_COMMIT: 400,
+  WORKSPACE_MISMATCH: 409,
+  TAG_EXISTS: 409,
+  TAG_NAME_CONFLICT: 409,
+  TOO_MANY_RELEASES: 409,
+  RELEASE_FAILED: 500,
+} as const;
+
+export type ReleaseErrorCode = keyof typeof RELEASE_ERROR_STATUS;
+
+export class ReleaseError extends VideoFlowError {
+  readonly httpStatus: number;
+  readonly items: string[];
+
+  constructor(code: ReleaseErrorCode, message: string, items: string[] = []) {
+    const httpStatus = RELEASE_ERROR_STATUS[code];
+    const exitCode = httpStatus === 400 ? EXIT_CODE.VALIDATION : httpStatus === 409 ? EXIT_CODE.CONFLICT : EXIT_CODE.GENERIC;
+    super(message, exitCode, code);
+    this.httpStatus = httpStatus;
+    this.items = items;
+  }
+}
+
 export class SaveFailedError extends VideoFlowError {
   readonly phase: 'write' | 'commit';
   readonly rolledBack: string[];
