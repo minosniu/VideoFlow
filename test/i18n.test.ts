@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
+
+const loadI18n = async () =>
+  import(pathToFileURL(path.resolve('src/gui/i18n.js')).href);
+
+describe('i18n module', () => {
+  it('interpolates plain text without HTML escaping and preserves missing params', async () => {
+    const { t } = await loadI18n();
+    assert.equal(t('checkout.ok', { sha: '<b>abc</b>' }, 'en-US'), 'Checked out <b>abc</b>');
+    assert.equal(t('checkout.ok', {}, 'en-US'), 'Checked out {sha}');
+  });
+
+  it('falls back to zh-CN then key when missing', async () => {
+    const { t } = await loadI18n();
+    assert.equal(t('nonexistent.key', {}, 'en-US'), 'nonexistent.key');
+  });
+
+  it('normalizeLang and nextLang handle valid and invalid inputs', async () => {
+    const { DEFAULT_LANG, normalizeLang, nextLang } = await loadI18n();
+    assert.equal(normalizeLang('en-US'), 'en-US');
+    assert.equal(normalizeLang('zh-CN'), 'zh-CN');
+    assert.equal(normalizeLang('fr-FR'), DEFAULT_LANG);
+    assert.equal(normalizeLang(null), DEFAULT_LANG);
+    assert.equal(nextLang('zh-CN'), 'en-US');
+    assert.equal(nextLang('en-US'), 'zh-CN');
+  });
+
+  it('createLangStore falls back to memory when storage is undefined or throws', async () => {
+    const { createLangStore } = await loadI18n();
+    const s1 = createLangStore(undefined);
+    assert.equal(s1.get(), 'zh-CN');
+    s1.set('en-US');
+    assert.equal(s1.get(), 'en-US');
+
+    const throwingStorage = {
+      getItem() {
+        throw new Error('denied');
+      },
+      setItem() {
+        throw new Error('denied');
+      },
+    };
+    const s2 = createLangStore(throwingStorage);
+    assert.equal(s2.get(), 'zh-CN');
+    s2.set('en-US');
+    assert.equal(s2.get(), 'en-US');
+  });
+
+  it('zh-CN and en-US have identical key sets', async () => {
+    const { MESSAGES } = await loadI18n();
+    const zhKeys = Object.keys(MESSAGES['zh-CN']).sort();
+    const enKeys = Object.keys(MESSAGES['en-US']).sort();
+    assert.deepEqual(zhKeys, enKeys);
+  });
+});

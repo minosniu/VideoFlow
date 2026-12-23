@@ -197,21 +197,24 @@
 <body>
   <header>
     <div><strong>VideoFlow v0.5.11</strong> <span id="header-ref" class="muted mono"></span></div>
-    <div id="status-msg" class="muted"></div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <div id="status-msg" class="muted"></div>
+      <button id="btn-lang" type="button">EN</button>
+    </div>
   </header>
   <main>
     <section id="col-graph">
-      <h2>Commits</h2>
+      <h2 data-i18n="col.commits">提交</h2>
       <div class="view-toggle">
-        <button id="btn-view-commits" class="active">提交图</button>
-        <button id="btn-view-releases">发布关系图</button>
+        <button id="btn-view-commits" class="active" data-i18n="view.commits">提交图</button>
+        <button id="btn-view-releases" data-i18n="view.releases">发布关系图</button>
       </div>
-      <div id="mainline-hint">主线未确认</div>
+      <div id="mainline-hint" data-i18n="graph.mainlineHint">主线未确认</div>
       <div id="reconcile-banner"></div>
       <div id="graph-list"></div>
       <div id="graph-legend">
-        <span>── git 祖先</span>
-        <span>╌╌ LFS 素材复用</span>
+        <span data-i18n="graph.legendAncestry">── git 祖先</span>
+        <span data-i18n="graph.legendReuse">╌╌ LFS 素材复用</span>
       </div>
       <details id="diag-details" style="display:none;">
         <summary id="diag-summary">诊断 (0)</summary>
@@ -219,11 +222,11 @@
       </details>
     </section>
     <section id="col-assets">
-      <h2>Assets <span id="selected-sha" class="muted mono"></span></h2>
+      <h2><span data-i18n="col.assets">素材</span> <span id="selected-sha" class="muted mono"></span></h2>
       <div id="assets-wrap"></div>
     </section>
     <section id="col-cart">
-      <h2>Cart (<span id="cart-count">0</span>) <span id="cart-base-badge" class="badge warn" style="display:none;margin-left:6px;">来源版本已切换</span></h2>
+      <h2><span data-i18n="col.cart">购物车</span> (<span id="cart-count">0</span>) <span id="cart-base-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="cart.baseChanged">来源版本已切换</span></h2>
       <div id="cart-list"></div>
       <div class="actions">
         <button id="btn-apply">Apply</button>
@@ -270,7 +273,30 @@
     import { createCartState } from '/gui/cart-state.js';
     import { createDoubleClickDetector, pickBranchRef } from '/gui/checkout-state.js';
     import { layoutGraph, layoutReuseCorridor, releaseGraphToSnapshots } from '/gui/graph-layout.js';
+    import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState } from '/gui/preview-state.js';
+
+    const langStore = createLangStore(typeof localStorage !== 'undefined' ? localStorage : undefined);
+    let currentLang = langStore.get();
+    const t = (key, params = {}) => translate(key, params, currentLang);
+
+    function applyStaticI18n() {
+      document.documentElement.lang = currentLang;
+      for (const node of document.querySelectorAll('[data-i18n]')) {
+        node.textContent = t(node.getAttribute('data-i18n'));
+      }
+      for (const node of document.querySelectorAll('[data-i18n-placeholder]')) {
+        node.setAttribute('placeholder', t(node.getAttribute('data-i18n-placeholder')));
+      }
+      for (const node of document.querySelectorAll('[data-i18n-title]')) {
+        node.setAttribute('title', t(node.getAttribute('data-i18n-title')));
+      }
+      for (const node of document.querySelectorAll('[data-i18n-aria-label]')) {
+        node.setAttribute('aria-label', t(node.getAttribute('data-i18n-aria-label')));
+      }
+      const btnLang = $('btn-lang');
+      if (btnLang) btnLang.textContent = t('lang.toggle');
+    }
 
     const PENDING_KEY = 'vf_pending_save_v059';
     const cart = createCartState();
@@ -860,8 +886,8 @@
             status.textContent = `${branch}@${shortSha}`;
           } else {
             status.append(
-              el('span', {}, `${shortSha} · detached HEAD `),
-              el('span', { class: 'badge warn' }, '当前为分离 HEAD'),
+              el('span', {}, t('checkout.detachedStatus', { sha: shortSha })),
+              el('span', { class: 'badge warn' }, t('checkout.detachedWarn')),
             );
           }
         }
@@ -884,14 +910,16 @@
         });
         const data = await res.json();
         if (!res.ok) {
-          showToast(`${data.code || 'CHECKOUT_FAILED'}: ${data.error || ''}`, 'error');
+          const errKey = data.code ? `error.${data.code}` : '';
+          const msg = errKey && t(errKey) !== errKey ? t(errKey) : `${data.code || 'CHECKOUT_FAILED'}: ${data.error || ''}`;
+          showToast(msg, 'error');
           return;
         }
         const shortSha = (data.headSha || payload.sha || '').slice(0, 7);
         if (data.changed) {
-          showToast(`已切换到 ${shortSha}`, 'ok');
+          showToast(t('checkout.ok', { sha: shortSha }), 'ok');
         } else {
-          showToast(`已在当前版本 ${shortSha}`, 'warn');
+          showToast(t('checkout.noop', { sha: shortSha }), 'warn');
         }
         await loadSnapshots(state.selectedSha);
         await loadReleases();
@@ -1073,6 +1101,16 @@
       drawGraphSvg();
     });
 
+    $('btn-lang').addEventListener('click', () => {
+      currentLang = langStore.set(nextLang(currentLang));
+      applyStaticI18n();
+      renderHeadStatus();
+      renderGraph();
+      drawGraphSvg();
+      renderCart();
+    });
+
+    applyStaticI18n();
     await loadSnapshots();
     await loadReleases();
     renderGraph();

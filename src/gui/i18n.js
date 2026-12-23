@@ -1,0 +1,155 @@
+export const DEFAULT_LANG = 'zh-CN';
+export const SUPPORTED_LANGS = ['zh-CN', 'en-US'];
+export const LANG_STORAGE_KEY = 'vf_lang';
+
+export const MESSAGES = {
+  'zh-CN': {
+    'col.commits': '提交',
+    'col.assets': '素材',
+    'col.cart': '购物车',
+    'view.commits': '提交图',
+    'view.releases': '发布关系图',
+    'graph.mainlineHint': '主线未确认',
+    'graph.legendAncestry': '── git 祖先',
+    'graph.legendReuse': '╌╌ LFS 素材复用',
+    'graph.diagSummary': '诊断 ({count})',
+    'graph.reuseTitle': '复用明细',
+    'graph.reuseMissing': '来源不在历史',
+    'cart.baseChanged': '来源版本已切换',
+    'cart.apply': 'Apply',
+    'cart.save': 'Save ({count})',
+    'cart.clear': 'Clear',
+    'cart.applied': '已应用：新建 {newFiles}，复用 {reused}',
+    'cart.saved': '已保存 {sha}{warning}',
+    'cart.noChange': '没有变化，未创建提交（所选素材与当前 HEAD 内容一致，若需新建提交请选择与 HEAD 不同的历史版本素材）',
+    'save.title': '确认保存',
+    'save.messageLabel': '提交信息',
+    'save.messagePlaceholder': 'Save selected assets',
+    'save.cancel': '取消',
+    'save.confirm': '确认并提交',
+    'save.renamed': '重命名',
+    'save.reuse': '复用',
+    'save.applied': '已 Apply',
+    'save.untracked': '未跟踪将提交',
+    'reconcile.committed': '上次保存已提交：{sha}',
+    'reconcile.unknown': '上次保存结果未知，请手动检查：{hint}',
+    'checkout.ok': '已切换到 {sha}',
+    'checkout.noop': '已在当前版本 {sha}',
+    'checkout.detachedWarn': '当前为分离 HEAD',
+    'checkout.detachedStatus': '{sha} · detached HEAD ',
+    'preview.ariaLabel': '素材预览',
+    'preview.closeAria': '关闭预览',
+    'reuse.ariaLabel': '复用边明细',
+    'lang.toggle': 'EN',
+    'error.DIRTY_WORKTREE': '工作区存在未提交改动或文件冲突，已取消切换',
+    'error.LOCK_BUSY': '仓库正被其他任务占用，请稍后重试',
+    'error.TAG_TARGET_MISMATCH': '标签指向已变更，请刷新后重试',
+    'error.INVALID_COMMIT': '无效的提交',
+    'error.INVALID_REQUEST': '无效的请求',
+    'error.FORBIDDEN': '来源校验失败',
+    'error.PAYLOAD_TOO_LARGE': '请求体过大',
+  },
+  'en-US': {
+    'col.commits': 'Commits',
+    'col.assets': 'Assets',
+    'col.cart': 'Cart',
+    'view.commits': 'Commits',
+    'view.releases': 'Releases',
+    'graph.mainlineHint': 'Mainline unconfirmed',
+    'graph.legendAncestry': '── git ancestry',
+    'graph.legendReuse': '╌╌ LFS reuse',
+    'graph.diagSummary': 'Diagnostics ({count})',
+    'graph.reuseTitle': 'Reuse details',
+    'graph.reuseMissing': 'Source not in history',
+    'cart.baseChanged': 'Base version changed',
+    'cart.apply': 'Apply',
+    'cart.save': 'Save ({count})',
+    'cart.clear': 'Clear',
+    'cart.applied': 'Applied: new={newFiles}, reused={reused}',
+    'cart.saved': 'Saved {sha}{warning}',
+    'cart.noChange': 'No changes, commit not created (selected assets match current HEAD).',
+    'save.title': 'Confirm Save',
+    'save.messageLabel': 'Commit message',
+    'save.messagePlaceholder': 'Save selected assets',
+    'save.cancel': 'Cancel',
+    'save.confirm': 'Confirm & Commit',
+    'save.renamed': 'Renamed',
+    'save.reuse': 'Reuse',
+    'save.applied': 'Applied',
+    'save.untracked': 'Untracked (will commit)',
+    'reconcile.committed': 'Previous save committed: {sha}',
+    'reconcile.unknown': 'Previous save status unknown, check manually: {hint}',
+    'checkout.ok': 'Checked out {sha}',
+    'checkout.noop': 'Already on {sha}',
+    'checkout.detachedWarn': 'Detached HEAD',
+    'checkout.detachedStatus': '{sha} · detached HEAD ',
+    'preview.ariaLabel': 'Asset preview',
+    'preview.closeAria': 'Close preview',
+    'reuse.ariaLabel': 'Reuse edge details',
+    'lang.toggle': '中文',
+    'error.DIRTY_WORKTREE': 'Worktree has uncommitted changes or conflicting files; checkout aborted',
+    'error.LOCK_BUSY': 'Repository lock is busy; try again later',
+    'error.TAG_TARGET_MISMATCH': 'Tag target changed; refresh and try again',
+    'error.INVALID_COMMIT': 'Invalid commit',
+    'error.INVALID_REQUEST': 'Invalid request',
+    'error.FORBIDDEN': 'Origin check failed',
+    'error.PAYLOAD_TOO_LARGE': 'Request body too large',
+  },
+};
+
+export function normalizeLang(x) {
+  return SUPPORTED_LANGS.includes(x) ? x : DEFAULT_LANG;
+}
+
+export function nextLang(current) {
+  const norm = normalizeLang(current);
+  return norm === 'zh-CN' ? 'en-US' : 'zh-CN';
+}
+
+export function t(key, params = {}, lang = DEFAULT_LANG) {
+  const dict = MESSAGES[normalizeLang(lang)] || MESSAGES[DEFAULT_LANG];
+  const fallback = MESSAGES[DEFAULT_LANG];
+  const tpl =
+    Object.prototype.hasOwnProperty.call(dict, key)
+      ? dict[key]
+      : Object.prototype.hasOwnProperty.call(fallback, key)
+        ? fallback[key]
+        : key;
+  return String(tpl).replace(/\{(\w+)\}/g, (match, name) => {
+    if (params && Object.prototype.hasOwnProperty.call(params, name) && params[name] !== undefined) {
+      return String(params[name]);
+    }
+    return match;
+  });
+}
+
+export function createLangStore(storage) {
+  let memory = DEFAULT_LANG;
+  return {
+    get() {
+      try {
+        if (storage && typeof storage.getItem === 'function') {
+          const val = storage.getItem(LANG_STORAGE_KEY);
+          if (val !== null && val !== undefined) {
+            memory = normalizeLang(val);
+            return memory;
+          }
+        }
+      } catch {
+        // Fallback to in-memory
+      }
+      return memory;
+    },
+    set(lang) {
+      memory = normalizeLang(lang);
+      try {
+        if (storage && typeof storage.setItem === 'function') {
+          storage.setItem(LANG_STORAGE_KEY, memory);
+        }
+      } catch {
+        // Fallback to in-memory
+      }
+      return memory;
+    },
+  };
+}
