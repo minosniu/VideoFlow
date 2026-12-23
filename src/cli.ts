@@ -8,7 +8,16 @@ import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
 import { startServer } from './service/server.js';
 
-const VERSION = '0.5.12';
+function readPackageVersion(): string {
+  const pkgPath = new URL('../package.json', import.meta.url);
+  const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+  if (typeof raw.version !== 'string' || raw.version.length === 0) {
+    throw new Error('package.json is missing a non-empty string "version".');
+  }
+  return raw.version;
+}
+
+const VERSION = readPackageVersion();
 
 const HELP_TEXT = `VideoFlow v${VERSION}
 
