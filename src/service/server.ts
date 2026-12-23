@@ -10,11 +10,17 @@ import {
   planCart,
   validateCartRequest,
 } from '../cart.js';
-import { VideoFlowError } from '../errors.js';
-import { gitStdout } from '../git/exec.js';
+import { BlockedError, SaveFailedError, VideoFlowError } from '../errors.js';
 import { checkObject, lfsObjectPath } from '../git/lfs.js';
 import { headRef, headSha, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
 import { mimeFromPath, parseByteRange } from '../gui/range.js';
+import { getSaveRequestStatus, PlanChangedError, saveCartPlan } from '../save.js';
+import {
+  buildSavePlan,
+  MAX_SAVE_BODY_BYTES,
+  validateSaveCommitRequest,
+  validateSavePlanRequest,
+} from '../save-plan.js';
 
 export interface ServerHandle {
   url: string;
@@ -43,7 +49,17 @@ function errorToStatus(err: unknown): number {
       err.code === 'OBJECT_CORRUPT' ||
       err.code === 'REUSE_CHANGED' ||
       err.code === 'TRACKING_MISMATCH' ||
-      err.code === 'WORKSPACE_MISMATCH'
+      err.code === 'WORKSPACE_MISMATCH' ||
+      err.code === 'BLOCKED' ||
+      err.code === 'PLAN_CHANGED' ||
+      err.code === 'DETACHED_HEAD' ||
+      err.code === 'TARGET_IGNORED' ||
+      err.code === 'TARGET_STAGED' ||
+      err.code === 'APPLIED_FILE_CHANGED' ||
+      err.code === 'TREE_VERIFY_FAILED' ||
+      err.code === 'RESULT_UNKNOWN' ||
+      err.code === 'REQUEST_ID_USED' ||
+      err.code === 'SAVE_FAILED'
     ) {
       return 409;
     }
@@ -259,6 +275,58 @@ export async function startServer(
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/save/plan') {
+        if (!checkSameOrigin(req, listenPort)) {
+          sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, MAX_SAVE_BODY_BYTES);
+        } catch (err) {
+          const e = err as { statusCode?: number; code?: string; message?: string };
+          sendJson(res, e.statusCode ?? 400, { code: e.code ?? 'INVALID_REQUEST', error: e.message ?? 'Bad request', items: [] });
+          return;
+        }
+        const planReq = validateSavePlanRequest(body);
+        const plan = await buildSavePlan(repoDir, planReq, { env: options.env });
+        sendJson(res, 200, plan);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/save/commit') {
+        if (!checkSameOrigin(req, listenPort)) {
+          sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, MAX_SAVE_BODY_BYTES);
+        } catch (err) {
+          const e = err as { statusCode?: number; code?: string; message?: string };
+          sendJson(res, e.statusCode ?? 400, { code: e.code ?? 'INVALID_REQUEST', error: e.message ?? 'Bad request', items: [] });
+          return;
+        }
+        const commitReq = validateSaveCommitRequest(body);
+        const result = await saveCartPlan(repoDir, {
+          ...commitReq,
+          env: options.env,
+        });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/save/status') {
+        const requestId = url.searchParams.get('requestId') ?? '';
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId)) {
+          sendJson(res, 400, { code: 'INVALID_REQUEST', error: 'Invalid requestId parameter.', items: [] });
+          return;
+        }
+        const status = getSaveRequestStatus(repoDir, requestId, options.env);
+        sendJson(res, 200, status);
+        return;
+      }
+
       sendJson(res, 404, { code: 'NOT_FOUND', error: 'Not found.', items: [] });
     } catch (err) {
       if (err instanceof CartRollbackError) {
@@ -268,6 +336,36 @@ export async function startServer(
           items: [],
           rolledBack: err.rolledBack,
           leftBehind: err.leftBehind,
+        });
+        return;
+      }
+      if (err instanceof SaveFailedError) {
+        sendJson(res, 409, {
+          code: err.code,
+          error: err.message,
+          phase: err.phase,
+          items: [],
+          targets: err.targets,
+          rolledBack: err.rolledBack,
+          leftBehind: err.leftBehind,
+        });
+        return;
+      }
+      if (err instanceof PlanChangedError) {
+        sendJson(res, 409, {
+          code: err.code,
+          error: err.message,
+          items: [],
+          plan: err.freshPlan,
+        });
+        return;
+      }
+      if (err instanceof BlockedError) {
+        sendJson(res, 409, {
+          code: err.code,
+          reasonCode: err.reasonCode,
+          error: err.message,
+          items: err.items,
         });
         return;
       }

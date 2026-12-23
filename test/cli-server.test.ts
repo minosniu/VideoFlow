@@ -117,13 +117,20 @@ describe('P4: CLI and server', () => {
       const staleBody = (await staleRes.json()) as { code: string };
       assert.equal(staleBody.code, 'BASE_CHANGED');
 
-      // Cross-origin POST -> 403
-      const corsRes = await fetch(`${srv.url}/api/cart/preview`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Origin: 'http://evil.example' },
-        body: JSON.stringify({}),
-      });
-      assert.equal(corsRes.status, 403);
+      // Cross-origin POST on save routes -> 403
+      for (const p of ['/api/cart/preview', '/api/save/plan', '/api/save/commit']) {
+        const corsRes = await fetch(`${srv.url}${p}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'http://evil.example' },
+          body: JSON.stringify({}),
+        });
+        assert.equal(corsRes.status, 403);
+      }
+
+      // Save status for unknown requestId -> not_committed
+      const stRes = await fetch(`${srv.url}/api/save/status?requestId=00000000-0000-4000-8000-000000000000`);
+      assert.equal(stRes.status, 200);
+      assert.equal(((await stRes.json()) as { status: string }).status, 'not_committed');
 
       // Extra key -> 400
       const extraRes = await fetch(`${srv.url}/api/cart/preview`, {
