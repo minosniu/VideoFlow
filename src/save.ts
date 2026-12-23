@@ -1,12 +1,17 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BlockedError, EXIT_CODE, VideoFlowError } from './errors.js';
+import { appliedRecordKey, removeAppliedRecords } from './apply-records.js';
+import { applyCartLocked, CartRollbackError } from './cart.js';
+import { BlockedError, EXIT_CODE, SaveFailedError, VideoFlowError } from './errors.js';
 import { gitStdout, runGit } from './git/exec.js';
 import { checkObject, hashFile, isSecretPath, lfsAttr, parseLfsPointer } from './git/lfs.js';
 import { withWriteLock } from './git/lock.js';
+import { headRef, headSha } from './git/snapshots.js';
 import { assertPosixRelativePath } from './paths.js';
 import { checkReceiptsAndBudget, type SaveCheckOptions } from './save-checks.js';
+import { buildSavePlan, type SavePlanResult } from './save-plan.js';
 
 export interface SaveOptions extends SaveCheckOptions {
   message: string;
@@ -17,18 +22,58 @@ export interface SaveOptions extends SaveCheckOptions {
 export interface SaveResult {
   status: 'saved' | 'no_change';
   sha?: string;
+  parent?: string;
+  ref?: string;
+  targets?: string[];
+  replayed?: boolean;
   warning?: 'INDEX_SYNC_FAILED';
   hint?: string;
 }
 
-function getHeadSha(repoDir: string, env?: NodeJS.ProcessEnv): string | null {
+export interface SaveCartPlanOptions extends SaveCheckOptions {
+  requestId: string;
+  message: string;
+  plan: SavePlanResult;
+  planHash: string;
+  env?: NodeJS.ProcessEnv;
+  beforePublish?: (target: string, tmpPath: string) => void | Promise<void>;
+  beforeUpdateRef?: () => void | Promise<void>;
+  afterUpdateRef?: () => void | Promise<void>;
+}
+
+interface SaveJournal {
+  requestId: string;
+  ref: string;
+  oldSha: string;
+  candidateSha: string;
+  planHash: string;
+  targets: string[];
+  state: 'pending' | 'committed';
+}
+
+export interface SaveRequestStatus {
+  status: 'committed' | 'not_committed' | 'unknown';
+  sha?: string;
+  ref?: string;
+  hint?: string;
+}
+
+export class PlanChangedError extends VideoFlowError {
+  readonly freshPlan: SavePlanResult;
+
+  constructor(message: string, freshPlan: SavePlanResult) {
+    super(message, EXIT_CODE.CONFLICT, 'PLAN_CHANGED');
+    this.freshPlan = freshPlan;
+  }
+}
+
+function getHeadShaNullable(repoDir: string, env?: NodeJS.ProcessEnv): string | null {
   const res = runGit(['rev-parse', '--verify', 'HEAD'], { cwd: repoDir, env, allowFail: true });
   return res.status === 0 ? res.stdout.trim() : null;
 }
 
-function getHeadRef(repoDir: string, env?: NodeJS.ProcessEnv): string {
-  const res = runGit(['symbolic-ref', '-q', 'HEAD'], { cwd: repoDir, env, allowFail: true });
-  return res.status === 0 ? res.stdout.trim() : 'HEAD';
+function getHeadRefOrHead(repoDir: string, env?: NodeJS.ProcessEnv): string {
+  return headRef(repoDir, env) ?? 'HEAD';
 }
 
 function splitLines(raw: string): string[] {
@@ -36,6 +81,109 @@ function splitLines(raw: string): string[] {
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function journalPath(repoDir: string, requestId: string, env?: NodeJS.ProcessEnv): string {
+  const gitDir = gitStdout(['rev-parse', '--absolute-git-dir'], { cwd: repoDir, env });
+  return path.join(fs.realpathSync(gitDir), 'videoflow', 'save-requests', `${requestId}.json`);
+}
+
+function readJournal(repoDir: string, requestId: string, env?: NodeJS.ProcessEnv): SaveJournal | null {
+  const filePath = journalPath(repoDir, requestId, env);
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as SaveJournal;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
+    throw err;
+  }
+}
+
+function writeJournal(repoDir: string, entry: SaveJournal, env?: NodeJS.ProcessEnv): void {
+  const filePath = journalPath(repoDir, entry.requestId, env);
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${entry.requestId}.${randomBytes(6).toString('hex')}.tmp`);
+  const fd = fs.openSync(tmpPath, 'w', 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(entry, null, 2), 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpPath, filePath);
+}
+
+function isAncestorOrEqual(repoDir: string, ancestor: string, ref: string, env?: NodeJS.ProcessEnv): boolean {
+  const res = runGit(['merge-base', '--is-ancestor', ancestor, ref], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  return res.status === 0;
+}
+
+export function getSaveRequestStatus(
+  repoDir: string,
+  requestId: string,
+  env?: NodeJS.ProcessEnv,
+): SaveRequestStatus {
+  const j = readJournal(repoDir, requestId, env);
+  if (!j) {
+    return { status: 'not_committed' };
+  }
+  if (j.state === 'committed' || isAncestorOrEqual(repoDir, j.candidateSha, j.ref, env)) {
+    return { status: 'committed', sha: j.candidateSha, ref: j.ref };
+  }
+  const refRes = runGit(['rev-parse', '--verify', j.ref], { cwd: repoDir, env, allowFail: true });
+  const currentRefSha = refRes.status === 0 ? refRes.stdout.trim() : '';
+  if (j.state === 'pending' && currentRefSha === j.oldSha) {
+    return { status: 'not_committed', ref: j.ref };
+  }
+  return {
+    status: 'unknown',
+    ref: j.ref,
+    hint: `Run: git log -n 5 ${j.ref}`,
+  };
+}
+
+async function verifyLfsFilesInTree(
+  repoDir: string,
+  newTree: string,
+  relPaths: string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const attrs = lfsAttr(repoDir, relPaths, newTree, env);
+  const badLfs: string[] = [];
+  for (const relPath of relPaths) {
+    if (!attrs.get(relPath)) continue;
+    const absPath = path.join(repoDir, relPath);
+    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+      continue;
+    }
+    const blobRes = runGit(['cat-file', '-p', `${newTree}:${relPath}`], {
+      cwd: repoDir,
+      env,
+      allowFail: true,
+    });
+    if (blobRes.status !== 0) continue;
+    const pointer = parseLfsPointer(blobRes.stdout);
+    if (!pointer) {
+      badLfs.push(`${relPath}:invalid-pointer`);
+      continue;
+    }
+    const wtHash = await hashFile(absPath);
+    if (pointer.oid !== wtHash.oid || pointer.size !== wtHash.size) {
+      badLfs.push(`${relPath}:pointer-mismatch`);
+      continue;
+    }
+    const objStatus = await checkObject(repoDir, pointer.oid, pointer.size, env);
+    if (objStatus !== 'ok') {
+      badLfs.push(`${relPath}:object-${objStatus}`);
+    }
+  }
+  return badLfs;
 }
 
 export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<SaveResult> {
@@ -69,9 +217,9 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
       throw new BlockedError('STAGED_CONFLICT', conflicts);
     }
 
-    const headSha = getHeadSha(repoDir, opts.env);
-    const headTree = headSha
-      ? gitStdout(['rev-parse', `${headSha}^{tree}`], { cwd: repoDir, env: opts.env })
+    const currentHead = getHeadShaNullable(repoDir, opts.env);
+    const headTree = currentHead
+      ? gitStdout(['rev-parse', `${currentHead}^{tree}`], { cwd: repoDir, env: opts.env })
       : null;
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-save-idx-'));
@@ -83,8 +231,8 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
     };
 
     try {
-      if (headSha) {
-        runGit(['read-tree', headSha], { cwd: repoDir, env: idxEnv });
+      if (currentHead) {
+        runGit(['read-tree', currentHead], { cwd: repoDir, env: idxEnv });
       }
       runGit(['add', '-A', '--', ...normalizedPaths], { cwd: repoDir, env: idxEnv });
       const newTree = gitStdout(['write-tree'], { cwd: repoDir, env: idxEnv });
@@ -93,7 +241,6 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
         return { status: 'no_change' };
       }
 
-      // LFS integrity check for all changed files in newTree (supports directory paths like media/)
       const changedRaw = headTree
         ? runGit(['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', headTree, newTree], {
             cwd: repoDir,
@@ -104,49 +251,21 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
             env: opts.env,
           }).stdout;
       const changedFiles = changedRaw.split('\0').filter(Boolean);
-      const attrs = lfsAttr(repoDir, changedFiles, newTree, opts.env);
-      const badLfs: string[] = [];
-      for (const relPath of changedFiles) {
-        if (!attrs.get(relPath)) continue;
-        const absPath = path.join(repoDir, relPath);
-        if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
-          continue; // File was deleted in this save
-        }
-        const blobRes = runGit(['cat-file', '-p', `${newTree}:${relPath}`], {
-          cwd: repoDir,
-          env: opts.env,
-          allowFail: true,
-        });
-        if (blobRes.status !== 0) continue;
-        const pointer = parseLfsPointer(blobRes.stdout);
-        if (!pointer) {
-          badLfs.push(`${relPath}:invalid-pointer`);
-          continue;
-        }
-        const wtHash = await hashFile(absPath);
-        if (pointer.oid !== wtHash.oid || pointer.size !== wtHash.size) {
-          badLfs.push(`${relPath}:pointer-mismatch`);
-          continue;
-        }
-        const objStatus = await checkObject(repoDir, pointer.oid, pointer.size, opts.env);
-        if (objStatus !== 'ok') {
-          badLfs.push(`${relPath}:object-${objStatus}`);
-        }
-      }
+      const badLfs = await verifyLfsFilesInTree(repoDir, newTree, changedFiles, opts.env);
       if (badLfs.length > 0) {
         throw new BlockedError('LFS_INTEGRITY_FAILED', badLfs);
       }
 
       const commitArgs = ['commit-tree', newTree];
-      if (headSha) {
-        commitArgs.push('-p', headSha);
+      if (currentHead) {
+        commitArgs.push('-p', currentHead);
       }
       commitArgs.push('-m', opts.message);
       const newSha = gitStdout(commitArgs, { cwd: repoDir, env: opts.env });
 
-      const ref = getHeadRef(repoDir, opts.env);
-      const updateArgs = headSha
-        ? ['update-ref', ref, newSha, headSha]
+      const ref = getHeadRefOrHead(repoDir, opts.env);
+      const updateArgs = currentHead
+        ? ['update-ref', ref, newSha, currentHead]
         : ['update-ref', ref, newSha];
       runGit(updateArgs, { cwd: repoDir, env: opts.env });
 
@@ -164,6 +283,308 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
         };
       }
       return { status: 'saved', sha: newSha };
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, opts.env);
+}
+
+export async function saveCartPlan(
+  repoDir: string,
+  opts: SaveCartPlanOptions,
+): Promise<SaveResult> {
+  if (!opts.message.trim()) {
+    throw new VideoFlowError('Commit message is required.', EXIT_CODE.VALIDATION, 'VALIDATION');
+  }
+
+  return withWriteLock(repoDir, async () => {
+    // 0. Replay check
+    const existing = readJournal(repoDir, opts.requestId, opts.env);
+    if (existing) {
+      if (
+        existing.state === 'committed' ||
+        isAncestorOrEqual(repoDir, existing.candidateSha, existing.ref, opts.env)
+      ) {
+        return {
+          status: 'saved',
+          sha: existing.candidateSha,
+          parent: existing.oldSha,
+          ref: existing.ref,
+          targets: existing.targets,
+          replayed: true,
+        };
+      }
+      const refRes = runGit(['rev-parse', '--verify', existing.ref], {
+        cwd: repoDir,
+        env: opts.env,
+        allowFail: true,
+      });
+      const currentRefSha = refRes.status === 0 ? refRes.stdout.trim() : '';
+      if (existing.state === 'pending' && currentRefSha === existing.oldSha) {
+        throw new VideoFlowError(
+          `REQUEST_ID_USED: ${opts.requestId} is pending and not committed.`,
+          EXIT_CODE.CONFLICT,
+          'REQUEST_ID_USED',
+        );
+      }
+      throw new VideoFlowError(
+        `RESULT_UNKNOWN for requestId ${opts.requestId}. Run: git log -n 5 ${existing.ref}`,
+        EXIT_CODE.CONFLICT,
+        'RESULT_UNKNOWN',
+      );
+    }
+
+    // 1. Verify repo state and plan
+    const isBare = gitStdout(['rev-parse', '--is-bare-repository'], { cwd: repoDir, env: opts.env });
+    if (isBare === 'true') {
+      throw new VideoFlowError('Repository is bare.', EXIT_CODE.VALIDATION, 'BARE_REPO');
+    }
+    const currentRef = headRef(repoDir, opts.env);
+    if (!currentRef) {
+      throw new VideoFlowError('DETACHED_HEAD: checkout a branch before saving.', EXIT_CODE.CONFLICT, 'DETACHED_HEAD');
+    }
+    const currentHead = headSha(repoDir, opts.env);
+
+    // Check target/oid conflict in incoming plan items
+    const targetOidCheck = new Map<string, string>();
+    for (const item of opts.plan.items) {
+      const prev = targetOidCheck.get(item.target);
+      if (prev && prev !== item.oid) {
+        throw new VideoFlowError(`CONFLICT: different OIDs for target ${item.target}`, EXIT_CODE.CONFLICT, 'CONFLICT');
+      }
+      targetOidCheck.set(item.target, item.oid);
+    }
+
+    const freshPlan = await buildSavePlan(
+      repoDir,
+      {
+        workspaceId: opts.plan.workspaceId,
+        items: opts.plan.items.map((i) => ({
+          sourceSha: i.sourceSha,
+          sourcePath: i.sourcePath,
+          oid: i.oid,
+        })),
+      },
+      { env: opts.env },
+    );
+
+    if (
+      currentRef !== opts.plan.headRef ||
+      currentHead !== opts.plan.headSha ||
+      freshPlan.planHash !== opts.planHash
+    ) {
+      throw new PlanChangedError('PLAN_CHANGED: repository state changed since confirmation.', freshPlan);
+    }
+
+    if (freshPlan.blocking.length > 0) {
+      const first = freshPlan.blocking[0]!;
+      throw new BlockedError(
+        first.code,
+        freshPlan.blocking.map((b) => b.target),
+      );
+    }
+
+    checkReceiptsAndBudget(repoDir, opts);
+
+    const targets = [...new Set(freshPlan.items.map((i) => i.target))];
+
+    // 2 & 3. Write phase (persists apply records on success)
+    const itemsToApply = freshPlan.items.map((i) => ({
+      sourceSha: i.sourceSha,
+      sourcePath: i.sourcePath,
+      oid: i.oid,
+    }));
+    const hasNew = freshPlan.items.some((i) => i.action === 'new');
+    if (hasNew) {
+      try {
+        await applyCartLocked(
+          repoDir,
+          {
+            workspaceId: freshPlan.workspaceId,
+            baseSha: currentHead,
+            items: itemsToApply,
+          },
+          { env: opts.env, beforePublish: opts.beforePublish },
+        );
+      } catch (err) {
+        if (err instanceof CartRollbackError) {
+          throw new SaveFailedError(err.message, {
+            phase: 'write',
+            rolledBack: err.rolledBack,
+            leftBehind: err.leftBehind,
+            targets,
+            code: err.code,
+          });
+        }
+        throw err;
+      }
+    }
+
+    // 4. Candidate tree in temp index
+    const headTree = gitStdout(['rev-parse', `${currentHead}^{tree}`], { cwd: repoDir, env: opts.env });
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-save-plan-idx-'));
+    const tmpIndex = path.join(tmpDir, 'index');
+    const idxEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...opts.env,
+      GIT_INDEX_FILE: tmpIndex,
+    };
+
+    try {
+      runGit(['read-tree', currentHead], { cwd: repoDir, env: idxEnv });
+      runGit(['add', '--', ...targets], { cwd: repoDir, env: idxEnv });
+      const newTree = gitStdout(['write-tree'], { cwd: repoDir, env: idxEnv });
+
+      if (newTree === headTree) {
+        removeAppliedRecords(
+          repoDir,
+          freshPlan.items.map((i) => appliedRecordKey(i)),
+          opts.env,
+        );
+        return { status: 'no_change' };
+      }
+
+      // 5. Verify tree
+      const diffRaw = runGit(['diff-tree', '-r', '--no-renames', '--name-status', '-z', headTree, newTree], {
+        cwd: repoDir,
+        env: opts.env,
+      }).stdout;
+      const tokens = diffRaw.split('\0').filter(Boolean);
+      const targetSet = new Set(targets);
+      const changedTargets: string[] = [];
+      for (let i = 0; i < tokens.length; i += 2) {
+        const status = tokens[i] ?? '';
+        const p = tokens[i + 1] ?? '';
+        if ((status !== 'A' && status !== 'M') || !targetSet.has(p)) {
+          throw new VideoFlowError(
+            `TREE_VERIFY_FAILED: unexpected change ${status} ${p}`,
+            EXIT_CODE.CONFLICT,
+            'TREE_VERIFY_FAILED',
+          );
+        }
+        changedTargets.push(p);
+      }
+
+      const planByTarget = new Map<string, { oid: string; size: number }>();
+      for (const item of freshPlan.items) {
+        planByTarget.set(item.target, { oid: item.oid, size: item.size });
+      }
+      const treeAttrs = lfsAttr(repoDir, changedTargets, newTree, opts.env);
+      for (const rel of changedTargets) {
+        const lsLine = gitStdout(['ls-tree', '-z', newTree, '--', rel], { cwd: repoDir, env: opts.env });
+        const mode = lsLine.split(/\s+/)[0] ?? '';
+        if (mode !== '100644') {
+          throw new VideoFlowError(
+            `TREE_VERIFY_FAILED: invalid mode ${mode} for ${rel}`,
+            EXIT_CODE.CONFLICT,
+            'TREE_VERIFY_FAILED',
+          );
+        }
+        if (!treeAttrs.get(rel)) {
+          throw new VideoFlowError(
+            `TREE_VERIFY_FAILED: ${rel} is not filter=lfs in tree`,
+            EXIT_CODE.CONFLICT,
+            'TREE_VERIFY_FAILED',
+          );
+        }
+        const absPath = path.join(repoDir, rel);
+        const st = fs.lstatSync(absPath);
+        if (st.isSymbolicLink() || !st.isFile()) {
+          throw new VideoFlowError(
+            `TREE_VERIFY_FAILED: ${rel} is not a regular file`,
+            EXIT_CODE.CONFLICT,
+            'TREE_VERIFY_FAILED',
+          );
+        }
+        const blob = gitStdout(['cat-file', '-p', `${newTree}:${rel}`], { cwd: repoDir, env: opts.env });
+        const pointer = parseLfsPointer(blob);
+        const expected = planByTarget.get(rel);
+        if (!pointer || !expected || pointer.oid !== expected.oid || pointer.size !== expected.size) {
+          throw new VideoFlowError(
+            `TREE_VERIFY_FAILED: pointer mismatch for ${rel}`,
+            EXIT_CODE.CONFLICT,
+            'TREE_VERIFY_FAILED',
+          );
+        }
+      }
+      const badLfs = await verifyLfsFilesInTree(repoDir, newTree, changedTargets, opts.env);
+      if (badLfs.length > 0) {
+        throw new BlockedError('LFS_INTEGRITY_FAILED', badLfs);
+      }
+
+      // 6. Commit
+      const candidateSha = gitStdout(['commit-tree', newTree, '-p', currentHead, '-m', opts.message], {
+        cwd: repoDir,
+        env: opts.env,
+      });
+
+      // 7. Journal pending
+      const journal: SaveJournal = {
+        requestId: opts.requestId,
+        ref: currentRef,
+        oldSha: currentHead,
+        candidateSha,
+        planHash: opts.planHash,
+        targets,
+        state: 'pending',
+      };
+      writeJournal(repoDir, journal, opts.env);
+
+      if (opts.beforeUpdateRef) {
+        await opts.beforeUpdateRef();
+      }
+
+      // 8. CAS update-ref
+      const updRes = runGit(['update-ref', currentRef, candidateSha, currentHead], {
+        cwd: repoDir,
+        env: opts.env,
+        allowFail: true,
+      });
+      if (updRes.status !== 0) {
+        throw new SaveFailedError(
+          `CAS update-ref failed for ${currentRef}: ${updRes.stderr.trim() || 'ref moved'}`,
+          { phase: 'commit', rolledBack: [], leftBehind: [], targets, code: 'CONFLICT' },
+        );
+      }
+
+      if (opts.afterUpdateRef) {
+        await opts.afterUpdateRef();
+      }
+
+      writeJournal(repoDir, { ...journal, state: 'committed' }, opts.env);
+
+      // 9. Index sync
+      const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...changedTargets], {
+        cwd: repoDir,
+        env: opts.env,
+        allowFail: true,
+      });
+      if (resetRes.status !== 0) {
+        return {
+          status: 'saved',
+          sha: candidateSha,
+          parent: currentHead,
+          ref: currentRef,
+          targets,
+          warning: 'INDEX_SYNC_FAILED',
+          hint: `Run: git reset -q HEAD -- ${changedTargets.join(' ')}`,
+        };
+      }
+
+      // 10. Clean up consumed apply records
+      removeAppliedRecords(
+        repoDir,
+        freshPlan.items.map((i) => appliedRecordKey(i)),
+        opts.env,
+      );
+
+      return {
+        status: 'saved',
+        sha: candidateSha,
+        parent: currentHead,
+        ref: currentRef,
+        targets,
+      };
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
