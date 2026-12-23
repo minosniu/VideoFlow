@@ -1,34 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  HomeInsideRepoError,
-  InvalidIdError,
-  InvalidPathError,
-} from './errors.js';
+import { InvalidIdError, InvalidPathError } from './errors.js';
 
-export type ContentDigest = `sha256:${string}`;
-
-export const DEFAULT_HOME_DIRNAME = '.videoflow';
-export const CHECKOUT_PROJECTS_DIRNAME = 'projects';
-
-export const WORKFLOW_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-export const STAGE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
-export const PROJECT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-export const CAS_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
-export const GIT_COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
-
-export function defaultHomeDir(userHome: string): string {
-  return path.join(userHome, DEFAULT_HOME_DIRNAME);
-}
-
-export function checkoutProjectsDir(checkoutRoot: string): string {
-  return path.join(path.resolve(checkoutRoot), CHECKOUT_PROJECTS_DIRNAME);
-}
-
-export function checkoutProjectRepoDir(checkoutRoot: string, projectId: string): string {
-  assertProjectId(projectId);
-  return path.join(checkoutProjectsDir(checkoutRoot), projectId);
-}
+const PROJECT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 function isEnoent(err: unknown): boolean {
   return (
@@ -41,8 +15,7 @@ function isEnoent(err: unknown): boolean {
 
 /**
  * Resolve a path through the deepest existing ancestor.
- * Follows dangling symlinks via lstat/readlink (existsSync cannot see them)
- * and macOS `/var` → `/private/var` even when the leaf does not exist.
+ * Follows dangling symlinks via lstat/readlink and handles macOS `/var` -> `/private/var`.
  */
 export function resolveThroughExistingAncestor(
   inputPath: string,
@@ -76,10 +49,6 @@ export function resolveThroughExistingAncestor(
     const parentDir = path.dirname(absolute);
     let resolvedParent: string;
     try {
-      // Relative symlink targets must be resolved against the canonical
-      // parent path. path.resolve(dirname(symlink), target) walks `..`
-      // against the un-canonicalized parent, which is wrong when that
-      // parent is itself a symlink.
       resolvedParent = fs.realpathSync(parentDir);
     } catch {
       resolvedParent = resolveThroughExistingAncestor(parentDir, seen);
@@ -91,43 +60,6 @@ export function resolveThroughExistingAncestor(
   return fs.realpathSync(absolute);
 }
 
-export function isPathEqualOrInside(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  if (rel === '') {
-    return true;
-  }
-  return (
-    rel !== '..' &&
-    !rel.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(rel)
-  );
-}
-
-export function assertHomeOutsideRepo(homeDir: string, repoDir: string): void {
-  const realRepo = resolveThroughExistingAncestor(repoDir);
-  const realHome = resolveThroughExistingAncestor(homeDir);
-  const absoluteHome = path.resolve(homeDir);
-  if (isPathEqualOrInside(realHome, realRepo) || isPathEqualOrInside(absoluteHome, realRepo)) {
-    throw new HomeInsideRepoError(realHome, realRepo);
-  }
-}
-
-export function assertWorkflowId(id: string): void {
-  if (!WORKFLOW_ID_PATTERN.test(id)) {
-    throw new InvalidIdError(
-      `Invalid workflowId "${id}". Use lowercase letters, digits, and internal hyphens only.`,
-    );
-  }
-}
-
-export function assertStageId(id: string): void {
-  if (!STAGE_ID_PATTERN.test(id)) {
-    throw new InvalidIdError(
-      `Invalid stageId "${id}". Use lowercase letters, digits, and internal hyphens only.`,
-    );
-  }
-}
-
 export function assertProjectId(id: string): void {
   if (
     !PROJECT_ID_PATTERN.test(id) ||
@@ -137,26 +69,6 @@ export function assertProjectId(id: string): void {
   ) {
     throw new InvalidIdError(
       `Invalid projectId "${id}". Use letters, digits, ".", "_", or "-" and do not start with ".".`,
-    );
-  }
-}
-
-export function isCasDigest(value: string): value is ContentDigest {
-  return CAS_DIGEST_PATTERN.test(value);
-}
-
-export function assertCasDigest(value: string): asserts value is ContentDigest {
-  if (!isCasDigest(value)) {
-    throw new InvalidIdError(
-      `Invalid content digest "${value}". Use sha256: followed by 64 lowercase hex characters.`,
-    );
-  }
-}
-
-export function assertGitCommitSha(value: string): void {
-  if (!GIT_COMMIT_SHA_PATTERN.test(value)) {
-    throw new InvalidIdError(
-      `Invalid Git commit SHA "${value}". Use 40 lowercase hex characters.`,
     );
   }
 }
@@ -194,17 +106,4 @@ export function assertPosixRelativePath(relPath: string): string {
     throw new InvalidPathError('Path must be a non-empty POSIX relative path.');
   }
   return normalized;
-}
-
-export function resolvePathInsideDir(rootDir: string, relPath: string): string {
-  const normalized = assertPosixRelativePath(relPath);
-  const realRoot = resolveThroughExistingAncestor(rootDir);
-  const candidate = path.join(realRoot, normalized);
-  const resolved = resolveThroughExistingAncestor(candidate);
-  if (!isPathEqualOrInside(resolved, realRoot)) {
-    throw new InvalidPathError(
-      `Path escapes the workspace: ${relPath} -> ${resolved}`,
-    );
-  }
-  return resolved;
 }

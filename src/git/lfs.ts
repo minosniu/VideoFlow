@@ -1,125 +1,47 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BlockedError } from '../errors.js';
-import { gitStdout, runGit } from './exec.js';
+import { runGit } from './exec.js';
 
-export const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
-
-export const LFS_EXTENSIONS = [
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.bmp',
-  '.tif',
-  '.tiff',
-  '.wav',
-  '.mp3',
-  '.aac',
-  '.m4a',
-  '.flac',
-  '.ogg',
-  '.mp4',
-  '.mov',
-  '.webm',
-  '.mkv',
-  '.avi',
-] as const;
-
-export const TEXT_MEDIA_EXTENSIONS = ['.srt', '.vtt', '.ass', '.ssa'] as const;
+const LFS_POINTER_HEADER = 'version https://git-lfs.github.com/spec/v1';
 
 const SECRET_NAMES = new Set(['.env', '.env.local', '.env.production']);
 
-export function fileExtension(relPath: string): string {
-  return path.posix.extname(relPath).toLowerCase();
-}
-
-export function isLfsPath(relPath: string): boolean {
-  return (LFS_EXTENSIONS as readonly string[]).includes(fileExtension(relPath));
-}
-
-export function isTextMediaPath(relPath: string): boolean {
-  return (TEXT_MEDIA_EXTENSIONS as readonly string[]).includes(fileExtension(relPath));
-}
-
 export function isSecretPath(relPath: string): boolean {
   const base = path.posix.basename(relPath);
-  return SECRET_NAMES.has(base) || base.startsWith('.env.');
+  return SECRET_NAMES.has(base) || base.startsWith('.env.') || base.endsWith('.pem');
 }
 
-export function isExcludedPath(relPath: string): boolean {
-  const parts = relPath.split('/');
-  if (parts.some((part) => part === '.git' || part === '__pycache__' || part === '.cache')) {
-    return true;
-  }
-  if (isSecretPath(relPath)) {
-    return true;
-  }
-  if (relPath.endsWith('.lock') || relPath.endsWith('.tmp')) {
-    return true;
-  }
-  return false;
-}
-
-export function gitattributesBody(): string {
-  const lines: string[] = [
-    '# VideoFlow LFS rules are per extension, never per directory.',
-  ];
-  for (const ext of LFS_EXTENSIONS) {
-    const bare = ext.slice(1);
-    lines.push(`*.${bare} filter=lfs diff=lfs merge=lfs -text`);
-    lines.push(`*.${bare.toUpperCase()} filter=lfs diff=lfs merge=lfs -text`);
-  }
-  for (const ext of TEXT_MEDIA_EXTENSIONS) {
-    const bare = ext.slice(1);
-    lines.push(`*.${bare} text`);
-    lines.push(`*.${bare.toUpperCase()} text`);
-  }
-  return `${lines.join('\n')}\n`;
-}
-
-export function gitignoreBody(): string {
-  return [
-    '.env',
-    '.env.*',
-    '*.pem',
-    '*.lock',
-    '.cache/',
-    '__pycache__/',
-    '*.tmp',
-    '',
-  ].join('\n');
-}
-
-export function parseLfsPointer(text: string): { oid: string; bytes: number } | null {
+export function parseLfsPointer(text: string): { oid: string; size: number } | null {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   if (lines[0] !== LFS_POINTER_HEADER) {
     return null;
   }
   let oid = '';
-  let bytes = -1;
+  let size = -1;
   for (const line of lines) {
     if (line.startsWith('oid sha256:')) {
       oid = line.slice('oid sha256:'.length).trim();
-    }
-    if (line.startsWith('size ')) {
-      bytes = Number(line.slice('size '.length).trim());
+    } else if (line.startsWith('size ')) {
+      const raw = line.slice('size '.length).trim();
+      size = /^\d+$/.test(raw) ? Number(raw) : -1;
     }
   }
-  if (!/^[0-9a-f]{64}$/.test(oid) || !Number.isInteger(bytes) || bytes < 0) {
+  if (!/^[0-9a-f]{64}$/.test(oid) || !Number.isSafeInteger(size) || size < 0) {
     return null;
   }
-  return { oid, bytes };
+  return { oid, size };
 }
 
-export function sha256File(filePath: string): { oid: string; bytes: number } {
-  const buf = fs.readFileSync(filePath);
-  return {
-    oid: createHash('sha256').update(buf).digest('hex'),
-    bytes: buf.length,
-  };
+export async function hashFile(filePath: string): Promise<{ oid: string; size: number }> {
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of fs.createReadStream(filePath)) {
+    const buf = chunk as Buffer;
+    hash.update(buf);
+    size += buf.length;
+  }
+  return { oid: hash.digest('hex'), size };
 }
 
 export function lfsObjectPath(repoDir: string, oid: string, env?: NodeJS.ProcessEnv): string {
@@ -138,67 +60,58 @@ export function lfsObjectPath(repoDir: string, oid: string, env?: NodeJS.Process
   return path.join(gitCommonDir, 'lfs', 'objects', oid.slice(0, 2), oid.slice(2, 4), oid);
 }
 
-export function installLocalLfs(repoDir: string, env?: NodeJS.ProcessEnv): void {
-  runGit(['lfs', 'install', '--local'], { cwd: repoDir, env });
-}
+export type ObjectStatus = 'ok' | 'missing' | 'corrupt';
 
-export function readIndexBlob(repoDir: string, relPath: string, env?: NodeJS.ProcessEnv): string {
-  return runGit(['show', `:${relPath}`], { cwd: repoDir, env }).stdout;
-}
-
-export function verifyLfsPath(
+export async function checkObject(
   repoDir: string,
-  relPath: string,
+  oid: string,
+  expectedSize: number,
   env?: NodeJS.ProcessEnv,
-): { oid: string; bytes: number } {
-  const abs = path.join(repoDir, relPath);
-  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
-    throw new BlockedError('MISSING_MEDIA', [relPath], `Media file is missing: ${relPath}`);
+): Promise<ObjectStatus> {
+  const objPath = lfsObjectPath(repoDir, oid, env);
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(objPath);
+  } catch {
+    return 'missing';
   }
-  const worktree = fs.readFileSync(abs, 'utf8');
-  if (parseLfsPointer(worktree) !== null && fs.statSync(abs).size < 200) {
-    throw new BlockedError(
-      'POINTER_AS_MEDIA',
-      [relPath],
-      `Worktree file is an LFS pointer, not media: ${relPath}`,
-    );
+  if (!stat.isFile()) {
+    return 'corrupt';
   }
-  const digest = sha256File(abs);
-  const staged = readIndexBlob(repoDir, relPath, env);
-  const pointer = parseLfsPointer(staged);
-  if (pointer === null) {
-    throw new BlockedError(
-      'LFS_POINTER_MISSING',
-      [relPath],
-      `Staged blob is not an LFS pointer: ${relPath}`,
-    );
+  if (stat.size !== expectedSize) {
+    return 'corrupt';
   }
-  if (pointer.oid !== digest.oid || pointer.bytes !== digest.bytes) {
-    throw new BlockedError(
-      'LFS_DIGEST_MISMATCH',
-      [relPath],
-      `LFS pointer does not match local bytes: ${relPath}`,
-    );
+  const actual = await hashFile(objPath);
+  if (actual.oid !== oid || actual.size !== expectedSize) {
+    return 'corrupt';
   }
-  const objectPath = lfsObjectPath(repoDir, digest.oid);
-  if (!fs.existsSync(objectPath)) {
-    throw new BlockedError(
-      'LFS_OBJECT_MISSING',
-      [relPath],
-      `Local LFS object is missing for ${relPath}`,
-    );
-  }
-  const objectDigest = sha256File(objectPath);
-  if (objectDigest.oid !== digest.oid || objectDigest.bytes !== digest.bytes) {
-    throw new BlockedError(
-      'LFS_OBJECT_TAMPERED',
-      [relPath],
-      `Local LFS object does not match ${relPath}`,
-    );
-  }
-  return digest;
+  return 'ok';
 }
 
-export function gitBlobId(repoDir: string, relPath: string, env?: NodeJS.ProcessEnv): string {
-  return gitStdout(['hash-object', relPath], { cwd: repoDir, env });
+export function lfsAttr(
+  repoDir: string,
+  paths: string[],
+  source?: string,
+  env?: NodeJS.ProcessEnv,
+): Map<string, boolean> {
+  const result = new Map<string, boolean>();
+  if (paths.length === 0) {
+    return result;
+  }
+  const args = ['check-attr'];
+  if (source) {
+    args.push(`--source=${source}`);
+  }
+  args.push('--stdin', '-z', 'filter');
+  const input = paths.map((p) => `${p}\0`).join('');
+  const out = runGit(args, { cwd: repoDir, env, input }).stdout;
+  const parts = out.split('\0');
+  for (let i = 0; i + 2 < parts.length; i += 3) {
+    const filePath = parts[i] ?? '';
+    const value = parts[i + 2] ?? '';
+    if (filePath) {
+      result.set(filePath, value === 'lfs');
+    }
+  }
+  return result;
 }
