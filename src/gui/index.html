@@ -1,223 +1,655 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.8</title>
+  <title>VideoFlow v0.5.9</title>
   <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #2a2f3a;
+      --text: #e6e9ef;
+      --muted: #9aa3b2;
+      --accent: #4c8dff;
+      --head: #2ea043;
+      --danger: #e5534b;
+      --warn: #d29922;
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #111; color: #eee; font-size: 13px; }
-    header { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-bottom: 1px solid #333; background: #181818; }
-    main { display: grid; grid-template-columns: 260px 1fr 320px; gap: 1px; background: #333; height: calc(100vh - 41px); }
-    section { background: #141414; overflow: auto; padding: 10px; }
-    h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #aaa; }
-    .row { padding: 6px 8px; border: 1px solid #262626; border-radius: 4px; margin-bottom: 6px; cursor: pointer; }
-    .row:hover, .row.active { border-color: #4f8cff; background: #1c2433; }
-    .meta { color: #888; font-size: 11px; font-family: ui-monospace, monospace; }
-    button { background: #262626; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 4px 8px; cursor: pointer; font-size: 12px; }
-    button:hover:not(:disabled) { border-color: #4f8cff; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: grid;
+      grid-template-rows: auto 1fr;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    main {
+      display: grid;
+      grid-template-columns: 320px 1fr 340px;
+      min-height: 0;
+    }
+    section {
+      border-right: 1px solid var(--border);
+      overflow: auto;
+      padding: 10px;
+    }
+    section:last-child { border-right: none; }
+    h2 {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      margin: 0 0 8px;
+    }
+    .snap-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      font-size: 12px;
+    }
+    .snap-row:hover { background: #1e232d; }
+    .snap-row.selected {
+      background: #1c2d4a;
+      border-color: var(--accent);
+    }
+    .badge {
+      display: inline-block;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 600;
+      background: #2a2f3a;
+      color: var(--text);
+    }
+    .badge.head { background: var(--head); color: #fff; }
+    .badge.danger { background: var(--danger); color: #fff; }
+    .badge.warn { background: var(--warn); color: #111; }
+    .badge.accent { background: var(--accent); color: #fff; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td {
+      text-align: left;
+      padding: 6px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    a.asset-link { color: #8ab4f8; text-decoration: none; }
+    a.asset-link:hover, a.asset-link:focus { text-decoration: underline; }
+    button {
+      background: #242936;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
-    .primary { background: #2563eb; border-color: #2563eb; }
-    .badge { display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 10px; background: #333; color: #ccc; }
-    .badge.warn { background: #5c3b00; color: #ffd27a; }
-    .badge.err { background: #5c1919; color: #ff9c9c; }
-    video, audio, img { max-width: 100%; max-height: 220px; display: block; margin-top: 8px; background: #000; }
-    pre { background: #0d0d0d; border: 1px solid #2a2a2a; padding: 8px; overflow: auto; font-size: 11px; border-radius: 4px; }
-    .actions { display: flex; gap: 6px; margin: 8px 0; }
+    .cart-item {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      gap: 6px;
+      align-items: center;
+      padding: 6px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    .cart-item.missing { border-color: var(--danger); background: #2a1618; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+    .banner {
+      padding: 8px 10px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: #1b2029;
+    }
+    .banner.error { border-color: var(--danger); background: #2a1618; }
+    .banner.ok { border-color: var(--head); background: #14261c; }
+    #popover {
+      position: fixed;
+      z-index: 50;
+      width: 340px;
+      max-width: 90vw;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+      display: none;
+    }
+    #popover img, #popover video, #popover audio { width: 100%; max-height: 220px; border-radius: 4px; }
+    dialog {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      width: 560px;
+      max-width: 95vw;
+      padding: 14px;
+    }
+    dialog::backdrop { background: rgba(0,0,0,0.6); }
+    input[type="text"] {
+      width: 100%;
+      padding: 6px 8px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      margin-top: 6px;
+    }
+    .muted { color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   </style>
 </head>
 <body>
   <header>
-    <div><strong>VideoFlow</strong> <span class="meta">v0.5.8</span></div>
-    <div id="ws-info" class="meta">loading...</div>
+    <div><strong>VideoFlow v0.5.9</strong> <span id="header-ref" class="muted mono"></span></div>
+    <div id="status-msg" class="muted"></div>
   </header>
   <main>
-    <section>
-      <h2>Snapshots</h2>
-      <div id="snapshots"></div>
+    <section id="col-graph">
+      <h2>Commits</h2>
+      <div id="reconcile-banner"></div>
+      <div id="graph-list"></div>
     </section>
-    <section>
-      <h2>Assets</h2>
-      <div id="preview"></div>
-      <div id="assets"></div>
+    <section id="col-assets">
+      <h2>Assets <span id="selected-sha" class="muted mono"></span></h2>
+      <div id="assets-wrap"></div>
     </section>
-    <section>
+    <section id="col-cart">
       <h2>Cart (<span id="cart-count">0</span>)</h2>
+      <div id="cart-list"></div>
       <div class="actions">
-        <button id="btn-preview">Preview Plan</button>
-        <button id="btn-apply" class="primary" disabled>Apply</button>
+        <button id="btn-apply">Apply</button>
+        <button id="btn-save" class="primary" disabled>Save (0)</button>
         <button id="btn-clear">Clear</button>
       </div>
-      <div id="cart-items"></div>
-      <div id="result"></div>
+      <div id="cart-feedback"></div>
     </section>
   </main>
+
+  <div id="popover" role="dialog" aria-label="Asset preview">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+      <span id="pop-title" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+      <button id="pop-close" aria-label="Close preview">✕</button>
+    </div>
+    <div id="pop-body"></div>
+  </div>
+
+  <dialog id="save-dialog">
+    <h3 style="margin:0 0 8px;">确认保存</h3>
+    <div id="save-meta" class="muted mono" style="font-size:11px;margin-bottom:8px;"></div>
+    <div id="save-items" style="max-height:240px;overflow:auto;font-size:12px;"></div>
+    <label style="display:block;margin-top:10px;font-size:12px;">
+      Commit message
+      <input id="save-message" type="text" placeholder="Save selected assets" value="Save selected assets" />
+    </label>
+    <div class="actions" style="justify-content:flex-end;margin-top:12px;">
+      <button id="save-cancel">取消</button>
+      <button id="save-confirm" class="primary">确认并提交</button>
+    </div>
+  </dialog>
+
   <script type="module">
     import { createCartState } from '/gui/cart-state.js';
+    import { layoutGraph } from '/gui/graph-layout.js';
+    import { createPreviewState } from '/gui/preview-state.js';
 
-    const state = {
+    const PENDING_KEY = 'vf_pending_save_v059';
+    const cart = createCartState();
+    const preview = createPreviewState();
+
+    let state = {
       workspaceId: '',
-      baseSha: '',
+      repo: '',
+      headSha: '',
+      headRef: null,
+      snapshots: [],
       selectedSha: '',
-      cart: createCartState(),
-      lastPlan: null,
+      currentPlan: null,
+      currentRequestId: '',
     };
+
+    let openTimer = null;
+    let closeTimer = null;
+    let lastTriggerEl = null;
 
     const $ = (id) => document.getElementById(id);
 
-    async function fetchJson(url, opts) {
-      const res = await fetch(url, opts);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { data, status: res.status });
-      return data;
+    function el(tag, attrs = {}, ...children) {
+      const node = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'class') node.className = v;
+        else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+        else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+      }
+      for (const ch of children) {
+        if (ch == null) continue;
+        node.append(typeof ch === 'string' ? document.createTextNode(ch) : ch);
+      }
+      return node;
+    }
+
+    function fmtSize(n) {
+      if (n < 1024) return `${n} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function stopPopoverMedia() {
+      const body = $('pop-body');
+      for (const m of body.querySelectorAll('video,audio')) {
+        try {
+          m.pause();
+          m.removeAttribute('src');
+          m.load();
+        } catch {}
+      }
+    }
+
+    function closePopover(returnFocus = false) {
+      clearTimeout(openTimer);
+      clearTimeout(closeTimer);
+      preview.close();
+      stopPopoverMedia();
+      $('popover').style.display = 'none';
+      if (returnFocus && lastTriggerEl) {
+        lastTriggerEl.focus();
+      }
+    }
+
+    function scheduleClose() {
+      clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => closePopover(false), 200);
+    }
+
+    function openPopoverFor(asset, anchorEl) {
+      clearTimeout(openTimer);
+      clearTimeout(closeTimer);
+      lastTriggerEl = anchorEl;
+      openTimer = setTimeout(() => {
+        const key = `${state.selectedSha}\0${asset.path}\0${asset.oid}`;
+        const req = preview.open(key);
+        const pop = $('popover');
+        const rect = anchorEl.getBoundingClientRect();
+        pop.style.left = `${Math.min(rect.left + 20, window.innerWidth - 360)}px`;
+        pop.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 280)}px`;
+        pop.style.display = 'block';
+        $('pop-title').textContent = asset.path;
+        const body = $('pop-body');
+        stopPopoverMedia();
+        body.innerHTML = '';
+
+        if (!asset.localAvailable) {
+          body.append(el('div', { class: 'banner error' }, '本地缺少对象'));
+          return;
+        }
+        if (asset.kind === 'other') {
+          body.append(el('div', { class: 'banner' }, '该格式不支持预览，仍可保存'));
+          return;
+        }
+        if (!preview.isCurrent(req.token)) return;
+        const src = `/api/media?sha=${encodeURIComponent(state.selectedSha)}&path=${encodeURIComponent(asset.path)}&oid=${encodeURIComponent(asset.oid)}`;
+        if (asset.kind === 'image') {
+          body.append(el('img', { src, alt: asset.path }));
+        } else if (asset.kind === 'video') {
+          const v = el('video', { src, controls: '', preload: 'metadata' });
+          body.append(v);
+        } else if (asset.kind === 'audio') {
+          const a = el('audio', { src, controls: '', preload: 'metadata' });
+          body.append(a);
+        }
+      }, 150);
+    }
+
+    $('popover').addEventListener('mouseenter', () => clearTimeout(closeTimer));
+    $('popover').addEventListener('mouseleave', scheduleClose);
+    $('pop-close').addEventListener('click', () => closePopover(true));
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('popover').style.display === 'block') {
+        closePopover(true);
+      }
+    });
+
+    function renderGraph() {
+      const wrap = $('graph-list');
+      wrap.innerHTML = '';
+      const rows = layoutGraph(state.snapshots);
+      const laneW = 14;
+      const rowH = 28;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const snap = state.snapshots[i];
+        const maxLane = Math.max(
+          row.lane + 1,
+          row.lanesBefore.length,
+          row.lanesAfter.length,
+          ...row.edges.map((e) => e.toLane + 1),
+          1,
+        );
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('width', String(maxLane * laneW + 6));
+        svg.setAttribute('height', String(rowH));
+        for (const e of row.edges) {
+          const line = document.createElementNS(svgNS, 'line');
+          line.setAttribute('x1', String(e.fromLane * laneW + 7));
+          line.setAttribute('y1', String(rowH / 2));
+          line.setAttribute('x2', String(e.toLane * laneW + 7));
+          line.setAttribute('y2', String(rowH));
+          line.setAttribute('stroke', e.dangling ? '#d29922' : '#58a6ff');
+          line.setAttribute('stroke-width', '2');
+          if (e.dangling) line.setAttribute('stroke-dasharray', '3 2');
+          svg.appendChild(line);
+        }
+        const cx = row.lane * laneW + 7;
+        const dot = document.createElementNS(svgNS, 'circle');
+        dot.setAttribute('cx', String(cx));
+        dot.setAttribute('cy', String(rowH / 2));
+        dot.setAttribute('r', snap.sha === state.headSha ? '5' : '4');
+        dot.setAttribute('fill', snap.sha === state.headSha ? '#2ea043' : '#8ab4f8');
+        svg.appendChild(dot);
+
+        const isSelected = snap.sha === state.selectedSha;
+        const isHead = snap.sha === state.headSha;
+        const item = el(
+          'div',
+          {
+            class: `snap-row${isSelected ? ' selected' : ''}`,
+            onclick: () => selectCommit(snap.sha),
+          },
+          svg,
+          el(
+            'div',
+            { style: 'min-width:0;flex:1;' },
+            el(
+              'div',
+              { style: 'display:flex;gap:4px;align-items:center;' },
+              el('span', { class: 'mono' }, snap.sha.slice(0, 7)),
+              isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
+            ),
+            el('div', { class: 'muted', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, snap.subject),
+          ),
+        );
+        wrap.append(item);
+      }
+    }
+
+    async function selectCommit(sha) {
+      closePopover(false);
+      state.selectedSha = sha;
+      $('selected-sha').textContent = sha.slice(0, 7);
+      renderGraph();
+      const res = await fetch(`/api/show?sha=${encodeURIComponent(sha)}`);
+      const data = await res.json();
+      const wrap = $('assets-wrap');
+      wrap.innerHTML = '';
+      if (!res.ok) {
+        wrap.append(el('div', { class: 'banner error' }, data.error || 'Failed to load assets'));
+        return;
+      }
+      const table = el('table');
+      table.append(
+        el('thead', {}, el('tr', {},
+          el('th', {}, 'Path'),
+          el('th', {}, 'Kind'),
+          el('th', {}, 'Size'),
+          el('th', {}, 'OID'),
+          el('th', {}, 'Status'),
+          el('th', {}, ''),
+        )),
+      );
+      const tbody = el('tbody');
+      for (const a of data.allAssets) {
+        const link = el('a', {
+          href: '#',
+          class: 'asset-link mono',
+          onclick: (e) => { e.preventDefault(); openPopoverFor(a, link); },
+          onmouseenter: () => openPopoverFor(a, link),
+          onfocus: () => openPopoverFor(a, link),
+          onmouseleave: scheduleClose,
+          onblur: scheduleClose,
+        }, a.path);
+        const addBtn = el('button', {
+          onclick: () => {
+            cart.add({
+              sourceSha: sha,
+              sourcePath: a.path,
+              oid: a.oid,
+              size: a.size,
+              kind: a.kind,
+              localAvailable: a.localAvailable,
+            });
+            renderCart();
+          },
+        }, '+');
+        tbody.append(el('tr', {},
+          el('td', {}, link),
+          el('td', {}, a.kind),
+          el('td', {}, fmtSize(a.size)),
+          el('td', { class: 'mono', title: a.oid }, a.oid.slice(0, 12)),
+          el('td', {}, a.localAvailable ? el('span', { class: 'badge head' }, 'local') : el('span', { class: 'badge danger' }, 'missing')),
+          el('td', {}, addBtn),
+        ));
+      }
+      for (const inv of data.invalid || []) {
+        tbody.append(el('tr', {},
+          el('td', { class: 'mono' }, inv.path),
+          el('td', {}, '-'),
+          el('td', {}, '-'),
+          el('td', {}, '-'),
+          el('td', {}, el('span', { class: 'badge danger' }, inv.reason)),
+          el('td', {}, ''),
+        ));
+      }
+      table.append(tbody);
+      wrap.append(table);
     }
 
     function renderCart() {
-      const items = state.cart.items();
-      $('cart-count').textContent = String(state.cart.count());
-      const root = $('cart-items');
-      root.innerHTML = '';
+      const items = cart.items();
+      const checked = cart.checkedItems();
+      const hasMissing = checked.some((i) => i.localAvailable === false);
+      $('cart-count').textContent = String(items.length);
+      const saveBtn = $('btn-save');
+      saveBtn.textContent = `Save (${checked.length})`;
+      saveBtn.disabled = checked.length === 0 || hasMissing;
+      saveBtn.title = hasMissing ? 'Checked item is missing its local LFS object' : '';
+      $('btn-apply').disabled = checked.length === 0;
+
+      const list = $('cart-list');
+      list.innerHTML = '';
       for (const item of items) {
-        const div = document.createElement('div');
-        div.className = 'row';
-        div.innerHTML = `<div>${item.sourcePath}</div><div class="meta">${item.sourceSha.slice(0, 7)} · ${item.oid.slice(0, 8)}</div>`;
-        const btn = document.createElement('button');
-        btn.textContent = 'Remove';
-        btn.onclick = () => { state.cart.remove(item); state.lastPlan = null; $('btn-apply').disabled = true; renderCart(); };
-        div.appendChild(btn);
-        root.appendChild(div);
-      }
-      if (items.length === 0) {
-        $('btn-apply').disabled = true;
+        const missing = item.checked && item.localAvailable === false;
+        const cb = el('input', {
+          type: 'checkbox',
+          checked: item.checked ? '' : undefined,
+          onchange: () => { cart.setChecked(item, cb.checked); renderCart(); },
+        });
+        if (item.checked) cb.checked = true;
+        list.append(el('div', { class: `cart-item${missing ? ' missing' : ''}` },
+          cb,
+          el('div', { style: 'min-width:0;' },
+            el('div', { class: 'mono', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, item.sourcePath),
+            el('div', { class: 'muted mono', style: 'font-size:10px;' }, `${item.sourceSha.slice(0, 7)} · ${item.oid.slice(0, 8)}`),
+          ),
+          el('button', { onclick: () => { cart.remove(item); renderCart(); } }, '×'),
+        ));
       }
     }
 
-    function renderPreview(sha, asset) {
-      const root = $('preview');
-      root.innerHTML = '';
-      const url = `/api/media?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(asset.path)}&oid=${encodeURIComponent(asset.oid)}`;
-      const title = document.createElement('div');
-      title.className = 'meta';
-      title.textContent = `${asset.path} (${asset.size} bytes)`;
-      root.appendChild(title);
-      if (!asset.localAvailable) {
-        const warn = document.createElement('span');
-        warn.className = 'badge err';
-        warn.textContent = 'OBJECT_MISSING';
-        root.appendChild(warn);
+    function renderSaveDialog(plan) {
+      state.currentPlan = plan;
+      $('save-meta').textContent = `repo: ${plan.repo}\nbranch: ${plan.headRef}\nHEAD: ${plan.headSha.slice(0, 12)}`;
+      const wrap = $('save-items');
+      wrap.innerHTML = '';
+      for (const it of plan.items) {
+        const badges = [];
+        if (it.renamed) badges.push(el('span', { class: 'badge warn' }, '重命名'));
+        if (it.action === 'reuse') badges.push(el('span', { class: 'badge accent' }, '复用'));
+        if (it.applied) badges.push(el('span', { class: 'badge head' }, '已 Apply'));
+        if (it.untracked) badges.push(el('span', { class: 'badge' }, '未跟踪将提交'));
+        if (it.issue) badges.push(el('span', { class: 'badge danger' }, it.issue));
+        wrap.append(el('div', { style: 'padding:5px 0;border-bottom:1px solid var(--border);' },
+          el('div', { class: 'mono' }, `${it.sourcePath} → ${it.target}`),
+          el('div', { style: 'display:flex;gap:4px;margin-top:3px;' }, ...badges),
+        ));
+      }
+      $('save-confirm').disabled = (plan.blocking || []).length > 0;
+    }
+
+    $('btn-clear').addEventListener('click', () => { cart.clear(); renderCart(); });
+
+    $('btn-apply').addEventListener('click', async () => {
+      const checked = cart.checkedItems();
+      if (checked.length === 0) return;
+      const body = {
+        workspaceId: state.workspaceId,
+        baseSha: state.headSha,
+        items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
+      };
+      const res = await fetch('/api/cart/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      $('cart-feedback').innerHTML = '';
+      $('cart-feedback').append(el('div', { class: `banner ${res.ok ? 'ok' : 'error'}` },
+        res.ok ? `Applied: new=${data.summary.newFiles}, reused=${data.summary.reused}` : `${data.code}: ${data.error}`,
+      ));
+    });
+
+    $('btn-save').addEventListener('click', async () => {
+      const checked = cart.checkedItems();
+      if (checked.length === 0) return;
+      const res = await fetch('/api/save/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspaceId: state.workspaceId,
+          items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').append(el('div', { class: 'banner error' }, `${data.code}: ${data.error}`));
         return;
       }
-      const lower = asset.path.toLowerCase();
-      if (/\.(mp4|webm|mov)$/.test(lower)) {
-        const v = document.createElement('video');
-        v.controls = true; v.src = url; root.appendChild(v);
-      } else if (/\.(mp3|wav|ogg|m4a|flac)$/.test(lower)) {
-        const a = document.createElement('audio');
-        a.controls = true; a.src = url; root.appendChild(a);
-      } else if (/\.(png|jpg|jpeg|gif|webp)$/.test(lower)) {
-        const img = document.createElement('img');
-        img.src = url; root.appendChild(img);
-      }
-    }
+      state.currentRequestId = crypto.randomUUID();
+      renderSaveDialog(data);
+      $('save-dialog').showModal();
+    });
 
-    async function selectSnapshot(sha) {
-      state.selectedSha = sha;
-      document.querySelectorAll('#snapshots .row').forEach((el) => el.classList.toggle('active', el.dataset.sha === sha));
-      const data = await fetchJson(`/api/show?sha=${encodeURIComponent(sha)}`);
-      const root = $('assets');
-      root.innerHTML = '';
-      for (const inv of data.invalid || []) {
-        const div = document.createElement('div');
-        div.className = 'row';
-        div.innerHTML = `<div>${inv.path} <span class="badge err">${inv.reason}</span></div>`;
-        root.appendChild(div);
-      }
-      for (const asset of data.allAssets || []) {
-        const div = document.createElement('div');
-        div.className = 'row';
-        const avail = asset.localAvailable ? '' : '<span class="badge warn">missing locally</span>';
-        div.innerHTML = `<div>${asset.path} ${avail}</div><div class="meta">${asset.oid.slice(0, 12)} · ${asset.size} B</div>`;
-        const actions = document.createElement('div');
-        actions.className = 'actions';
-        const pBtn = document.createElement('button');
-        pBtn.textContent = 'Preview';
-        pBtn.onclick = () => renderPreview(sha, asset);
-        const aBtn = document.createElement('button');
-        aBtn.textContent = 'Add to Cart';
-        aBtn.onclick = () => {
-          state.cart.add({ sourceSha: sha, sourcePath: asset.path, oid: asset.oid });
-          state.lastPlan = null;
-          $('btn-apply').disabled = true;
-          renderCart();
-        };
-        actions.append(pBtn, aBtn);
-        div.appendChild(actions);
-        root.appendChild(div);
-      }
-    }
+    $('save-cancel').addEventListener('click', () => $('save-dialog').close());
 
-    $('btn-clear').onclick = () => {
-      state.cart.clear();
-      state.lastPlan = null;
-      $('btn-apply').disabled = true;
-      $('result').innerHTML = '';
+    $('save-confirm').addEventListener('click', async () => {
+      const btn = $('save-confirm');
+      btn.disabled = true;
+      const reqId = state.currentRequestId;
+      localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: reqId, workspaceId: state.workspaceId }));
+      const res = await fetch('/api/save/commit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requestId: reqId,
+          message: $('save-message').value.trim() || 'Save selected assets',
+          planHash: state.currentPlan.planHash,
+          plan: state.currentPlan,
+        }),
+      });
+      const data = await res.json();
+      if (res.status === 409 && data.code === 'PLAN_CHANGED' && data.plan) {
+        localStorage.removeItem(PENDING_KEY);
+        state.currentRequestId = crypto.randomUUID();
+        renderSaveDialog(data.plan);
+        return;
+      }
+      $('save-dialog').close();
+      $('cart-feedback').innerHTML = '';
+      if (!res.ok) {
+        localStorage.removeItem(PENDING_KEY);
+        const detail = [data.code, data.reasonCode, data.error].filter(Boolean).join(': ');
+        $('cart-feedback').append(el('div', { class: 'banner error' }, detail));
+        return;
+      }
+      localStorage.removeItem(PENDING_KEY);
+      if (data.status === 'no_change') {
+        $('cart-feedback').append(el('div', { class: 'banner' }, '没有变化，未创建提交'));
+        return;
+      }
+      const checked = cart.checkedItems();
+      cart.removeMany(checked);
       renderCart();
-    };
+      $('cart-feedback').append(el('div', { class: 'banner ok' },
+        `Saved ${data.sha.slice(0, 7)}${data.warning ? ` (${data.warning})` : ''}`,
+      ));
+      await loadSnapshots(data.sha);
+    });
 
-    $('btn-preview').onclick = async () => {
-      const items = state.cart.items();
-      if (items.length === 0) return;
-      try {
-        const plan = await fetchJson('/api/cart/preview', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ workspaceId: state.workspaceId, baseSha: state.baseSha, items }),
-        });
-        state.lastPlan = plan;
-        const hasIssue = plan.items.some((i) => i.issue);
-        $('btn-apply').disabled = hasIssue;
-        $('result').innerHTML = `<pre>${JSON.stringify(plan, null, 2)}</pre>`;
-      } catch (err) {
-        $('btn-apply').disabled = true;
-        $('result').innerHTML = `<pre>${err.message}</pre>`;
-      }
-    };
-
-    $('btn-apply').onclick = async () => {
-      if (!state.lastPlan) return;
-      try {
-        const res = await fetchJson('/api/cart/apply', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ workspaceId: state.workspaceId, baseSha: state.baseSha, items: state.cart.items() }),
-        });
-        $('btn-apply').disabled = true;
-        $('result').innerHTML = `<pre>${JSON.stringify(res, null, 2)}</pre>`;
-      } catch (err) {
-        state.lastPlan = null;
-        $('btn-apply').disabled = true;
-        $('result').innerHTML = `<pre>${err.message}\n${JSON.stringify(err.data || {}, null, 2)}</pre>`;
-      }
-    };
-
-    async function boot() {
-      const data = await fetchJson('/api/snapshots');
+    async function loadSnapshots(selectSha) {
+      const res = await fetch('/api/snapshots');
+      const data = await res.json();
       state.workspaceId = data.workspaceId;
-      state.baseSha = data.baseSha;
-      $('ws-info').textContent = `ws:${data.workspaceId} · HEAD:${(data.baseSha || '').slice(0, 7)}`;
-      const root = $('snapshots');
-      root.innerHTML = '';
-      for (const s of data.snapshots || []) {
-        const div = document.createElement('div');
-        div.className = 'row';
-        div.dataset.sha = s.sha;
-        div.innerHTML = `<div>${s.subject || '(no subject)'}</div><div class="meta">${s.sha.slice(0, 7)} · ${s.committedAt.slice(0, 10)}</div>`;
-        div.onclick = () => selectSnapshot(s.sha);
-        root.appendChild(div);
+      state.repo = data.repo || '';
+      state.headSha = data.headSha || data.baseSha;
+      state.headRef = data.headRef || null;
+      state.snapshots = data.snapshots || [];
+      $('header-ref').textContent = `${state.headRef ? state.headRef.replace('refs/heads/', '') : 'DETACHED'}@${state.headSha.slice(0, 7)}`;
+      const target = selectSha || state.selectedSha || state.headSha;
+      renderGraph();
+      if (target) await selectCommit(target);
+    }
+
+    async function reconcilePending() {
+      const raw = localStorage.getItem(PENDING_KEY);
+      if (!raw) return;
+      try {
+        const pending = JSON.parse(raw);
+        if (!pending.requestId) return;
+        const res = await fetch(`/api/save/status?requestId=${encodeURIComponent(pending.requestId)}`);
+        const st = await res.json();
+        const wrap = $('reconcile-banner');
+        wrap.innerHTML = '';
+        if (st.status === 'committed') {
+          localStorage.removeItem(PENDING_KEY);
+          wrap.append(el('div', { class: 'banner ok' }, `上次保存已提交: ${(st.sha || '').slice(0, 7)}`));
+        } else if (st.status === 'not_committed') {
+          localStorage.removeItem(PENDING_KEY);
+        } else {
+          $('btn-save').disabled = true;
+          wrap.append(el('div', { class: 'banner error' }, `上次保存结果未知，请手动检查：${st.hint || 'git log -n 5'}`));
+        }
+      } catch {
+        localStorage.removeItem(PENDING_KEY);
       }
     }
 
-    boot().catch((err) => { $('ws-info').textContent = `Error: ${err.message}`; });
+    await loadSnapshots();
+    await reconcilePending();
+    renderCart();
   </script>
 </body>
 </html>
