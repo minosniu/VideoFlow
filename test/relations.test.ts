@@ -15,7 +15,7 @@ import {
 } from '../src/git/relations.js';
 import { parseLfsPointer } from '../src/git/lfs.js';
 import { readSnapshotAssets } from '../src/git/snapshots.js';
-import { saveCartPlan } from '../src/save.js';
+import { saveCartPlan, saveSnapshot } from '../src/save.js';
 import { buildSavePlan } from '../src/save-plan.js';
 import { startServer } from '../src/service/server.js';
 
@@ -342,6 +342,243 @@ describe('v0.5.11 relations', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.rmSync(cloneDir, { recursive: true, force: true });
+    }
+  });
+
+  it('acceptance 2: branch/merge yields 4 solid + 1 dashed (V2->V3); non-LFS .srt/.txt yields 0 dashed', async () => {
+    const dir = makeLfsRepo();
+    try {
+      commitLfsFile(dir, 'base.bin', 'base', 'V1');
+      git(dir, ['tag', '-a', 'V1', '-m', 'V1']);
+
+      // Branch A -> V2
+      git(dir, ['checkout', '-b', 'branch-a']);
+      const v2 = commitLfsFile(dir, 'a.bin', 'asset-a', 'V2');
+      git(dir, ['tag', '-a', 'V2', '-m', 'V2']);
+
+      // Branch B -> V2b (so merge has 2 parents and 4 solid ancestry edges: V1->V2, V1->V2b, V2->V3, V2b->V3)
+      git(dir, ['checkout', 'main']);
+      git(dir, ['checkout', '-b', 'branch-b']);
+      commitLfsFile(dir, 'b.bin', 'asset-b', 'V2b');
+      git(dir, ['tag', '-a', 'V2b', '-m', 'V2b']);
+
+      // Merge on main, save V2 asset via saveCartPlan, tag V3
+      git(dir, ['checkout', 'main']);
+      git(dir, ['merge', '--no-ff', 'branch-a', '-m', 'merge a']);
+      git(dir, ['merge', '--no-ff', 'branch-b', '-m', 'merge b']);
+      git(dir, ['rm', 'a.bin']);
+      git(dir, ['commit', '-m', 'remove a.bin before V3 reuse']);
+
+      const ws = computeWorkspaceId(dir);
+      const plan = await buildSavePlan(dir, {
+        workspaceId: ws,
+        items: [{ sourceSha: v2.sha, sourcePath: 'a.bin', oid: v2.oid }],
+      });
+      const res = await saveCartPlan(dir, {
+        requestId: randomUUID(),
+        message: 'V3 reuse from V2',
+        plan,
+        planHash: plan.planHash,
+      });
+      assert.equal(res.status, 'saved');
+      git(dir, ['tag', '-a', 'V3', '-m', 'V3']);
+
+      const g = buildReleaseGraph(dir);
+      assert.equal(g.ancestryEdges.length, 4);
+      assert.equal(g.reuseEdges.length, 1);
+      const v2Node = g.nodes.find((n) => n.tag === 'V2')!;
+      const v3Node = g.nodes.find((n) => n.tag === 'V3')!;
+      assert.equal(g.reuseEdges[0]?.from, v2Node.id);
+      assert.equal(g.reuseEdges[0]?.to, v3Node.id);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // Non-LFS .srt/.txt case -> 0 dashed edges
+    const dir2 = makeLfsRepo();
+    try {
+      commitLfsFile(dir2, 'base.bin', 'base', 'V1');
+      git(dir2, ['tag', '-a', 'V1', '-m', 'V1']);
+      fs.writeFileSync(path.join(dir2, 'sub.srt'), '1\n00:00:01,000 --> 00:00:02,000\nhi\n');
+      fs.writeFileSync(path.join(dir2, 'note.txt'), 'note\n');
+      git(dir2, ['add', 'sub.srt', 'note.txt']);
+      git(dir2, ['commit', '-m', 'add srt and txt']);
+      git(dir2, ['tag', '-a', 'V2', '-m', 'V2']);
+      const g2 = buildReleaseGraph(dir2);
+      assert.equal(g2.reuseEdges.length, 0);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
+  it('acceptance 4: CLI and HTTP API are strictly read-only', async () => {
+    const dir = makeLfsRepo();
+    try {
+      commitLfsFile(dir, 'a.bin', 'alpha', 'V1');
+      git(dir, ['tag', '-a', 'V1', '-m', 'V1']);
+
+      const indexPath = path.join(dir, '.git', 'index');
+      const lockPath = path.join(dir, '.git', 'index.lock');
+      const before = {
+        head: git(dir, ['rev-parse', 'HEAD']),
+        refs: git(dir, ['for-each-ref']),
+        indexBytes: fs.readFileSync(indexPath),
+        status: git(dir, ['status', '--porcelain']),
+      };
+
+      const cliPath = path.resolve(process.cwd(), 'dist/cli.js');
+      execFileSync(process.execPath, [cliPath, 'releases', '--repo', dir, '--json'], { encoding: 'utf8' });
+
+      const handle = await startServer(dir);
+      try {
+        const res = await fetch(`${handle.url}/api/graph/releases`);
+        assert.equal(res.status, 200);
+      } finally {
+        await handle.close();
+      }
+
+      assert.equal(git(dir, ['rev-parse', 'HEAD']), before.head);
+      assert.equal(git(dir, ['for-each-ref']), before.refs);
+      assert.ok(fs.readFileSync(indexPath).equals(before.indexBytes));
+      assert.equal(git(dir, ['status', '--porcelain']), before.status);
+      assert.equal(fs.existsSync(lockPath), false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('restore rule: git revert of a save commit creates no new reuse edge', async () => {
+    const dir = makeLfsRepo();
+    try {
+      const a = commitLfsFile(dir, 'a.bin', 'alpha', 'V1');
+      git(dir, ['tag', '-a', 'V1', '-m', 'V1']);
+      git(dir, ['rm', 'a.bin']);
+      git(dir, ['commit', '-m', 'rm a']);
+
+      const ws = computeWorkspaceId(dir);
+      const plan = await buildSavePlan(dir, {
+        workspaceId: ws,
+        items: [{ sourceSha: a.sha, sourcePath: 'a.bin', oid: a.oid }],
+      });
+      const saved = await saveCartPlan(dir, {
+        requestId: randomUUID(),
+        message: 'save a',
+        plan,
+        planHash: plan.planHash,
+      });
+      assert.equal(saved.status, 'saved');
+      git(dir, ['tag', '-a', 'V2', '-m', 'V2']);
+
+      // Revert the save commit
+      git(dir, ['revert', '--no-edit', saved.sha!]);
+      git(dir, ['tag', '-a', 'V3', '-m', 'V3']);
+
+      const g = buildReleaseGraph(dir);
+      // Only V1 -> V2 reuse edge should exist; V3 (revert) must add no new edge
+      assert.equal(g.reuseEdges.length, 1);
+      const v1 = g.nodes.find((n) => n.tag === 'V1')!;
+      const v2 = g.nodes.find((n) => n.tag === 'V2')!;
+      assert.equal(g.reuseEdges[0]?.from, v1.id);
+      assert.equal(g.reuseEdges[0]?.to, v2.id);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('P1: increment-only manifest, reuse-only excluded, * filter=lfs raw JSON, saveSnapshot skips manifest, SOURCE_SHA_MISSING, and pin rules', async () => {
+    const dir = makeLfsRepo();
+    try {
+      // Use * filter=lfs (excluding .gitattributes itself) to confirm manifest is still raw JSON
+      fs.writeFileSync(
+        path.join(dir, '.gitattributes'),
+        '* filter=lfs diff=lfs merge=lfs -text\n.gitattributes !filter !diff !merge text\n',
+      );
+      git(dir, ['add', '.gitattributes']);
+      git(dir, ['commit', '-m', 'star lfs']);
+
+      const a = commitLfsFile(dir, 'a.bin', 'alpha', 'A');
+      git(dir, ['tag', '-a', 'V1', '-m', 'V1']);
+
+      // Create a source on a branch that will be deleted
+      git(dir, ['checkout', '-b', 'temp-src']);
+      const tmpSrc = commitLfsFile(dir, 'tmp.bin', 'temp-content', 'tmp');
+      git(dir, ['checkout', 'main']);
+      git(dir, ['branch', '-D', 'temp-src']);
+
+      // saveSnapshot must NOT write .videoflow/sources.json
+      fs.writeFileSync(path.join(dir, 'snap.bin'), 'snap-content');
+      const snapRes = await saveSnapshot(dir, { paths: ['snap.bin'], message: 'manual snap' });
+      assert.equal(snapRes.status, 'saved');
+      assert.throws(() => git(dir, ['cat-file', '-e', `HEAD:${SOURCES_MANIFEST_PATH}`]));
+
+      // SOURCE_SHA_MISSING at save time
+      const ws = computeWorkspaceId(dir);
+      const fakeSha = '1'.repeat(40);
+      await assert.rejects(
+        () =>
+          saveCartPlan(dir, {
+            requestId: randomUUID(),
+            message: 'missing src',
+            plan: {
+              repo: dir,
+              workspaceId: ws,
+              headRef: 'refs/heads/main',
+              headSha: git(dir, ['rev-parse', 'HEAD']),
+              items: [{ sourceSha: fakeSha, sourcePath: 'a.bin', oid: a.oid, target: 'a.bin', action: 'new', size: a.size, renamed: false }],
+              blocking: [],
+              planHash: '0'.repeat(64),
+            },
+            planHash: '0'.repeat(64),
+          }),
+        (err: unknown) => err instanceof VideoFlowError && err.code === 'SOURCE_SHA_MISSING',
+      );
+
+      // First save: save tmpSrc (from deleted branch) -> should get pinned, manifest is raw JSON
+      const plan1 = await buildSavePlan(dir, {
+        workspaceId: ws,
+        items: [{ sourceSha: tmpSrc.sha, sourcePath: 'tmp.bin', oid: tmpSrc.oid }],
+      });
+      const r1 = await saveCartPlan(dir, {
+        requestId: randomUUID(),
+        message: 'save tmp',
+        plan: plan1,
+        planHash: plan1.planHash,
+      });
+      assert.equal(r1.status, 'saved');
+      const m1Raw = git(dir, ['cat-file', '-p', `HEAD:${SOURCES_MANIFEST_PATH}`]);
+      assert.equal(parseLfsPointer(m1Raw), null, 'manifest must be raw JSON even under * filter=lfs');
+      const m1 = JSON.parse(m1Raw) as { version: number; items: Array<{ target: string }> };
+      assert.equal(m1.version, 1);
+      assert.deepEqual(m1.items.map((i) => i.target), ['tmp.bin']);
+      // Pin ref exists for deleted-branch source
+      assert.equal(git(dir, ['rev-parse', '--verify', `refs/videoflow/sources/${tmpSrc.sha}`]), tmpSrc.sha);
+
+      // Second save: include unchanged tmp.bin (reuse-only) + new a.bin after deleting a.bin
+      git(dir, ['rm', 'a.bin']);
+      git(dir, ['commit', '-m', 'rm a']);
+      const plan2 = await buildSavePlan(dir, {
+        workspaceId: ws,
+        items: [
+          { sourceSha: tmpSrc.sha, sourcePath: 'tmp.bin', oid: tmpSrc.oid },
+          { sourceSha: a.sha, sourcePath: 'a.bin', oid: a.oid },
+        ],
+      });
+      const r2 = await saveCartPlan(dir, {
+        requestId: randomUUID(),
+        message: 'save increment',
+        plan: plan2,
+        planHash: plan2.planHash,
+      });
+      assert.equal(r2.status, 'saved');
+      const m2 = JSON.parse(git(dir, ['cat-file', '-p', `HEAD:${SOURCES_MANIFEST_PATH}`])) as {
+        items: Array<{ target: string }>;
+      };
+      // Only increment (a.bin); unchanged reuse-only tmp.bin is excluded
+      assert.deepEqual(m2.items.map((i) => i.target), ['a.bin']);
+      // Tagged source V1 (a.sha) must NOT get a pin ref
+      assert.throws(() => git(dir, ['rev-parse', '--verify', `refs/videoflow/sources/${a.sha}`]));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
