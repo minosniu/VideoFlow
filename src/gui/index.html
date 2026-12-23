@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.11</title>
+  <title>VideoFlow v0.5.12</title>
   <style>
     :root {
       color-scheme: dark;
@@ -188,26 +188,33 @@
     #diag-details summary { cursor: pointer; }
     #diag-list { margin: 4px 0 0; padding-left: 16px; max-height: 120px; overflow: auto; }
     #reuse-popover { position: fixed; z-index: 60; background: #161b22; border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px; font-size: 11px; max-width: 360px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); display: none; }
+    #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 80; background: #1f242e; border: 1px solid var(--border); color: var(--text); padding: 8px 14px; border-radius: 8px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); display: none; max-width: 90vw; }
+    #toast.ok { border-color: var(--head); background: #14261c; }
+    #toast.error { border-color: var(--danger); background: #2a1618; }
+    #toast.warn { border-color: var(--warn); background: #2b2412; }
   </style>
 </head>
 <body>
   <header>
-    <div><strong>VideoFlow v0.5.11</strong> <span id="header-ref" class="muted mono"></span></div>
-    <div id="status-msg" class="muted"></div>
+    <div><strong>VideoFlow v0.5.12</strong> <span id="header-ref" class="muted mono"></span></div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      <div id="status-msg" class="muted"></div>
+      <button id="btn-lang" type="button">EN</button>
+    </div>
   </header>
   <main>
     <section id="col-graph">
-      <h2>Commits</h2>
+      <h2 data-i18n="col.commits">提交</h2>
       <div class="view-toggle">
-        <button id="btn-view-commits" class="active">提交图</button>
-        <button id="btn-view-releases">发布关系图</button>
+        <button id="btn-view-commits" class="active" data-i18n="view.commits">提交图</button>
+        <button id="btn-view-releases" data-i18n="view.releases">发布关系图</button>
       </div>
-      <div id="mainline-hint">主线未确认</div>
+      <div id="mainline-hint" data-i18n="graph.mainlineHint">主线未确认</div>
       <div id="reconcile-banner"></div>
       <div id="graph-list"></div>
       <div id="graph-legend">
-        <span>── git 祖先</span>
-        <span>╌╌ LFS 素材复用</span>
+        <span data-i18n="graph.legendAncestry">── git 祖先</span>
+        <span data-i18n="graph.legendReuse">╌╌ LFS 素材复用</span>
       </div>
       <details id="diag-details" style="display:none;">
         <summary id="diag-summary">诊断 (0)</summary>
@@ -215,11 +222,11 @@
       </details>
     </section>
     <section id="col-assets">
-      <h2>Assets <span id="selected-sha" class="muted mono"></span></h2>
+      <h2><span data-i18n="col.assets">素材</span> <span id="selected-sha" class="muted mono"></span></h2>
       <div id="assets-wrap"></div>
     </section>
     <section id="col-cart">
-      <h2>Cart (<span id="cart-count">0</span>)</h2>
+      <h2><span data-i18n="col.cart">购物车</span> (<span id="cart-count">0</span>) <span id="cart-base-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="cart.baseChanged">来源版本已切换</span></h2>
       <div id="cart-list"></div>
       <div class="actions">
         <button id="btn-apply">Apply</button>
@@ -260,20 +267,60 @@
     </div>
   </dialog>
 
+  <div id="toast" role="status" aria-live="polite"></div>
+
   <script type="module">
     import { createCartState } from '/gui/cart-state.js';
+    import { createDoubleClickDetector, pickBranchRef } from '/gui/checkout-state.js';
     import { layoutGraph, layoutReuseCorridor, releaseGraphToSnapshots } from '/gui/graph-layout.js';
+    import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState } from '/gui/preview-state.js';
+
+    const langStore = createLangStore(typeof localStorage !== 'undefined' ? localStorage : undefined);
+    let currentLang = langStore.get();
+    const t = (key, params = {}) => translate(key, params, currentLang);
+
+    function applyStaticI18n() {
+      document.documentElement.lang = currentLang;
+      for (const node of document.querySelectorAll('[data-i18n]')) {
+        node.textContent = t(node.getAttribute('data-i18n'));
+      }
+      for (const node of document.querySelectorAll('[data-i18n-placeholder]')) {
+        node.setAttribute('placeholder', t(node.getAttribute('data-i18n-placeholder')));
+      }
+      for (const node of document.querySelectorAll('[data-i18n-title]')) {
+        node.setAttribute('title', t(node.getAttribute('data-i18n-title')));
+      }
+      for (const node of document.querySelectorAll('[data-i18n-aria-label]')) {
+        node.setAttribute('aria-label', t(node.getAttribute('data-i18n-aria-label')));
+      }
+      const btnLang = $('btn-lang');
+      if (btnLang) btnLang.textContent = t('lang.toggle');
+    }
 
     const PENDING_KEY = 'vf_pending_save_v059';
     const cart = createCartState();
     const preview = createPreviewState();
+    const dblClick = createDoubleClickDetector({ windowMs: 400 });
+
+    let toastTimer = null;
+    function showToast(message, kind = 'ok') {
+      const elToast = $('toast');
+      if (!elToast) return;
+      elToast.textContent = message;
+      elToast.className = kind;
+      elToast.style.display = 'block';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { elToast.style.display = 'none'; }, 3500);
+    }
 
     let state = {
       workspaceId: '',
       repo: '',
       headSha: '',
       headRef: null,
+      cartBaseSha: '',
+      checkoutInFlight: false,
       snapshots: [],
       selectedSha: '',
       currentPlan: null,
@@ -353,11 +400,11 @@
         body.innerHTML = '';
 
         if (!asset.localAvailable) {
-          body.append(el('div', { class: 'banner error' }, '本地缺少对象'));
+          body.append(el('div', { class: 'banner error' }, t('preview.missingObject')));
           return;
         }
         if (asset.kind === 'other') {
-          body.append(el('div', { class: 'banner' }, '该格式不支持预览，仍可保存'));
+          body.append(el('div', { class: 'banner' }, t('preview.unsupported')));
           return;
         }
         if (!preview.isCurrent(req.token)) return;
@@ -415,7 +462,7 @@
         );
       }
       if (items.length === 0) {
-        body.append(el('div', { class: 'muted' }, '来源不在历史'));
+        body.append(el('div', { class: 'muted' }, t('graph.reuseMissing')));
       }
       pop.style.left = `${Math.min(ev.clientX + 10, window.innerWidth - 380)}px`;
       pop.style.top = `${Math.min(ev.clientY + 10, window.innerHeight - 160)}px`;
@@ -436,7 +483,7 @@
         return;
       }
       det.style.display = 'block';
-      sum.textContent = `诊断 (${diags.length})`;
+      sum.textContent = t('graph.diagSummary', { count: diags.length });
       for (const d of diags) {
         const extra = Object.entries(d)
           .filter(([k]) => k !== 'code')
@@ -489,7 +536,7 @@
             lbl.setAttribute('y', String(yTo - 12));
             lbl.setAttribute('fill', '#d29922');
             lbl.setAttribute('font-size', '9');
-            lbl.textContent = '来源不在历史';
+            lbl.textContent = t('graph.reuseMissing');
             gReuse.appendChild(lbl);
           } else {
             const yFrom = yc(p.fromRow);
@@ -611,12 +658,18 @@
           const n = nodeById.get(pseudo[i].sha);
           if (!n) continue;
           const isSelected = n.sha === state.selectedSha;
+          const isHead = n.sha === state.headSha;
           const item = el(
             'div',
             {
               class: `snap-row${isSelected ? ' selected' : ''}`,
               style: `padding-left:${padLeft}px;`,
-              onclick: () => selectCommit(n.sha),
+              onclick: () => {
+                selectCommit(n.sha);
+                if (dblClick.hit(`tag:${n.tag}`)) {
+                  doCheckout({ sha: n.sha, ref: n.tag, expectedTagOid: n.tagOid });
+                }
+              },
             },
             el(
               'div',
@@ -624,6 +677,7 @@
               el('div', { style: 'display:flex;gap:4px;align-items:center;' },
                 el('strong', {}, n.tag),
                 el('span', { class: 'mono muted' }, n.sha.slice(0, 7)),
+                isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
               ),
             ),
           );
@@ -653,7 +707,13 @@
             {
               class: `snap-row${isSelected ? ' selected' : ''}`,
               style: `padding-left:${padLeft}px;`,
-              onclick: () => selectCommit(snap.sha),
+              onclick: () => {
+                selectCommit(snap.sha);
+                if (dblClick.hit(snap.sha)) {
+                  const ref = pickBranchRef(snap.refs);
+                  doCheckout({ sha: snap.sha, ...(ref ? { ref } : {}) });
+                }
+              },
             },
             el(
               'div',
@@ -799,10 +859,10 @@
       wrap.innerHTML = '';
       for (const it of plan.items) {
         const badges = [];
-        if (it.renamed) badges.push(el('span', { class: 'badge warn' }, '重命名'));
-        if (it.action === 'reuse') badges.push(el('span', { class: 'badge accent' }, '复用'));
-        if (it.applied) badges.push(el('span', { class: 'badge head' }, '已 Apply'));
-        if (it.untracked) badges.push(el('span', { class: 'badge' }, '未跟踪将提交'));
+        if (it.renamed) badges.push(el('span', { class: 'badge warn' }, t('save.renamed')));
+        if (it.action === 'reuse') badges.push(el('span', { class: 'badge accent' }, t('save.reuse')));
+        if (it.applied) badges.push(el('span', { class: 'badge head' }, t('save.applied')));
+        if (it.untracked) badges.push(el('span', { class: 'badge' }, t('save.untracked')));
         if (it.issue) badges.push(el('span', { class: 'badge danger' }, it.issue));
         wrap.append(el('div', { style: 'padding:5px 0;border-bottom:1px solid var(--border);' },
           el('div', { class: 'mono' }, `${it.sourcePath} → ${it.target}`),
@@ -814,6 +874,64 @@
 
     $('btn-clear').addEventListener('click', () => { cart.clear(); renderCart(); });
 
+    function renderHeadStatus() {
+      const shortSha = (state.headSha || '').slice(0, 7);
+      const branch = state.headRef ? state.headRef.replace('refs/heads/', '') : null;
+      $('header-ref').textContent = shortSha ? `${branch || 'DETACHED'}@${shortSha}` : '';
+      const status = $('status-msg');
+      if (status) {
+        status.textContent = '';
+        if (shortSha) {
+          if (branch) {
+            status.textContent = `${branch}@${shortSha}`;
+          } else {
+            status.append(
+              el('span', {}, t('checkout.detachedStatus', { sha: shortSha })),
+              el('span', { class: 'badge warn' }, t('checkout.detachedWarn')),
+            );
+          }
+        }
+      }
+      const baseBadge = $('cart-base-badge');
+      if (baseBadge) {
+        const changed = Boolean(state.cartBaseSha && state.headSha && state.cartBaseSha !== state.headSha);
+        baseBadge.style.display = changed ? 'inline-block' : 'none';
+      }
+    }
+
+    async function doCheckout(payload) {
+      if (state.checkoutInFlight) return;
+      state.checkoutInFlight = true;
+      try {
+        const res = await fetch('/api/checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          const errKey = data.code ? `error.${data.code}` : '';
+          const msg = errKey && t(errKey) !== errKey ? t(errKey) : `${data.code || 'CHECKOUT_FAILED'}: ${data.error || ''}`;
+          showToast(msg, 'error');
+          return;
+        }
+        const shortSha = (data.headSha || payload.sha || '').slice(0, 7);
+        if (data.changed) {
+          showToast(t('checkout.ok', { sha: shortSha }), 'ok');
+        } else {
+          showToast(t('checkout.noop', { sha: shortSha }), 'warn');
+        }
+        await loadSnapshots(state.selectedSha);
+        await loadReleases();
+        renderGraph();
+        drawGraphSvg();
+      } catch (err) {
+        showToast(String(err), 'error');
+      } finally {
+        state.checkoutInFlight = false;
+      }
+    }
+
     $('btn-apply').addEventListener('click', async () => {
       const checked = cart.checkedItems();
       if (checked.length === 0) return;
@@ -822,6 +940,20 @@
         baseSha: state.headSha,
         items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
       };
+      const baseChanged = Boolean(state.cartBaseSha && state.headSha && state.cartBaseSha !== state.headSha);
+      if (baseChanged) {
+        const prevRes = await fetch('/api/cart/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const prevData = await prevRes.json();
+        if (!prevRes.ok) {
+          $('cart-feedback').innerHTML = '';
+          $('cart-feedback').append(el('div', { class: 'banner error' }, `${prevData.code}: ${prevData.error}`));
+          return;
+        }
+      }
       const res = await fetch('/api/cart/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -832,6 +964,10 @@
       $('cart-feedback').append(el('div', { class: `banner ${res.ok ? 'ok' : 'error'}` },
         res.ok ? `Applied: new=${data.summary.newFiles}, reused=${data.summary.reused}` : `${data.code}: ${data.error}`,
       ));
+      if (res.ok) {
+        state.cartBaseSha = state.headSha;
+        renderHeadStatus();
+      }
     });
 
     $('btn-save').addEventListener('click', async () => {
@@ -890,7 +1026,7 @@
       }
       localStorage.removeItem(PENDING_KEY);
       if (data.status === 'no_change') {
-        $('cart-feedback').append(el('div', { class: 'banner warn' }, '没有变化，未创建提交（所选素材与当前 HEAD 内容一致，若需新建提交请选择与 HEAD 不同的历史版本素材）'));
+        $('cart-feedback').append(el('div', { class: 'banner warn' }, t('cart.noChange')));
         return;
       }
       const checked = cart.checkedItems();
@@ -899,6 +1035,7 @@
       $('cart-feedback').append(el('div', { class: 'banner ok' },
         `Saved ${data.sha.slice(0, 7)}${data.warning ? ` (${data.warning})` : ''}`,
       ));
+      state.cartBaseSha = data.sha;
       await loadSnapshots(data.sha);
     });
 
@@ -909,8 +1046,9 @@
       state.repo = data.repo || '';
       state.headSha = data.headSha || data.baseSha;
       state.headRef = data.headRef || null;
+      if (!state.cartBaseSha && state.headSha) state.cartBaseSha = state.headSha;
       state.snapshots = data.snapshots || [];
-      $('header-ref').textContent = `${state.headRef ? state.headRef.replace('refs/heads/', '') : 'DETACHED'}@${state.headSha.slice(0, 7)}`;
+      renderHeadStatus();
       const target = selectSha || state.selectedSha || state.headSha;
       renderGraph();
       if (target) await selectCommit(target);
@@ -928,12 +1066,12 @@
         wrap.innerHTML = '';
         if (st.status === 'committed') {
           localStorage.removeItem(PENDING_KEY);
-          wrap.append(el('div', { class: 'banner ok' }, `上次保存已提交: ${(st.sha || '').slice(0, 7)}`));
+          wrap.append(el('div', { class: 'banner ok' }, t('reconcile.committed', { sha: (st.sha || '').slice(0, 7) })));
         } else if (st.status === 'not_committed') {
           localStorage.removeItem(PENDING_KEY);
         } else {
           $('btn-save').disabled = true;
-          wrap.append(el('div', { class: 'banner error' }, `上次保存结果未知，请手动检查：${st.hint || 'git log -n 5'}`));
+          wrap.append(el('div', { class: 'banner error' }, t('reconcile.unknown', { hint: st.hint || 'git log -n 5' })));
         }
       } catch {
         localStorage.removeItem(PENDING_KEY);
@@ -963,6 +1101,16 @@
       drawGraphSvg();
     });
 
+    $('btn-lang').addEventListener('click', () => {
+      currentLang = langStore.set(nextLang(currentLang));
+      applyStaticI18n();
+      renderHeadStatus();
+      renderGraph();
+      drawGraphSvg();
+      renderCart();
+    });
+
+    applyStaticI18n();
     await loadSnapshots();
     await loadReleases();
     renderGraph();

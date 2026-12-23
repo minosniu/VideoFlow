@@ -74,6 +74,23 @@ export class ConflictError extends VideoFlowError {
   }
 }
 
+export class CheckoutError extends VideoFlowError {
+  readonly httpStatus: number;
+  readonly items: string[];
+
+  constructor(
+    code: string,
+    message: string,
+    httpStatus: number,
+    items: string[] = [],
+  ) {
+    const exitCode = httpStatus === 400 ? EXIT_CODE.VALIDATION : EXIT_CODE.CONFLICT;
+    super(message, exitCode, code);
+    this.httpStatus = httpStatus;
+    this.items = items;
+  }
+}
+
 export class SaveFailedError extends VideoFlowError {
   readonly phase: 'write' | 'commit';
   readonly rolledBack: string[];

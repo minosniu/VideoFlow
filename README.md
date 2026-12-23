@@ -1,4 +1,4 @@
-# VideoFlow v0.5.10
+# VideoFlow v0.5.12
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 
@@ -76,6 +76,7 @@ vf save --repo <dir> --plan <file.json> [-m <message>] [--request-id <uuid>] [--
 - `POST /api/save/plan` — build a save plan with `planHash` and blocking checks (same-origin, 256 KB limit)
 - `POST /api/save/commit` — transactional save with request journal (`<git-dir>/videoflow/save-requests/<requestId>.json`) and CAS `update-ref` (same-origin, 256 KB limit)
 - `GET /api/save/status?requestId=<uuid>` — query journal state (`committed`, `not_committed`, `unknown`)
+- `POST /api/checkout` — safe checkout to a commit or branch tip (same-origin, 4 KB limit, 300 s git timeout for LFS smudge). Accepts `{ sha, ref?, expectedTagOid? }`; attaches to `ref` only when `refs/heads/<ref>` resolves to `sha` and `expectedTagOid` is absent, otherwise detaches HEAD. Returns `{ ok, headSha, headRef, previousRef, detached, changed }`. Error codes: `INVALID_REQUEST` (400), `INVALID_COMMIT` (400 malformed / 404 not found), `FORBIDDEN` (403), `PAYLOAD_TOO_LARGE` (413), `TAG_TARGET_MISMATCH` (409), `DIRTY_WORKTREE` (409, with `items` for tracked changes or untracked/ignored collisions), `LOCK_BUSY` (409).
 
 ## Development
 
