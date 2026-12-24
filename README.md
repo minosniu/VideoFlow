@@ -1,4 +1,4 @@
-# VideoFlow v0.5.16
+# VideoFlow v0.5.17
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 
@@ -97,6 +97,10 @@ npm test
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+## Unified Commit Graph (v0.5.17)
+
+The left column uses a single unified commit graph with a **Releases Only / All Commits** (`仅发布 / 全部提交`) filter toggle (`#graph-filter`). Release tags are displayed as interactive **tag pills** attached to their commit row (double-click a tag pill to checkout with `expectedTagOid`; double-click a commit row to checkout the branch or commit).
 
 ## Release Relation Graph (v0.5.11)
 

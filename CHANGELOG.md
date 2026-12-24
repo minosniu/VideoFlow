@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.17
+
+- **P1 (Unified data layer)**: Added pure `buildUnifiedGraph(commits, releaseData, filter)` and `resolveGraphView(...)` in `src/gui/graph-layout.js`, removed `releaseGraphToSnapshots()`, and preserved all tag/reuse/diagnostic invariants (including `AMBIGUOUS_SOURCE_TAG`).
+- **P2 (Single render path & interactions)**: Replaced the dual `commits`/`releases` render branches in `src/gui/index.html` with one unified `renderGraph()` path, added the `#graph-filter` (`仅发布` / `全部提交`) toggle, interactive `.tag-pill` buttons with independent double-click detection (`createGraphClickController`, `tagClickKey`, `resolveTagCheckout`), hidden-selection banner, `assetSeq` race guard on `selectCommit`, and fixed the latent `currentReuseEdges[i]` index-pairing bug in `drawGraphSvg` by looking up edges via `edgeKey`.
+- **P3 (Unified refresh & error states)**: Replaced separate `loadSnapshots`/`loadReleases` calls (including save handler and `release-modal.js`) with a single `refreshGraph()` guarded by `graphSeq`, added `#release-load-status` (loading, empty, failed + retry), and added static guards and unit tests (U1–U10, G1–G9).
+
 ## 0.5.16
 
 - **Version & docs alignment**: `src/cli.ts` now reads `version` directly from `package.json`; bumped `package.json`, `package-lock.json`, `src/gui/index.html`, `README.md`, and `CHANGELOG.md` to `0.5.16`; added `test/version.test.ts`, `docs/specs/v0.5.15.md`, and ignored `/docs/proposals/` in `.gitignore`.

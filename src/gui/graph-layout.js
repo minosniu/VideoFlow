@@ -532,72 +532,168 @@ export function layoutReuseCorridor(rowsIndexBySha, edges) {
 }
 
 /**
- * Convert a ReleaseGraph into a pseudo-snapshot list ordered topologically
- * (children first, natural node index as tie-break) so layoutGraph() can be
- * reused unchanged for the release view.
+ * Build a unified graph view model from raw commits and optional release graph data.
+ * Pure function: never mutates inputs.
  *
- * @param {{ nodes: Array<{ id: string, tag: string, sha: string }>, ancestryEdges: Array<{ from: string, to: string }> }} graph
- * @returns {Array<{ sha: string, parents: string[] }>}
+ * @param {Array<{ sha: string, parents?: string[], subject?: string, refs?: string[] }>} commits
+ * @param {{ nodes?: Array<{ id: string, tag: string, sha: string, tagOid?: string }>, ancestryEdges?: Array<{ from: string, to: string }>, reuseEdges?: Array<{ from: string, to: string, items?: Array<any> }>, diagnostics?: Array<any>, snapshotReuse?: { edges?: Array<{ from: string, to: string, dangling?: boolean, items?: Array<any> }>, diagnostics?: Array<any> } } | null} releaseData
+ * @param {'all' | 'releases'} [filter]
+ * @returns {{ commits: Array<{ sha: string, parents: string[], [k: string]: any }>, tagsBySha: Map<string, Array<{ tag: string, tagOid?: string }>>, reuseEdges: Array<any>, diagnostics: Array<any> }}
  */
-export function releaseGraphToSnapshots(graph) {
-  const nodes = graph?.nodes ?? [];
-  const ancestryEdges = graph?.ancestryEdges ?? [];
-  const orderById = new Map();
-  /** @type {Map<string, string[]>} */
-  const parentsById = new Map();
-  /** @type {Map<string, string[]>} */
-  const childrenById = new Map();
-  /** @type {Map<string, number>} */
-  const outDegree = new Map(); // number of children not yet emitted
+export function buildUnifiedGraph(commits, releaseData, filter = 'all') {
+  const inputCommits = Array.isArray(commits) ? commits : [];
+  const nodes = Array.isArray(releaseData?.nodes) ? releaseData.nodes : [];
 
-  nodes.forEach((n, idx) => {
-    orderById.set(n.id, idx);
-    parentsById.set(n.id, []);
-    childrenById.set(n.id, []);
-    outDegree.set(n.id, 0);
-  });
+  /** @type {Map<string, string>} */
+  const idToSha = new Map();
+  /** @type {Map<string, Array<{ tag: string, tagOid?: string }>>} */
+  const tagsBySha = new Map();
 
-  for (const e of ancestryEdges) {
-    if (!parentsById.has(e.to) || !childrenById.has(e.from)) continue;
-    parentsById.get(e.to).push(e.from);
-    childrenById.get(e.from).push(e.to);
-    outDegree.set(e.from, (outDegree.get(e.from) ?? 0) + 1);
+  for (const n of nodes) {
+    if (!n || typeof n.id !== 'string' || typeof n.sha !== 'string') continue;
+    idToSha.set(n.id, n.sha);
+    let list = tagsBySha.get(n.sha);
+    if (!list) {
+      list = [];
+      tagsBySha.set(n.sha, list);
+    }
+    const entry = { tag: n.tag };
+    if (n.tagOid !== undefined) entry.tagOid = n.tagOid;
+    list.push(entry);
   }
 
-  // Children first: nodes with outDegree === 0 are ready.
-  const ready = nodes
-    .filter((n) => (outDegree.get(n.id) ?? 0) === 0)
-    .map((n) => n.id);
-  const sortReady = () => ready.sort((a, b) => (orderById.get(b) ?? 0) - (orderById.get(a) ?? 0));
-  sortReady();
+  if (filter === 'releases') {
+    if (!releaseData) {
+      return {
+        commits: [],
+        tagsBySha,
+        reuseEdges: [],
+        diagnostics: [],
+      };
+    }
 
-  /** @type {Array<{ sha: string, parents: string[] }>} */
-  const result = [];
-  const emitted = new Set();
-  while (ready.length > 0) {
-    const id = ready.shift();
-    if (emitted.has(id)) continue;
-    emitted.add(id);
-    const parents = [...(parentsById.get(id) ?? [])].sort(
-      (a, b) => (orderById.get(a) ?? 0) - (orderById.get(b) ?? 0),
-    );
-    result.push({ sha: id, parents });
-    for (const p of parents) {
-      const nextDeg = (outDegree.get(p) ?? 0) - 1;
-      outDegree.set(p, nextDeg);
-      if (nextDeg <= 0 && !emitted.has(p)) {
-        ready.push(p);
+    const visibleCommits = [];
+    const visibleShas = new Set();
+    /** @type {Map<string, string[]>} */
+    const parentsBySha = new Map();
+
+    for (const c of inputCommits) {
+      if (tagsBySha.has(c.sha)) {
+        visibleShas.add(c.sha);
+        parentsBySha.set(c.sha, []);
+        visibleCommits.push(c);
       }
     }
-    sortReady();
-  }
 
-  // Fallback for any disconnected/cyclic nodes
-  for (const n of nodes) {
-    if (!emitted.has(n.id)) {
-      result.push({ sha: n.id, parents: parentsById.get(n.id) ?? [] });
+    for (const e of releaseData.ancestryEdges ?? []) {
+      const fromSha = idToSha.get(e.from);
+      const toSha = idToSha.get(e.to);
+      if (!fromSha || !toSha) continue;
+      if (!visibleShas.has(fromSha) || !visibleShas.has(toSha)) continue;
+      if (fromSha === toSha) continue;
+      const plist = parentsBySha.get(toSha);
+      if (plist && !plist.includes(fromSha)) {
+        plist.push(fromSha);
+      }
     }
+
+    const outCommits = visibleCommits.map((c) => ({
+      ...c,
+      parents: [...(parentsBySha.get(c.sha) ?? [])],
+    }));
+
+    /** @type {Map<string, { from: string, to: string, items: Array<any>, seenItems: Set<string> }>} */
+    const mergedEdges = new Map();
+    for (const e of releaseData.reuseEdges ?? []) {
+      const fromSha = idToSha.get(e.from);
+      const toSha = idToSha.get(e.to);
+      if (!fromSha || !toSha) continue;
+      if (!visibleShas.has(fromSha) || !visibleShas.has(toSha)) continue;
+      if (fromSha === toSha) continue;
+      const key = `${fromSha}\0${toSha}`;
+      let merged = mergedEdges.get(key);
+      if (!merged) {
+        merged = { from: fromSha, to: toSha, items: [], seenItems: new Set() };
+        mergedEdges.set(key, merged);
+      }
+      for (const it of e.items ?? []) {
+        const itemKey = `${it.ownerSha ?? ''}\0${it.target ?? ''}`;
+        if (!merged.seenItems.has(itemKey)) {
+          merged.seenItems.add(itemKey);
+          merged.items.push({ ...it });
+        }
+      }
+    }
+
+    const reuseEdges = Array.from(mergedEdges.values()).map(({ from, to, items }) => ({
+      from,
+      to,
+      items,
+    }));
+
+    const diagnostics = Array.isArray(releaseData.diagnostics)
+      ? releaseData.diagnostics.map((d) => ({ ...d }))
+      : [];
+
+    return {
+      commits: outCommits,
+      tagsBySha,
+      reuseEdges,
+      diagnostics,
+    };
   }
 
-  return result;
+  // 'all' mode
+  const outCommits = inputCommits.map((c) => ({
+    ...c,
+    parents: Array.isArray(c.parents) ? [...c.parents] : [],
+  }));
+
+  const rawReuseEdges = Array.isArray(releaseData?.snapshotReuse?.edges)
+    ? releaseData.snapshotReuse.edges
+    : [];
+  const reuseEdges = rawReuseEdges.map((e) => ({
+    ...e,
+    ...(Array.isArray(e.items) ? { items: e.items.map((it) => ({ ...it })) } : {}),
+  }));
+
+  const diagnostics = Array.isArray(releaseData?.snapshotReuse?.diagnostics)
+    ? releaseData.snapshotReuse.diagnostics.map((d) => ({ ...d }))
+    : [];
+
+  return {
+    commits: outCommits,
+    tagsBySha,
+    reuseEdges,
+    diagnostics,
+  };
+}
+
+/**
+ * Pure helper to determine effective graph view state.
+ *
+ * @param {{ filter: 'all' | 'releases', releaseStatus: 'idle' | 'loading' | 'loaded' | 'error', releaseCount: number, visibleShas: Set<string> | string[], selectedSha: string }} input
+ */
+export function resolveGraphView({
+  filter,
+  releaseStatus,
+  releaseCount,
+  visibleShas,
+  selectedSha,
+}) {
+  const tagsEnabled = releaseStatus === 'loaded';
+  const effectiveFilter = filter === 'releases' && releaseStatus === 'loaded' ? 'releases' : 'all';
+  const shaSet = visibleShas instanceof Set ? visibleShas : new Set(visibleShas ?? []);
+  const selectionHidden = Boolean(
+    effectiveFilter === 'releases' && selectedSha && !shaSet.has(selectedSha),
+  );
+  const showRetry = releaseStatus === 'error';
+  const showEmptyReleases = effectiveFilter === 'releases' && releaseCount === 0;
+  return {
+    effectiveFilter,
+    selectionHidden,
+    tagsEnabled,
+    showRetry,
+    showEmptyReleases,
+  };
 }

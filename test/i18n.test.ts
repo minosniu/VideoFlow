@@ -118,4 +118,26 @@ describe('i18n module', () => {
       assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['en-US'], k), `missing en-US: ${k}`);
     }
   });
+
+  it('v0.5.17: includes unified graph keys in zh-CN and en-US', async () => {
+    const { MESSAGES, t } = await loadI18n();
+    const required = [
+      'graph.filter.releases',
+      'graph.filter.all',
+      'graph.legendTag',
+      'graph.selectionHidden',
+      'graph.showSelection',
+      'graph.tagOidMissing',
+      'graph.tagDisabled',
+      'graph.releasesLoading',
+      'graph.releasesEmpty',
+      'graph.releasesFailed',
+      'graph.retry',
+    ];
+    for (const k of required) {
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['zh-CN'], k), `missing zh-CN: ${k}`);
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['en-US'], k), `missing en-US: ${k}`);
+    }
+    assert.match(t('graph.selectionHidden', { sha: 'abc1234' }, 'en-US'), /abc1234/);
+  });
 });

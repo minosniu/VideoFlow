@@ -37,3 +37,38 @@ export function pickBranchRef(refs) {
   }
   return null;
 }
+
+export function createGraphClickController(opts = {}) {
+  const rowDetector = createDoubleClickDetector(opts);
+  const tagDetector = createDoubleClickDetector(opts);
+  return {
+    rowHit(sha) {
+      return rowDetector.hit(sha);
+    },
+    tagHit(key) {
+      return tagDetector.hit(key);
+    },
+    reset() {
+      rowDetector.reset();
+      tagDetector.reset();
+    },
+  };
+}
+
+export function tagClickKey(sha, tag, tagOid) {
+  return `${sha ?? ''}\0${tag ?? ''}\0${tagOid ?? ''}`;
+}
+
+export function resolveTagCheckout({ sha, tag, tagOid }) {
+  if (!tagOid) {
+    return { ok: false, reason: 'TAG_OID_MISSING' };
+  }
+  return {
+    ok: true,
+    payload: {
+      sha,
+      ref: tag,
+      expectedTagOid: tagOid,
+    },
+  };
+}

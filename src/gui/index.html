@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.16</title>
+  <title>VideoFlow v0.5.17</title>
   <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
-    <div><strong>VideoFlow v0.5.16</strong> <span id="header-ref" class="muted mono"></span></div>
+    <div><strong>VideoFlow v0.5.17</strong> <span id="header-ref" class="muted mono"></span></div>
     <div style="display:flex;align-items:center;gap:10px;">
       <div id="status-msg" class="muted"></div>
       <button id="btn-lang" type="button">EN</button>
@@ -17,20 +17,23 @@
   <main>
     <section id="col-graph">
       <h2 data-i18n="col.commits">提交</h2>
-      <div class="view-toggle">
-        <button id="btn-view-commits" class="active" data-i18n="view.commits">提交图</button>
-        <button id="btn-view-releases" data-i18n="view.releases">发布关系图</button>
+      <div id="graph-filter" role="radiogroup">
+        <button id="btn-filter-releases" type="button" data-filter="releases" aria-pressed="false" data-i18n="graph.filter.releases">仅发布</button>
+        <button id="btn-filter-all" type="button" data-filter="all" aria-pressed="true" data-i18n="graph.filter.all">全部提交</button>
       </div>
       <div style="margin:6px 0 4px;">
         <button id="btn-release" type="button" data-i18n="release.button">发布版本</button>
       </div>
       <div id="release-banner"></div>
+      <div id="release-load-status" aria-live="polite"></div>
+      <div id="graph-hidden-selection" style="display:none;"></div>
       <div id="mainline-hint" data-i18n="graph.mainlineHint">主线未确认</div>
       <div id="reconcile-banner"></div>
       <div id="graph-list"></div>
       <div id="graph-legend">
         <span data-i18n="graph.legendAncestry">── git 祖先</span>
         <span data-i18n="graph.legendReuse">╌╌ LFS 素材复用</span>
+        <span class="tag-pill" aria-disabled="true" data-i18n="graph.legendTag">标签胶囊</span>
       </div>
       <details id="diag-details" style="display:none;">
         <summary id="diag-summary">诊断 (0)</summary>
@@ -108,8 +111,18 @@
   <script type="module">
     import * as api from '/gui/api-client.js';
     import { createCartState } from '/gui/cart-state.js';
-    import { createDoubleClickDetector, pickBranchRef } from '/gui/checkout-state.js';
-    import { layoutGraph, layoutReuseCorridor, releaseGraphToSnapshots } from '/gui/graph-layout.js';
+    import {
+      createGraphClickController,
+      pickBranchRef,
+      resolveTagCheckout,
+      tagClickKey,
+    } from '/gui/checkout-state.js';
+    import {
+      buildUnifiedGraph,
+      layoutGraph,
+      layoutReuseCorridor,
+      resolveGraphView,
+    } from '/gui/graph-layout.js';
     import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState } from '/gui/preview-state.js';
     import { initReleaseModal } from '/gui/release-modal.js';
@@ -139,7 +152,10 @@
     const PENDING_KEY = 'vf_pending_save_v059';
     const cart = createCartState();
     const preview = createPreviewState();
-    const dblClick = createDoubleClickDetector({ windowMs: 400 });
+    const graphClick = createGraphClickController({ windowMs: 400 });
+    let graphSeq = 0;
+    let assetSeq = 0;
+    let hasInitialLoad = false;
 
     let toastTimer = null;
     function showToast(message, kind = 'ok') {
@@ -163,7 +179,8 @@
       selectedSha: '',
       currentPlan: null,
       currentRequestId: '',
-      graphMode: 'commits',
+      graphFilter: 'all',
+      releaseStatus: 'idle',
       releaseData: null,
     };
 
@@ -358,9 +375,14 @@
       if (currentCorridor.paths && currentCorridor.paths.length > 0) {
         const gReuse = document.createElementNS(svgNS, 'g');
         gReuse.setAttribute('class', 'reuse-edges');
+        const reuseEdgeByKey = new Map();
+        for (const e of currentReuseEdges) {
+          const k = `${e.from}->${e.to}${e.dangling ? ':dangling' : ''}`;
+          reuseEdgeByKey.set(k, e);
+        }
         for (let i = 0; i < currentCorridor.paths.length; i++) {
           const p = currentCorridor.paths[i];
-          const edge = currentReuseEdges[i];
+          const edge = reuseEdgeByKey.get(p.edgeKey);
           const xCorridor = Math.max(6, (p.corridorLane + 0.5) * GRAPH_LANE_W);
           const yTo = yc(p.toRow);
           const toRowObj = rows[p.toRow];
@@ -474,100 +496,175 @@
       }
     }
 
+    function renderReleaseLoadStatus(view) {
+      const box = $('release-load-status');
+      if (!box) return;
+      box.innerHTML = '';
+      if (state.releaseStatus === 'loading') {
+        box.append(el('span', { class: 'muted' }, t('graph.releasesLoading')));
+      } else if (view.showRetry) {
+        const retryBtn = el('button', {
+          type: 'button',
+          onclick: () => { void refreshGraph(); },
+        }, t('graph.retry'));
+        box.append(el('span', { class: 'muted', style: 'color:var(--danger);' }, t('graph.releasesFailed')), retryBtn);
+      } else if (view.showEmptyReleases) {
+        box.append(el('span', { class: 'muted' }, t('graph.releasesEmpty')));
+      }
+    }
+
+    function renderHiddenSelectionNotice(view) {
+      const box = $('graph-hidden-selection');
+      if (!box) return;
+      box.innerHTML = '';
+      if (!view.selectionHidden) {
+        box.style.display = 'none';
+        return;
+      }
+      box.style.display = 'flex';
+      const showBtn = el('button', {
+        type: 'button',
+        onclick: () => {
+          state.graphFilter = 'all';
+          graphClick.reset();
+          renderGraph();
+          drawGraphSvg();
+          const selIdx = graphLayoutState?.rows?.findIndex((r) => r.sha === state.selectedSha) ?? -1;
+          if (selIdx !== -1 && graphRowEls[selIdx]) {
+            graphRowEls[selIdx].scrollIntoView({ block: 'nearest' });
+          }
+        },
+      }, t('graph.showSelection'));
+      box.append(
+        el('span', {}, t('graph.selectionHidden', { sha: state.selectedSha.slice(0, 7) })),
+        showBtn,
+      );
+    }
+
     function renderGraph() {
       const wrap = $('graph-list');
       wrap.innerHTML = '';
-      $('btn-view-commits').classList.toggle('active', state.graphMode === 'commits');
-      $('btn-view-releases').classList.toggle('active', state.graphMode === 'releases');
 
-      if (state.graphMode === 'releases' && state.releaseData) {
-        const pseudo = releaseGraphToSnapshots(state.releaseData);
-        graphLayoutState = layoutGraph(pseudo, {});
-        const nodeById = new Map((state.releaseData.nodes || []).map((n) => [n.id, n]));
-        const rowIndexById = new Map(pseudo.map((p, idx) => [p.sha, idx]));
-        currentReuseEdges = state.releaseData.reuseEdges || [];
-        currentCorridor = layoutReuseCorridor(rowIndexById, currentReuseEdges);
-        renderDiagnostics(state.releaseData.diagnostics || []);
-        graphRowEls = [];
-        const hint = $('mainline-hint');
-        if (hint) hint.style.display = 'none';
-        const padLeft = Math.max(currentCorridor.corridorLanes * GRAPH_LANE_W + graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD, 24);
-        for (let i = 0; i < pseudo.length; i++) {
-          const n = nodeById.get(pseudo[i].sha);
-          if (!n) continue;
-          const isSelected = n.sha === state.selectedSha;
-          const isHead = n.sha === state.headSha;
-          const item = el(
-            'div',
-            {
-              class: `snap-row${isSelected ? ' selected' : ''}`,
-              style: `padding-left:${padLeft}px;`,
-              onclick: () => {
-                selectCommit(n.sha);
-                if (dblClick.hit(`tag:${n.tag}`)) {
-                  doCheckout({ sha: n.sha, ref: n.tag, expectedTagOid: n.tagOid });
-                }
-              },
+      const releaseNodes = Array.isArray(state.releaseData?.nodes) ? state.releaseData.nodes : [];
+      const provisionalView = resolveGraphView({
+        filter: state.graphFilter,
+        releaseStatus: state.releaseStatus,
+        releaseCount: releaseNodes.length,
+        visibleShas: [],
+        selectedSha: state.selectedSha,
+      });
+
+      const unified = buildUnifiedGraph(state.snapshots, state.releaseData, provisionalView.effectiveFilter);
+      const visibleShas = new Set(unified.commits.map((c) => c.sha));
+      const view = resolveGraphView({
+        filter: state.graphFilter,
+        releaseStatus: state.releaseStatus,
+        releaseCount: releaseNodes.length,
+        visibleShas,
+        selectedSha: state.selectedSha,
+      });
+
+      const btnReleases = $('btn-filter-releases');
+      const btnAll = $('btn-filter-all');
+      if (btnReleases) btnReleases.setAttribute('aria-pressed', String(view.effectiveFilter === 'releases'));
+      if (btnAll) btnAll.setAttribute('aria-pressed', String(view.effectiveFilter === 'all'));
+
+      renderReleaseLoadStatus(view);
+      renderHiddenSelectionNotice(view);
+
+      graphLayoutState = layoutGraph(unified.commits, { headSha: state.headSha });
+      const rowIndexBySha = new Map(unified.commits.map((c, idx) => [c.sha, idx]));
+      currentReuseEdges = unified.reuseEdges;
+      currentCorridor = layoutReuseCorridor(rowIndexBySha, currentReuseEdges);
+      renderDiagnostics(unified.diagnostics);
+      graphRowEls = [];
+
+      const hint = $('mainline-hint');
+      if (hint) {
+        hint.style.display =
+          view.effectiveFilter === 'all' && !graphLayoutState.mainlineConfirmed ? 'block' : 'none';
+      }
+
+      const padLeft = Math.max(
+        currentCorridor.corridorLanes * GRAPH_LANE_W + graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD,
+        24,
+      );
+
+      for (let i = 0; i < unified.commits.length; i++) {
+        const snap = unified.commits[i];
+        const isSelected = snap.sha === state.selectedSha;
+        const isHead = snap.sha === state.headSha;
+        const tags = unified.tagsBySha.get(snap.sha) || [];
+
+        const tagPillsEl = tags.length > 0
+          ? el(
+              'span',
+              { class: 'tag-pills' },
+              ...tags.map((tg) => {
+                const disabled = !view.tagsEnabled;
+                return el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'tag-pill',
+                    'aria-disabled': String(disabled),
+                    title: disabled ? t('graph.tagDisabled') : tg.tag,
+                    onclick: (ev) => {
+                      ev.stopPropagation();
+                      if (disabled) return;
+                      void selectCommit(snap.sha);
+                      if (graphClick.tagHit(tagClickKey(snap.sha, tg.tag, tg.tagOid))) {
+                        const resolved = resolveTagCheckout({
+                          sha: snap.sha,
+                          tag: tg.tag,
+                          tagOid: tg.tagOid,
+                        });
+                        if (!resolved.ok) {
+                          showToast(t('graph.tagOidMissing'), 'warn');
+                          return;
+                        }
+                        void doCheckout(resolved.payload);
+                      }
+                    },
+                  },
+                  tg.tag,
+                );
+              }),
+            )
+          : null;
+
+        const item = el(
+          'div',
+          {
+            class: `snap-row${isSelected ? ' selected' : ''}`,
+            style: `padding-left:${padLeft}px;`,
+            onclick: () => {
+              void selectCommit(snap.sha);
+              if (graphClick.rowHit(snap.sha)) {
+                const ref = pickBranchRef(snap.refs);
+                void doCheckout({ sha: snap.sha, ...(ref ? { ref } : {}) });
+              }
             },
+          },
+          el(
+            'div',
+            { style: 'min-width:140px;flex:1;' },
             el(
               'div',
-              { style: 'min-width:140px;flex:1;' },
-              el('div', { style: 'display:flex;gap:4px;align-items:center;' },
-                el('strong', {}, n.tag),
-                el('span', { class: 'mono muted' }, n.sha.slice(0, 7)),
-                isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
-              ),
+              { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' },
+              snap.subject || '',
             ),
-          );
-          graphRowEls.push(item);
-          wrap.append(item);
-        }
-      } else {
-        graphLayoutState = layoutGraph(state.snapshots, { headSha: state.headSha });
-        const rowIndexBySha = new Map(state.snapshots.map((s, idx) => [s.sha, idx]));
-        currentReuseEdges = state.releaseData?.snapshotReuse?.edges || [];
-        currentCorridor = layoutReuseCorridor(rowIndexBySha, currentReuseEdges);
-        renderDiagnostics(state.releaseData?.snapshotReuse?.diagnostics || []);
-        graphRowEls = [];
-
-        const hint = $('mainline-hint');
-        if (hint) {
-          hint.style.display = graphLayoutState.mainlineConfirmed ? 'none' : 'block';
-        }
-
-        const padLeft = Math.max(currentCorridor.corridorLanes * GRAPH_LANE_W + graphLayoutState.width * GRAPH_LANE_W + GRAPH_PAD, 24);
-        for (let i = 0; i < state.snapshots.length; i++) {
-          const snap = state.snapshots[i];
-          const isSelected = snap.sha === state.selectedSha;
-          const isHead = snap.sha === state.headSha;
-          const item = el(
-            'div',
-            {
-              class: `snap-row${isSelected ? ' selected' : ''}`,
-              style: `padding-left:${padLeft}px;`,
-              onclick: () => {
-                selectCommit(snap.sha);
-                if (dblClick.hit(snap.sha)) {
-                  const ref = pickBranchRef(snap.refs);
-                  doCheckout({ sha: snap.sha, ...(ref ? { ref } : {}) });
-                }
-              },
-            },
             el(
               'div',
-              { style: 'min-width:140px;flex:1;' },
-              el(
-                'div',
-                { style: 'display:flex;gap:4px;align-items:center;' },
-                el('span', { class: 'mono' }, snap.sha.slice(0, 7)),
-                isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
-              ),
-              el('div', { class: 'muted', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, snap.subject),
+              { style: 'display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:2px;' },
+              el('span', { class: 'mono muted', style: 'font-size:11px;' }, snap.sha.slice(0, 7)),
+              isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
+              tagPillsEl,
             ),
-          );
-          graphRowEls.push(item);
-          wrap.append(item);
-        }
+          ),
+        );
+        graphRowEls.push(item);
+        wrap.append(item);
       }
 
       const svgNS = 'http://www.w3.org/2000/svg';
@@ -589,11 +686,13 @@
 
     async function selectCommit(sha) {
       closePopover(false);
+      const seq = ++assetSeq;
       state.selectedSha = sha;
       $('selected-sha').textContent = sha.slice(0, 7);
       updateSelection(sha);
       const res = await api.getShow(sha);
       const data = await res.json();
+      if (seq !== assetSeq) return;
       const wrap = $('assets-wrap');
       wrap.innerHTML = '';
       if (!res.ok) {
@@ -831,10 +930,7 @@
         } else {
           showToast(t('checkout.noop', { sha: shortSha }), 'warn');
         }
-        await loadSnapshots(state.selectedSha);
-        await loadReleases();
-        renderGraph();
-        drawGraphSvg();
+        await refreshGraph({ selectSha: state.selectedSha });
       } catch (err) {
         showToast(String(err), 'error');
       } finally {
@@ -962,26 +1058,56 @@
         showToast(bannerMsg, data.warning ? 'warn' : 'ok');
       }
       state.cartBaseSha = data.sha;
-      await loadSnapshots(data.sha);
+      await refreshGraph({ selectSha: data.sha });
     });
 
-    async function loadSnapshots(selectSha, opts = {}) {
-      const strict = Boolean(opts && opts.strict);
-      const res = await api.getSnapshots();
-      if (strict && !res.ok) {
-        throw new Error(`loadSnapshots failed: ${res.status}`);
+    async function refreshGraph({ selectSha, strict } = {}) {
+      const seq = ++graphSeq;
+      state.releaseStatus = 'loading';
+      const [snapRes, relRes] = await Promise.allSettled([
+        api.getSnapshots(),
+        api.getReleaseGraph(),
+      ]);
+      if (seq !== graphSeq) return { stale: true };
+
+      let snapshotsOk = false;
+      if (snapRes.status === 'fulfilled' && snapRes.value.ok) {
+        const data = await snapRes.value.json();
+        if (seq !== graphSeq) return { stale: true };
+        state.workspaceId = data.workspaceId;
+        state.repo = data.repo || '';
+        state.headSha = data.headSha || data.baseSha;
+        state.headRef = data.headRef || null;
+        if (!state.cartBaseSha && state.headSha) state.cartBaseSha = state.headSha;
+        state.snapshots = data.snapshots || [];
+        renderHeadStatus();
+        snapshotsOk = true;
+      } else if (!strict) {
+        showToast('Failed to load snapshots', 'error');
       }
-      const data = await res.json();
-      state.workspaceId = data.workspaceId;
-      state.repo = data.repo || '';
-      state.headSha = data.headSha || data.baseSha;
-      state.headRef = data.headRef || null;
-      if (!state.cartBaseSha && state.headSha) state.cartBaseSha = state.headSha;
-      state.snapshots = data.snapshots || [];
-      renderHeadStatus();
-      const target = selectSha || state.selectedSha || state.headSha;
+
+      let releasesOk = false;
+      if (relRes.status === 'fulfilled' && relRes.value.ok) {
+        const relData = await relRes.value.json();
+        if (seq !== graphSeq) return { stale: true };
+        state.releaseData = relData;
+        state.releaseStatus = 'loaded';
+        releasesOk = true;
+      } else {
+        state.releaseData = null;
+        state.releaseStatus = 'error';
+      }
+
+      const isInitial = !hasInitialLoad;
+      hasInitialLoad = true;
       renderGraph();
-      if (target) await selectCommit(target);
+      drawGraphSvg();
+
+      const target = selectSha || (isInitial ? (state.selectedSha || state.headSha) : '');
+      if (target && (selectSha || isInitial)) {
+        await selectCommit(target);
+      }
+      return { snapshotsOk, releasesOk };
     }
 
     async function reconcilePending() {
@@ -1008,21 +1134,6 @@
       }
     }
 
-    async function loadReleases(opts = {}) {
-      const strict = Boolean(opts && opts.strict);
-      try {
-        const res = await api.getReleaseGraph();
-        if (res.ok) {
-          state.releaseData = await res.json();
-        } else if (strict) {
-          throw new Error(`loadReleases failed: ${res.status}`);
-        }
-      } catch (err) {
-        if (strict) throw err;
-        state.releaseData = null;
-      }
-    }
-
     initReleaseModal({
       $,
       el,
@@ -1035,23 +1146,21 @@
         releaseData: state.releaseData,
         workspaceId: state.workspaceId,
       }),
-      loadSnapshots,
-      loadReleases,
+      refreshGraph,
       renderGraph,
       drawGraphSvg,
     });
 
-    $('btn-view-commits').addEventListener('click', () => {
-      state.graphMode = 'commits';
-      renderGraph();
-      drawGraphSvg();
-    });
-    $('btn-view-releases').addEventListener('click', async () => {
-      state.graphMode = 'releases';
-      if (!state.releaseData) await loadReleases();
-      renderGraph();
-      drawGraphSvg();
-    });
+    for (const btn of document.querySelectorAll('#graph-filter button[data-filter]')) {
+      btn.addEventListener('click', () => {
+        const nextFilter = btn.getAttribute('data-filter');
+        if (nextFilter !== 'all' && nextFilter !== 'releases') return;
+        state.graphFilter = nextFilter;
+        graphClick.reset();
+        renderGraph();
+        drawGraphSvg();
+      });
+    }
 
     $('btn-lang').addEventListener('click', () => {
       currentLang = langStore.set(nextLang(currentLang));
@@ -1063,10 +1172,7 @@
     });
 
     applyStaticI18n();
-    await loadSnapshots();
-    await loadReleases();
-    renderGraph();
-    drawGraphSvg();
+    await refreshGraph();
     await reconcilePending();
     renderCart();
   </script>

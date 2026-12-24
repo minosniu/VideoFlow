@@ -110,4 +110,95 @@ describe('P1: pure UI state modules and asset kind', () => {
     const html = fs.readFileSync(path.resolve('src/gui/index.html'), 'utf8');
     assert.equal(/<button[^>]*id="[^"]*checkout[^"]*"/i.test(html), false);
   });
+
+  it('v0.5.17 G1-G9: graph click controller, tag checkout resolution, and resolveGraphView', async () => {
+    const {
+      createGraphClickController,
+      tagClickKey,
+      resolveTagCheckout,
+    } = await loadGui('checkout-state.js');
+    const { resolveGraphView } = await loadGui('graph-layout.js');
+
+    let now = 1000;
+    const ctrl = createGraphClickController({ windowMs: 400, now: () => now });
+
+    // G1: rowHit then tagHit on same SHA inside window -> neither fires
+    assert.equal(ctrl.rowHit('sha1'), false);
+    now = 1100;
+    assert.equal(ctrl.tagHit(tagClickKey('sha1', 'v1', 'oid1')), false);
+
+    // G2: tagHit x2 with same key -> true exactly once
+    now = 1200;
+    assert.equal(ctrl.tagHit(tagClickKey('sha1', 'v1', 'oid1')), true);
+    now = 1250;
+    assert.equal(ctrl.tagHit(tagClickKey('sha1', 'v1', 'oid1')), false);
+
+    // G3: different tagOid with same tag -> no double-click
+    now = 2000;
+    assert.equal(ctrl.tagHit(tagClickKey('sha1', 'v1', 'oidA')), false);
+    now = 2100;
+    assert.equal(ctrl.tagHit(tagClickKey('sha1', 'v1', 'oidB')), false);
+
+    // G4: reset() clears both detectors
+    now = 3000;
+    assert.equal(ctrl.rowHit('sha1'), false);
+    assert.equal(ctrl.tagHit(tagClickKey('sha1', 'v1', 'oid1')), false);
+    ctrl.reset();
+    now = 3100;
+    assert.equal(ctrl.rowHit('sha1'), false);
+    assert.equal(ctrl.tagHit(tagClickKey('sha1', 'v1', 'oid1')), false);
+
+    // G5: resolveTagCheckout without tagOid -> TAG_OID_MISSING
+    assert.deepEqual(resolveTagCheckout({ sha: 's1', tag: 'v1', tagOid: '' }), {
+      ok: false,
+      reason: 'TAG_OID_MISSING',
+    });
+    assert.deepEqual(resolveTagCheckout({ sha: 's1', tag: 'v1', tagOid: 'oid1' }), {
+      ok: true,
+      payload: { sha: 's1', ref: 'v1', expectedTagOid: 'oid1' },
+    });
+
+    // G6: hidden selected SHA in Releases Only
+    const g6 = resolveGraphView({
+      filter: 'releases',
+      releaseStatus: 'loaded',
+      releaseCount: 1,
+      visibleShas: new Set(['s1']),
+      selectedSha: 's2',
+    });
+    assert.equal(g6.selectionHidden, true);
+    assert.equal(g6.effectiveFilter, 'releases');
+
+    // G7: releaseStatus error + filter releases -> fallback to all, retry shown, tags disabled
+    const g7 = resolveGraphView({
+      filter: 'releases',
+      releaseStatus: 'error',
+      releaseCount: 0,
+      visibleShas: new Set(),
+      selectedSha: 's1',
+    });
+    assert.equal(g7.effectiveFilter, 'all');
+    assert.equal(g7.showRetry, true);
+    assert.equal(g7.tagsEnabled, false);
+
+    // G8: loading -> tags disabled
+    const g8 = resolveGraphView({
+      filter: 'releases',
+      releaseStatus: 'loading',
+      releaseCount: 0,
+      visibleShas: new Set(),
+      selectedSha: 's1',
+    });
+    assert.equal(g8.tagsEnabled, false);
+
+    // G9: loaded with 0 releases -> showEmptyReleases true
+    const g9 = resolveGraphView({
+      filter: 'releases',
+      releaseStatus: 'loaded',
+      releaseCount: 0,
+      visibleShas: new Set(),
+      selectedSha: 's1',
+    });
+    assert.equal(g9.showEmptyReleases, true);
+  });
 });
