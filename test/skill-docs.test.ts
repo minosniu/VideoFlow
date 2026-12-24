@@ -56,6 +56,7 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
       'skills/videoflow/SKILL.md',
       'skills/videoflow/references/api-walkthrough.md',
       'skills/videoflow/references/publish-and-recovery.md',
+      'skills/videoflow/references/multica-setup.md',
     ];
     for (const f of refFiles) {
       const text = fs.readFileSync(f, 'utf8');
@@ -63,6 +64,17 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
       for (const route of routes) {
         assert.ok(serverSrc.includes(route), `Route ${route} in ${f} not found in src/service/server.ts`);
       }
+    }
+
+    const cliHelp = execFileSync(process.execPath, [path.resolve('dist/cli.js'), '--help'], {
+      encoding: 'utf8',
+    });
+    for (const flag of ['--public-origin', '--read-only', '--expect-head', '--expect-ref']) {
+      assert.ok(cliHelp.includes(flag), `CLI --help missing documented flag: ${flag}`);
+      assert.ok(skill.includes(flag), `SKILL.md missing flag: ${flag}`);
+    }
+    for (const route of ['/api/revision', '/api/auth/login']) {
+      assert.ok(serverSrc.includes(route), `server.ts missing route: ${route}`);
     }
   });
 

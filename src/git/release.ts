@@ -493,10 +493,15 @@ export async function createReleaseTag(
           allowFail: true,
         });
         if (createRes.status !== 0) {
-          const stderr = createRes.stderr ?? '';
-          if (stderr.includes('already exists')) {
+          const checkRef = runGit(['rev-parse', '--verify', '--quiet', `refs/tags/${req.tag}`], {
+            cwd: repoDir,
+            env,
+            allowFail: true,
+          });
+          if (checkRef.status === 0) {
             throw new ReleaseError('TAG_EXISTS', `Tag already exists: ${req.tag}`);
           }
+          const stderr = createRes.stderr ?? '';
           throw new ReleaseError('RELEASE_FAILED', stderr.trim() || `Failed to create tag ${req.tag}`);
         }
 
@@ -511,6 +516,14 @@ export async function createReleaseTag(
       } catch (err) {
         if (err instanceof ReleaseError) throw err;
         if (err instanceof GitError) {
+          const checkRef = runGit(['rev-parse', '--verify', '--quiet', `refs/tags/${req.tag}`], {
+            cwd: repoDir,
+            env,
+            allowFail: true,
+          });
+          if (checkRef.status === 0) {
+            throw new ReleaseError('TAG_EXISTS', `Tag already exists: ${req.tag}`);
+          }
           throw new ReleaseError('RELEASE_FAILED', err.message);
         }
         throw err;

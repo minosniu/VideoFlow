@@ -33,6 +33,14 @@ export function mimeFromPath(filePath: string): string {
   return MIME_BY_EXT[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
 }
 
+export function assetKindFromPath(filePath: string): 'image' | 'video' | 'audio' | 'other' {
+  const mime = mimeFromPath(filePath);
+  if (mime.startsWith('image/')) return 'image';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  return 'other';
+}
+
 export function parseByteRange(header: string | undefined, size: number): ByteRangeResult {
   if (header === undefined || header.trim() === '') return { kind: 'full' };
   const match = /^bytes\s*=\s*(.+)$/i.exec(header.trim());

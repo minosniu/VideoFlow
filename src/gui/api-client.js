@@ -10,6 +10,10 @@ export function getSnapshots() {
   return fetch('/api/snapshots');
 }
 
+export function getRevision() {
+  return fetch('/api/revision');
+}
+
 export function getShow(sha) {
   return fetch(`/api/show?sha=${encodeURIComponent(sha)}`);
 }

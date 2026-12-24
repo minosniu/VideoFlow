@@ -1,84 +1,38 @@
-# API Walkthrough (v0.5.10)
+# VideoFlow API Walkthrough (v0.5.18)
 
-本文件给出从检索到试剪保存与发布的完整调用示例。所有写入操作前均须重新核对仓库路径、分支、预期 `HEAD` 与目标路径。
-
-## 1. 启动或复用 `vf serve`
+## 1. 依赖预检（Preflight）
 
 ```bash
-vf serve --repo <repo-dir> --port 0
-# 记录返回的 URL，例如 http://127.0.0.1:43210
+node -v && git --version && git lfs version && vf --version
+git status -sb && git rev-parse HEAD
 ```
 
-## 2. 只读检索
+每次写入前重新核对当前分支、预期 `HEAD` 与目标路径。
 
-```bash
-# 2.1 获取提交列表与 workspaceId / headSha / headRef
-curl -s http://127.0.0.1:43210/api/snapshots
+## 2. 只读检索与修订轮询
 
-# 2.2 查看指定提交（完整 SHA）下的 LFS 素材
-curl -s "http://127.0.0.1:43210/api/show?sha=<full-sha>"
+- `GET /api/revision` — 返回 `{ revision, headSha, headRef, workspaceId, readOnly }`（最多 3 次 git 调用，已排除 `refs/stash` 与 `refs/multica/*`）。
+- `GET /api/snapshots` — 获取提交图、`headSha`、`headRef`、`workspaceId` 与 `readOnly`。
+- `GET /api/show?sha=<fullSha>` — 获取该提交下由 `filter=lfs` 判定的素材列表。
+- `GET /api/media?sha=<fullSha>&path=<p>&oid=<oid>` — 读取本地 LFS 对象字节（支持 `Range`；返回 `X-Content-Type-Options: nosniff`、`Content-Security-Policy: sandbox`；非音视频/图片返回 `Content-Disposition: attachment`）。
+- `GET /api/graph/releases` — 读取发布标签祖先图与复用关系。
+- `GET /api/release/preview?sha=<fullSha>` — 只读预览发布变更统计与未物化 LFS 对象。
 
-# 2.3 读取 LFS 媒体字节（必须携带完整 SHA 与 OID）
-curl -sS "http://127.0.0.1:43210/api/media?sha=<full-sha>&path=<url-encoded-path>&oid=<oid>" -o /dev/null
-```
+## 3. 登录鉴权（启用 `VF_ACCESS_TOKEN` 时）
 
-规则：
-- 若 `/api/media` 返回缺失或 OID 不一致，立即停止，禁止用工作区同名文件替代。
-- 若同一 OID 在多个提交出现，去重但保留全部来源提交记录。
-- 若不同提交有同名但不同 OID 的素材，在汇报与目标路径中编号区分。
+- `POST /api/auth/login` — 同源请求，请求体 `{ "token": "<VF_ACCESS_TOKEN>" }`；成功设置 `vf_auth_<port>` `HttpOnly; SameSite=Lax; Path=/` Cookie（`https:` origin 追加 `Secure`）。
+- 也可使用请求头 `Authorization: Bearer <token>`。
 
-## 3. 构造保存计划（同源要求）
+## 4. 计划、应用与防漂移保存
 
-`server.ts` 强制校验同源请求头：`Host` 与 `Origin` 必须匹配 `http://127.0.0.1:<port>`，且 `Content-Type: application/json`。
+- `POST /api/save/plan` — 同源请求（`Content-Type: application/json`），请求体仅包含 `workspaceId` 与 `items`。
+- `POST /api/cart/preview` / `POST /api/cart/apply` / `POST /api/cart/release-applied` — 购物车预览、应用与解除旧锁定。
+- `GET /api/save/status?requestId=<uuid>` — 对账未决保存请求。
+- `vf save --repo <dir> --plan <file.json> --json` — 按保存计划提交快照。
+- `vf save --repo <dir> --paths <paths...> --expect-head <sha> --expect-ref <HEAD|refs/heads/...> --message <msg> --json` — 防止并发下 `HEAD` 漂移（不匹配返回退出码 `30` / `BASE_CHANGED`）。
 
-```bash
-curl -sS -X POST "http://127.0.0.1:43210/api/save/plan" \
-  -H "Origin: http://127.0.0.1:43210" \
-  -H "Content-Type: application/json" \
-  -d @skills/videoflow/examples/save-plan-request.json
-```
+## 5. 发布与深链接交付
 
-注意：`/api/save/plan` 仅接受 `workspaceId` 和 `items` 两个键；**不要**把 `message` 或 `requestId` 传给 `/api/save/plan`。响应体本身即为 `plan`（含 `planHash`）。
-
-## 4. 提交计划快照（`--plan`）
-
-将计划文件写为恰好包含 `requestId`、`message`、`planHash`、`plan` 四个键的 JSON（参考 `examples/save-commit-request.json`），然后执行：
-
-```bash
-vf save --repo <repo-dir> --plan ./save-commit-request.json --json
-```
-
-或通过 HTTP（同源）：
-
-```bash
-curl -sS -X POST "http://127.0.0.1:43210/api/save/commit" \
-  -H "Origin: http://127.0.0.1:43210" \
-  -H "Content-Type: application/json" \
-  -d @./save-commit-request.json
-```
-
-查询提交状态（仅适用于 `--plan`）：
-
-```bash
-curl -s "http://127.0.0.1:43210/api/save/status?requestId=<uuid>"
-# 状态值：committed | not_committed | unknown
-```
-
-## 5. 试剪导出并保存（`--paths`）
-
-完成 OpenMontage 编辑与导出后，仅保存本轮改动路径：
-
-```bash
-vf save --repo <repo-dir> --paths <path1> <path2> --message "cut: <summary>" --json
-```
-
-注意：`--paths` 模式**不**提供 `/api/save/status` 状态查询。
-
-## 6. 原生发布标签（仅在用户明确批准后）
-
-```bash
-git -C <repo-dir> check-ref-format "refs/tags/V6"
-git -C <repo-dir> tag -a "V6" "<approved-full-sha>" -F ./tag-msg.txt
-git -C <repo-dir> cat-file -t "refs/tags/V6"   # 必须输出 tag
-git -C <repo-dir> rev-parse "V6^{commit}"      # 必须等于 <approved-full-sha>
-```
+- `POST /api/release` 或 `vf release --repo <dir> --sha <fullSha> --tag <tag> [-m <msg>] --json` 创建本地附注标签。
+- 深链接格式：`<preview-url>/?sha=<fullSha>&filter=all`（`filter` 仅支持 `all` 或 `releases`）。
+- 审片交付必须同时附带 **720p proxy MP4 附件** 与无令牌深链接。

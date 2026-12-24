@@ -18,6 +18,8 @@ export interface SaveOptions extends SaveCheckOptions {
   message: string;
   paths: string[];
   env?: NodeJS.ProcessEnv;
+  expectHead?: string;
+  expectRef?: string;
 }
 
 export interface SaveResult {
@@ -29,7 +31,7 @@ export interface SaveResult {
   detachedFrom?: string;
   targets?: string[];
   replayed?: boolean;
-  warning?: 'INDEX_SYNC_FAILED' | 'WORKTREE_SYNC_FAILED' | 'HEAD_ATTACH_FAILED';
+  warning?: 'INDEX_SYNC_FAILED' | 'WORKTREE_SYNC_FAILED' | 'HEAD_ATTACH_FAILED' | 'SOURCE_PIN_FAILED';
   hint?: string;
 }
 
@@ -216,6 +218,28 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
   }
 
   return withWriteLock(repoDir, async () => {
+    if (opts.expectHead !== undefined) {
+      const actualHead = getHeadShaNullable(repoDir, opts.env);
+      if (actualHead !== opts.expectHead) {
+        throw new VideoFlowError(
+          `BASE_CHANGED: expected HEAD ${opts.expectHead}, got ${actualHead ?? 'unborn'}`,
+          EXIT_CODE.CONFLICT,
+          'BASE_CHANGED',
+        );
+      }
+    }
+    if (opts.expectRef !== undefined) {
+      const actualRef = headRef(repoDir, opts.env);
+      const expectedRef = opts.expectRef === 'HEAD' ? null : opts.expectRef;
+      if (actualRef !== expectedRef) {
+        throw new VideoFlowError(
+          `BASE_CHANGED: expected ref ${opts.expectRef}, got ${actualRef ?? 'HEAD'}`,
+          EXIT_CODE.CONFLICT,
+          'BASE_CHANGED',
+        );
+      }
+    }
+
     checkReceiptsAndBudget(repoDir, opts);
 
     const stagedRes = runGit(['diff', '--cached', '--name-only', '--', ...normalizedPaths], {
@@ -440,27 +464,40 @@ function pinUntaggedSourceShas(
   repoDir: string,
   sourceShas: Iterable<string>,
   env?: NodeJS.ProcessEnv,
-): void {
+): string[] {
   const distinct = [...new Set(sourceShas)];
-  if (distinct.length === 0) return;
+  const failed: string[] = [];
+  if (distinct.length === 0) return failed;
 
   for (const sha of distinct) {
-    const refName = `refs/videoflow/sources/${sha}`;
-    const existing = runGit(['rev-parse', '--verify', refName], {
-      cwd: repoDir,
-      env,
-      allowFail: true,
-    });
-    if (existing.status === 0) continue;
+    try {
+      const refName = `refs/videoflow/sources/${sha}`;
+      const existing = runGit(['rev-parse', '--verify', refName], {
+        cwd: repoDir,
+        env,
+        allowFail: true,
+      });
+      if (existing.status === 0) continue;
 
-    const containing = runGit(
-      ['for-each-ref', '--contains', sha, '--format=%(refname)', 'refs/tags', 'refs/heads'],
-      { cwd: repoDir, env },
-    ).stdout.trim();
-    if (containing.length > 0) continue;
+      const containingRes = runGit(
+        ['for-each-ref', '--contains', sha, '--format=%(refname)', 'refs/tags', 'refs/heads'],
+        { cwd: repoDir, env, allowFail: true },
+      );
+      if (containingRes.status !== 0) {
+        failed.push(sha);
+        continue;
+      }
+      if (containingRes.stdout.trim().length > 0) continue;
 
-    runGit(['update-ref', refName, sha], { cwd: repoDir, env });
+      const upd = runGit(['update-ref', refName, sha], { cwd: repoDir, env, allowFail: true });
+      if (upd.status !== 0) {
+        failed.push(sha);
+      }
+    } catch {
+      failed.push(sha);
+    }
   }
+  return failed;
 }
 
 export async function saveCartPlan(
@@ -811,11 +848,20 @@ export async function saveCartPlan(
       writeJournal(repoDir, { ...journal, state: 'committed' }, opts.env);
 
       // 8d. Pin untagged source SHAs
-      pinUntaggedSourceShas(
+      const failedPins = pinUntaggedSourceShas(
         repoDir,
         manifest.items.map((i) => i.sourceSha),
         opts.env,
       );
+      if (failedPins.length > 0) {
+        const pinCmd = `Run: ${failedPins.map((s) => `git update-ref refs/videoflow/sources/${s} ${s}`).join(' && ')}`;
+        if (!warning) {
+          warning = 'SOURCE_PIN_FAILED';
+          hint = pinCmd;
+        } else {
+          hint = hint ? `${hint}; ${pinCmd}` : pinCmd;
+        }
+      }
 
       // 8e. Sync .videoflow/sources.json into the working tree so checkout sees a clean tree
       const manifestAbs = path.join(repoDir, SOURCES_MANIFEST_PATH);
