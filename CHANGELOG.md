@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.18
+
+- **Stage 0 (Same-origin & Host check)**: Allow `localhost:<port>` alongside `127.0.0.1:<port>` with per-server `allowed` map; enforce `403 FORBIDDEN_HOST` on all routes and read origin checks on all `GET /api/*` routes. Verified E1 against the real Multica daemon (`env start` -> `http://localhost:<port>` -> `200`).
+- **Stage 1 (Remote preview & read-only)**: Added repeatable `--public-origin <https://host>`, `VF_ACCESS_TOKEN` startup guards (`AUTH_REQUIRED` / `INVALID_TOKEN`, deleted from `process.env` immediately), inline login page & `POST /api/auth/login` (HMAC cookie + `Secure` for https), `--read-only` write guard (`403 READ_ONLY_MODE`), and `/api/media` security headers (`X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, `attachment` for `other`).
+- **Stage 2 (Ref exclusions, revision & GUI modules)**: Added shared `ref-scope.ts` excluding `refs/stash` and `refs/multica/*` before `--all`; added `GET /api/revision` and `readOnly` in `/api/snapshots`; added `revision-sync.js`, `deep-link.js`, `readonly-view.js`, and matching `zh-CN`/`en-US` i18n keys.
+- **Stage 3 (Lock, drift guards, tag re-check & skill)**: Rewrote `src/git/lock.ts` with `${pid}\n${ownerId}\n` ownership and `.reap` sentinel; added `--expect-head` / `--expect-ref` to `vf save --paths`; switched `createReleaseTag` failure handling to ref re-check; isolated `pinUntaggedSourceShas` failures as `SOURCE_PIN_FAILED`; added `skills` to `package.json` `files` and updated `skills/videoflow/SKILL.md` to v0.5.18.
+
 ## 0.5.17
 
 - **P1 (Unified data layer)**: Added pure `buildUnifiedGraph(commits, releaseData, filter)` and `resolveGraphView(...)` in `src/gui/graph-layout.js`, removed `releaseGraphToSnapshots()`, and preserved all tag/reuse/diagnostic invariants (including `AMBIGUOUS_SOURCE_TAG`).
