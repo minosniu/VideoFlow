@@ -140,4 +140,18 @@ describe('i18n module', () => {
     }
     assert.match(t('graph.selectionHidden', { sha: 'abc1234' }, 'en-US'), /abc1234/);
   });
+
+  it('v0.5.19: includes graph.empty and graph.unbornHead in zh-CN and en-US', async () => {
+    const { MESSAGES, t } = await loadI18n();
+    for (const k of ['graph.empty', 'graph.unbornHead']) {
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['zh-CN'], k), `missing zh-CN: ${k}`);
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['en-US'], k), `missing en-US: ${k}`);
+      assert.notEqual(t(k, {}, 'zh-CN'), k);
+      assert.notEqual(t(k, {}, 'en-US'), k);
+    }
+    assert.equal(t('graph.empty', {}, 'zh-CN'), '暂无提交，等待首次制作');
+    assert.equal(t('graph.empty', {}, 'en-US'), 'No commits yet. Waiting for the first production cut.');
+    assert.equal(t('graph.unbornHead', {}, 'zh-CN'), '未提交');
+    assert.equal(t('graph.unbornHead', {}, 'en-US'), 'unborn');
+  });
 });
