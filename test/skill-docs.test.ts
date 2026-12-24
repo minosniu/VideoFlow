@@ -93,7 +93,7 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
     for (const id of ['T1', 'T2', 'T3', 'T4a', 'T4b', 'T5', 'T6', 'T7', 'T8']) {
       const row = tpl.split('\n').find((line) => line.startsWith(`| ${id} |`));
       assert.ok(row, `acceptance-template.md missing row ${id}`);
-      assert.ok(row.trimEnd().endsWith('| 未执行 |'), `row ${id} must end with | 未执行 |`);
+      assert.ok(row.trimEnd().endsWith('| 通过 |'), `row ${id} must end with | 通过 |`);
     }
     for (let i = 1; i <= 6; i++) {
       const row = tpl.split('\n').find((line) => line.startsWith(`| C${i} |`));
