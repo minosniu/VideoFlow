@@ -67,7 +67,7 @@ vf release --repo <dir> --sha <full-sha> --tag <tag> [-m|--message <msg>] [--jso
 
 - **Read-only browsing & lookup:** `vf serve`, `GET /api/snapshots`, `GET /api/show`, `GET /api/media` (never modifies workspace or HEAD).
 - **Cut & save:** `vf save --paths` and `vf save --plan` (plus `/api/save/plan`, `/api/save/commit`, `/api/save/status` for `--plan`). Does not create release tags.
-- **Publish:** `vf release` or the GUI Release dialog on an explicitly approved cut commit only (local annotated tag, no extra commit, no force overwrite, no push/upload). Native `git tag -a` remains documented as a fallback. See [skills/videoflow/SKILL.md](skills/videoflow/SKILL.md) for the full agent workflow, recovery rules, and scope rules.
+- **Publish:** `vf release` or the GUI Release dialog on an explicitly approved cut commit only (local annotated tag, no extra commit, no force overwrite, no push/upload). See [skills/videoflow/SKILL.md](skills/videoflow/SKILL.md) for the full agent workflow, recovery rules, and scope rules.
 
 ## API
 

@@ -1,11 +1,13 @@
 ---
 name: videoflow
-description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.19）。
+description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.20）。
 ---
 
-# VideoFlow Skill (v0.5.19)
+# VideoFlow Skill (v0.5.20)
 
-本 Skill 使用 VideoFlow 现有命令集（`vf serve`、`vf save`、`vf releases`、`vf release`），原生 `git tag -a` 作为兜底。
+本 Skill 使用 VideoFlow 现有命令集（`vf serve`、`vf save`、`vf releases`、`vf release`）。若 `vf release` 不可用，立即停止并汇报。
+
+触发词：开新片、换风格试剪、对比找回、混编回灌、查版本血缘。
 
 ## 权限边界（Scopes）
 
@@ -13,7 +15,7 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 |---|---|---|
 | “找给我看” / “帮我找回上一版素材” | 只读查询 `/api/snapshots`、`/api/show`、`/api/media` | 不调用 `/api/save/plan`、不执行 `vf save`、不修改工作区 |
 | “用 B 做一版” / “混用几次提交” / “只换旁白，另存试剪” | 生成保存计划、提交试剪快照、调用 `vf save --paths` | 不自动打发布标签，不覆盖未授权路径 |
-| “批准试剪 2 发布为 V6” | 执行 `vf release --repo <dir> --sha <full-sha> --tag V6 [-m <msg>] --json` 创建本地附注标签（退出码 4/30/27/1；Ctrl-C 后须先核验再重试）；`git tag -a` 作兜底 | 不更改其他标签，不强制覆盖，不 push/上传 |
+| “批准试剪 2 发布为 V6” | 执行 `vf release --repo <dir> --sha <full-sha> --tag V6 [-m <msg>] --json` 创建本地附注标签（退出码 4/30/27/1；Ctrl-C 后须先核验再重试）；不可用时停止并汇报 | 不更改其他标签，不强制覆盖，不 push/上传 |
 | “继续” | 继续当前已授权步骤 | 不扩大权限范围，不自动从“试剪”升级到“发布” |
 
 ## 标准工作流
@@ -50,6 +52,7 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 - [publish-and-recovery.md](references/publish-and-recovery.md) — 6 个关键节点记录模板、发布步骤与异常处理表
 - [multica-setup.md](references/multica-setup.md) — Multica Agent 部署与依赖清单
 - [openmontage-cold-start.md](references/openmontage-cold-start.md) — OpenMontage 冷启动 S0→S5 制作规范
+- [prompt-routing.md](references/prompt-routing.md) — P1–P8 自然语言意图路由、防漂移检查与反例禁令
 - [acceptance-template.md](references/acceptance-template.md) — §8.2 验收记录模板
 
 ## v0.5.11 Sources Manifest & Release Graph
