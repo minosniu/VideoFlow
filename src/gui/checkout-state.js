@@ -32,7 +32,7 @@ export function pickBranchRef(refs) {
     if (r.startsWith('HEAD -> ')) {
       r = r.slice('HEAD -> '.length).trim();
     }
-    if (!r || r === 'HEAD' || r.startsWith('tag: ')) continue;
+    if (!r || r === 'HEAD' || r.startsWith('tag: ') || r.startsWith('refs/')) continue;
     return r;
   }
   return null;

@@ -1,5 +1,6 @@
 import { EXIT_CODE, VideoFlowError } from '../errors.js';
 import { gitStdout, runGit } from './exec.js';
+import { EXCLUDED_REF_ARGS } from './ref-scope.js';
 import { lfsAttr, parseLfsPointer } from './lfs.js';
 import { readBlobsBatch } from './snapshots.js';
 
@@ -274,7 +275,7 @@ function collectOwnedManifests(
   diagnostics: Diagnostic[],
 ): OwnedManifest[] {
   const logOut = runGit(
-    ['log', '--all', '--full-history', '--reverse', '--topo-order', '--format=%H %P', '--', SOURCES_MANIFEST_PATH],
+    ['log', ...EXCLUDED_REF_ARGS, '--all', '--full-history', '--reverse', '--topo-order', '--format=%H %P', '--', SOURCES_MANIFEST_PATH],
     { cwd: ctx.repoDir, env: ctx.env, allowFail: true },
   ).stdout;
 

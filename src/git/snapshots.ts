@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { gitStdout, runGit } from './exec.js';
+import { EXCLUDED_REF_ARGS } from './ref-scope.js';
 import { lfsAttr, lfsObjectPath, parseLfsPointer } from './lfs.js';
 import { mimeFromPath } from '../gui/range.js';
 
@@ -58,7 +59,7 @@ export interface SnapshotAssetsResult {
 
 export function listSnapshots(repoDir: string, env?: NodeJS.ProcessEnv): SnapshotGraph {
   const format = '%H%x00%P%x00%s%x00%cI%x00%D';
-  const res = runGit(['log', '--all', '--topo-order', `--format=${format}`], {
+  const res = runGit(['log', ...EXCLUDED_REF_ARGS, '--all', '--topo-order', `--format=${format}`], {
     cwd: repoDir,
     env,
   });

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -27,6 +28,8 @@ import {
 } from '../git/release.js';
 import { checkObject, lfsObjectPath } from '../git/lfs.js';
 import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
+import { runGit } from '../git/exec.js';
+import { isExcludedRef } from '../git/ref-scope.js';
 import { headRef, headSha, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
 import { assetKindFromPath, mimeFromPath, parseByteRange } from '../gui/range.js';
 import {
@@ -62,6 +65,9 @@ const GUI_JS_ALLOWLIST = new Set([
   'api-client.js',
   'release-state.js',
   'release-modal.js',
+  'revision-sync.js',
+  'deep-link.js',
+  'readonly-view.js',
 ]);
 const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 
@@ -189,6 +195,7 @@ export async function startServer(
   }
   const accessToken = options.accessToken;
   const readOnly = Boolean(options.readOnly);
+  const cachedWorkspaceId = computeWorkspaceId(repoDir, options.env);
   let listenPort = options.port ?? 0;
 
   const server = http.createServer(async (req, res) => {
@@ -329,13 +336,52 @@ export async function startServer(
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/revision') {
+        const revHeadRes = runGit(['rev-parse', '--verify', 'HEAD'], {
+          cwd: repoDir,
+          env: options.env,
+          allowFail: true,
+        });
+        const revHead = revHeadRes.status === 0 ? revHeadRes.stdout.trim() || null : null;
+        const symRefRes = runGit(['symbolic-ref', '-q', 'HEAD'], {
+          cwd: repoDir,
+          env: options.env,
+          allowFail: true,
+        });
+        const revHeadRef = symRefRes.status === 0 ? symRefRes.stdout.trim() || null : null;
+        const refsRes = runGit(['for-each-ref', '--format=%(refname) %(objectname)'], {
+          cwd: repoDir,
+          env: options.env,
+        });
+        const refs: string[] = [];
+        for (const line of refsRes.stdout.split(/\r?\n/)) {
+          if (!line) continue;
+          const sp = line.indexOf(' ');
+          const refname = sp === -1 ? line : line.slice(0, sp);
+          if (isExcludedRef(refname)) continue;
+          refs.push(line);
+        }
+        const revision = crypto
+          .createHash('sha256')
+          .update(JSON.stringify({ headSha: revHead, headRef: revHeadRef, refs }))
+          .digest('hex');
+        sendJson(res, 200, {
+          revision,
+          headSha: revHead,
+          headRef: revHeadRef,
+          workspaceId: cachedWorkspaceId,
+          readOnly,
+        });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/snapshots') {
         const graph = listSnapshots(repoDir, options.env);
-        const workspaceId = computeWorkspaceId(repoDir, options.env);
+        const workspaceId = cachedWorkspaceId;
         const sha = headSha(repoDir, options.env);
         const ref = headRef(repoDir, options.env);
         const repo = fs.realpathSync(repoDir);
-        sendJson(res, 200, { workspaceId, baseSha: sha, headSha: sha, headRef: ref, repo, ...graph });
+        sendJson(res, 200, { workspaceId, baseSha: sha, headSha: sha, headRef: ref, repo, readOnly, ...graph });
         return;
       }
 

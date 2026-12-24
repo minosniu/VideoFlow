@@ -581,4 +581,36 @@ describe('P4: CLI and server', () => {
       fs.rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it('/api/revision excludes refs/stash and multi-level refs/multica/* and changes on new tag', async () => {
+    const repo = makeTempRepo();
+    const srv = await startServer(repo, { port: 0, readOnly: true });
+    try {
+      const snapsRes = await fetch(`${srv.url}/api/snapshots`);
+      const snaps = (await snapsRes.json()) as { readOnly: boolean; baseSha: string };
+      assert.equal(snaps.readOnly, true);
+
+      const r1Res = await fetch(`${srv.url}/api/revision`);
+      assert.equal(r1Res.status, 200);
+      const r1 = (await r1Res.json()) as { revision: string; headSha: string; readOnly: boolean };
+      assert.equal(r1.readOnly, true);
+      assert.equal(r1.headSha, snaps.baseSha);
+
+      // Adding refs/stash and multi-level refs/multica/* must NOT change revision
+      git(repo, ['update-ref', 'refs/stash', snaps.baseSha]);
+      git(repo, ['update-ref', 'refs/multica/local-state/agent/a/b', snaps.baseSha]);
+      const r2Res = await fetch(`${srv.url}/api/revision`);
+      const r2 = (await r2Res.json()) as { revision: string };
+      assert.equal(r2.revision, r1.revision);
+
+      // Adding a real tag MUST change revision
+      git(repo, ['tag', '-a', 'v1.0.0', '-m', 'release', snaps.baseSha]);
+      const r3Res = await fetch(`${srv.url}/api/revision`);
+      const r3 = (await r3Res.json()) as { revision: string };
+      assert.notEqual(r3.revision, r1.revision);
+    } finally {
+      await srv.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });
