@@ -8,12 +8,18 @@
 </head>
 <body>
   <header>
-    <div><strong>VideoFlow v0.5.18</strong> <span id="header-ref" class="muted mono"></span></div>
+    <div>
+      <strong>VideoFlow v0.5.18</strong>
+      <span id="header-ref" class="muted mono"></span>
+      <span id="readonly-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="readonly.badge">只读审片</span>
+    </div>
     <div style="display:flex;align-items:center;gap:10px;">
       <div id="status-msg" class="muted"></div>
+      <button id="btn-refresh" type="button" data-i18n="toolbar.refresh">刷新</button>
       <button id="btn-lang" type="button">EN</button>
     </div>
   </header>
+  <div id="revision-banner" aria-live="polite"></div>
   <main>
     <section id="col-graph">
       <h2 data-i18n="col.commits">提交</h2>
@@ -117,6 +123,9 @@
       resolveTagCheckout,
       tagClickKey,
     } from '/gui/checkout-state.js';
+    import { buildDeepLinkSearch, parseDeepLink, resolveInitialSelection } from '/gui/deep-link.js';
+    import { canCheckout, cartButtonState, releaseModalView } from '/gui/readonly-view.js';
+    import { createRevisionPoller } from '/gui/revision-sync.js';
     import {
       buildUnifiedGraph,
       layoutGraph,
@@ -761,12 +770,13 @@
       const items = cart.items();
       const checked = cart.checkedItems();
       const hasMissing = checked.some((i) => i.localAvailable === false);
+      const btns = cartButtonState({ checkedCount: checked.length, hasMissing, readOnly: state.readOnly });
       $('cart-count').textContent = String(items.length);
       const saveBtn = $('btn-save');
       saveBtn.textContent = `Save (${checked.length})`;
-      saveBtn.disabled = checked.length === 0 || hasMissing;
-      saveBtn.title = hasMissing ? 'Checked item is missing its local LFS object' : '';
-      $('btn-apply').disabled = checked.length === 0;
+      saveBtn.disabled = btns.saveDisabled || hasMissing;
+      saveBtn.title = state.readOnly ? t('readonly.blocked') : (hasMissing ? 'Checked item is missing its local LFS object' : '');
+      $('btn-apply').disabled = btns.applyDisabled;
 
       const list = $('cart-list');
       list.innerHTML = '';
@@ -913,6 +923,10 @@
     }
 
     async function doCheckout(payload) {
+      if (!canCheckout(state.readOnly)) {
+        showToast(t('readonly.blocked'), 'warn');
+        return;
+      }
       if (state.checkoutInFlight) return;
       state.checkoutInFlight = true;
       try {
@@ -1061,14 +1075,93 @@
       await refreshGraph({ selectSha: data.sha });
     });
 
+    let baselineRevision = null;
+    const initialDeepLink = parseDeepLink(window.location.search);
+    if (initialDeepLink.filter) {
+      state.graphFilter = initialDeepLink.filter;
+    }
+
+    function showRevisionBanner(kind) {
+      const wrap = $('revision-banner');
+      if (!wrap) return;
+      wrap.innerHTML = '';
+      if (!kind) return;
+      if (kind === 'reauth') {
+        const link = el('a', { href: '/', target: '_blank', rel: 'noopener', style: 'margin-left:8px;' }, t('sync.refreshNow'));
+        wrap.append(el('div', { class: 'banner error' }, t('sync.reauth'), link));
+        return;
+      }
+      const btn = el('button', {
+        type: 'button',
+        style: 'margin-left:8px;',
+        onclick: () => { void refreshGraph(); },
+      }, t('sync.refreshNow'));
+      wrap.append(el('div', { class: 'banner warn' }, t('sync.changed'), btn));
+    }
+
+    function applyReadOnlyUi() {
+      const roBadge = $('readonly-badge');
+      if (roBadge) roBadge.style.display = state.readOnly ? 'inline-block' : 'none';
+      const view = releaseModalView(state.readOnly);
+      const relBtn = $('btn-release');
+      if (relBtn) relBtn.textContent = t(view.buttonKey);
+      const relTag = $('release-tag');
+      const relMsg = $('release-message');
+      const relConfirm = $('release-confirm');
+      if (relTag && relTag.parentElement) relTag.parentElement.style.display = view.showInputs ? 'block' : 'none';
+      if (relMsg && relMsg.parentElement) relMsg.parentElement.style.display = view.showInputs ? 'block' : 'none';
+      if (relConfirm) {
+        relConfirm.style.display = view.showConfirm ? '' : 'none';
+        if (state.readOnly) relConfirm.disabled = true;
+      }
+    }
+
+    const revisionPoller = createRevisionPoller({
+      intervalMs: 5000,
+      getBaseline: () => baselineRevision,
+      getRevision: () => api.getRevision(),
+      onChanged: () => showRevisionBanner('changed'),
+      onUnauthorized: () => showRevisionBanner('reauth'),
+    });
+
     async function refreshGraph({ selectSha, strict } = {}) {
       const seq = ++graphSeq;
       state.releaseStatus = 'loading';
+
+      let revOk = false;
+      let revValue = null;
+      try {
+        const revRes = await api.getRevision();
+        if (revRes.status === 401) {
+          revisionPoller.stop();
+          showRevisionBanner('reauth');
+          return { snapshotsOk: false, releasesOk: false, unauthorized: true };
+        }
+        if (revRes.ok) {
+          const revData = await revRes.json();
+          if (revData && typeof revData.revision === 'string') {
+            revValue = revData.revision;
+            revOk = true;
+          }
+        }
+      } catch {
+        revOk = false;
+      }
+
       const [snapRes, relRes] = await Promise.allSettled([
         api.getSnapshots(),
         api.getReleaseGraph(),
       ]);
       if (seq !== graphSeq) return { stale: true };
+
+      if (
+        (snapRes.status === 'fulfilled' && snapRes.value.status === 401) ||
+        (relRes.status === 'fulfilled' && relRes.value.status === 401)
+      ) {
+        revisionPoller.stop();
+        showRevisionBanner('reauth');
+        return { snapshotsOk: false, releasesOk: false, unauthorized: true };
+      }
 
       let snapshotsOk = false;
       if (snapRes.status === 'fulfilled' && snapRes.value.ok) {
@@ -1078,9 +1171,12 @@
         state.repo = data.repo || '';
         state.headSha = data.headSha || data.baseSha;
         state.headRef = data.headRef || null;
+        state.readOnly = Boolean(data.readOnly);
         if (!state.cartBaseSha && state.headSha) state.cartBaseSha = state.headSha;
         state.snapshots = data.snapshots || [];
         renderHeadStatus();
+        applyReadOnlyUi();
+        renderCart();
         snapshotsOk = true;
       } else if (!strict) {
         showToast('Failed to load snapshots', 'error');
@@ -1098,12 +1194,27 @@
         state.releaseStatus = 'error';
       }
 
+      if (revOk && snapshotsOk && releasesOk && seq === graphSeq) {
+        baselineRevision = revValue;
+        showRevisionBanner(null);
+        if (revisionPoller.isStoppedForAuth()) {
+          revisionPoller.resumeAfterAuth();
+        }
+      }
+
       const isInitial = !hasInitialLoad;
       hasInitialLoad = true;
       renderGraph();
       drawGraphSvg();
 
-      const target = selectSha || (isInitial ? (state.selectedSha || state.headSha) : '');
+      let target = selectSha || '';
+      if (!target && isInitial) {
+        const resolved = resolveInitialSelection(initialDeepLink, state.snapshots, state.headSha);
+        if (resolved.warning) {
+          showToast(t(resolved.warning), 'warn');
+        }
+        target = resolved.sha || state.selectedSha || state.headSha || '';
+      }
       if (target && (selectSha || isInitial)) {
         await selectCommit(target);
       }
@@ -1156,15 +1267,25 @@
         const nextFilter = btn.getAttribute('data-filter');
         if (nextFilter !== 'all' && nextFilter !== 'releases') return;
         state.graphFilter = nextFilter;
+        window.history.replaceState(null, '', `${window.location.pathname}${buildDeepLinkSearch({ sha: state.selectedSha, filter: state.graphFilter })}`);
         graphClick.reset();
         renderGraph();
         drawGraphSvg();
       });
     }
 
+    $('btn-refresh').addEventListener('click', () => {
+      void refreshGraph();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      revisionPoller.onVisibilityChange();
+    });
+
     $('btn-lang').addEventListener('click', () => {
       currentLang = langStore.set(nextLang(currentLang));
       applyStaticI18n();
+      applyReadOnlyUi();
       renderHeadStatus();
       renderGraph();
       drawGraphSvg();
@@ -1175,6 +1296,7 @@
     await refreshGraph();
     await reconcilePending();
     renderCart();
+    revisionPoller.start();
   </script>
 </body>
 </html>

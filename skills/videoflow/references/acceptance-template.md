@@ -2,6 +2,17 @@
 
 > 说明：未在真实 Multica 环境（配置了本 Skill、`vf`、Git LFS 与 OpenMontage）执行的条目，必须如实标记为 **未执行**，不得标记为“通过”。
 
+## v0.5.18 真实环境验收表（E1–E6）
+
+| 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
+|---|---|---|---|---|---|
+| E1 | Multica daemon `env start` 启动 `videoflow` 并同源 `GET`/`POST` | 真实 Multica daemon（临时以 `node <abs>/VideoFlow/dist/cli.js` 替代 PATH `vf`） | `url` 为 `http://localhost:<port>`，`GET /api/graph/releases` 与 `POST /api/cart/preview` 均返回 `200`，`env stop` 停止 | `url: http://localhost:41000`，GET `200`，POST `200`，stop `stopped` | 通过（脱敏实测） |
+| E2 | 公网 HTTPS 反代（`--public-origin` + `VF_ACCESS_TOKEN` + `--read-only`） | 真实公网 HTTPS 域名/反代 | 未登录 `401` 登录页，登录后下发 `Secure` Cookie，写接口返回 `403 READ_ONLY_MODE` | — | 未执行 |
+| E3 | GUI 5 秒修订轮询与更新横幅 | 真实 Multica 浏览器 | 新提交/标签后弹出 `sync.changed` 横幅，点击「立即刷新」保留购物车 | — | 未执行 |
+| E4 | GUI 登录态过期 `401` 提示与不丢失购物车 | 真实 Multica 浏览器 | 停止轮询并显示 `sync.reauth` 横幅，不自动刷新页面 | — | 未执行 |
+| E5 | 深链接 `/?sha=<fullSha>&filter=all` 点击跳转 | 真实 Multica 人工点击 | 自动选中目标提交并居中滚动 | — | 未执行 |
+| E6 | 并发 `refs/multica/*` 写入不污染提交图与 `/api/revision` | 真实 Multica daemon | `revision` 不变，提交图与复用关系无噪音 | — | 未执行 |
+
 ## 真实 Multica 验收表（§8.2 完整 10 项）
 
 | 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
