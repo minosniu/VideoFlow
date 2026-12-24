@@ -44,19 +44,27 @@ export async function hashFile(filePath: string): Promise<{ oid: string; size: n
   return { oid: hash.digest('hex'), size };
 }
 
-export function lfsObjectPath(repoDir: string, oid: string, env?: NodeJS.ProcessEnv): string {
+export function resolveGitCommonDir(repoDir: string, env?: NodeJS.ProcessEnv): string {
   const common = runGit(['rev-parse', '--git-common-dir'], {
     cwd: repoDir,
     env,
     allowFail: true,
   });
   const rawDir = common.status === 0 ? common.stdout.trim() : '';
-  const gitCommonDir =
-    rawDir === ''
-      ? path.join(repoDir, '.git')
-      : path.isAbsolute(rawDir)
-        ? rawDir
-        : path.resolve(repoDir, rawDir);
+  return rawDir === ''
+    ? path.join(repoDir, '.git')
+    : path.isAbsolute(rawDir)
+      ? rawDir
+      : path.resolve(repoDir, rawDir);
+}
+
+export function lfsObjectPath(
+  repoDir: string,
+  oid: string,
+  env?: NodeJS.ProcessEnv,
+  commonDir?: string,
+): string {
+  const gitCommonDir = commonDir ?? resolveGitCommonDir(repoDir, env);
   return path.join(gitCommonDir, 'lfs', 'objects', oid.slice(0, 2), oid.slice(2, 4), oid);
 }
 
@@ -67,8 +75,9 @@ export async function checkObject(
   oid: string,
   expectedSize: number,
   env?: NodeJS.ProcessEnv,
+  commonDir?: string,
 ): Promise<ObjectStatus> {
-  const objPath = lfsObjectPath(repoDir, oid, env);
+  const objPath = lfsObjectPath(repoDir, oid, env, commonDir);
   let stat: fs.Stats;
   try {
     stat = fs.lstatSync(objPath);

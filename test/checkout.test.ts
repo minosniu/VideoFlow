@@ -282,4 +282,30 @@ describe('POST /api/checkout and releases tagOid', () => {
       repo.cleanup();
     }
   });
+
+  it('S1: validates tag ref with refs/tags/<ref> and branch ref with --branch', async () => {
+    const repo = makeTempRepo();
+    try {
+      // Tag path uses refs/tags/<ref> (HEAD is rejected by --branch but checked as refs/tags/HEAD)
+      await assert.rejects(
+        () => checkoutCommit(repo.dir, { sha: repo.sha1, ref: 'HEAD' }),
+        (err: unknown) => err instanceof CheckoutError && err.code === 'INVALID_REQUEST' && err.httpStatus === 400,
+      );
+      // With expectedTagOid, invalid tag ref still throws INVALID_REQUEST
+      await assert.rejects(
+        () => checkoutCommit(repo.dir, { sha: repo.sha1, ref: 'bad..tag', expectedTagOid: repo.tagOid }),
+        (err: unknown) => err instanceof CheckoutError && err.code === 'INVALID_REQUEST' && err.httpStatus === 400,
+      );
+      // Valid tag ref passes check-ref-format refs/tags/<ref>
+      const res = await checkoutCommit(repo.dir, {
+        sha: repo.sha1,
+        ref: 'v1',
+        expectedTagOid: repo.tagOid,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.detached, true);
+    } finally {
+      repo.cleanup();
+    }
+  });
 });

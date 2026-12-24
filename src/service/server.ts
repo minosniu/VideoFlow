@@ -26,11 +26,17 @@ import {
   ReleasePreviewError,
   validateReleaseRequest,
 } from '../git/release.js';
-import { checkObject, lfsObjectPath } from '../git/lfs.js';
+import { checkObject, lfsObjectPath, resolveGitCommonDir } from '../git/lfs.js';
 import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
 import { runGit } from '../git/exec.js';
 import { isExcludedRef } from '../git/ref-scope.js';
-import { headRef, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
+import {
+  headRef,
+  listSnapshots,
+  readSingleLfsAsset,
+  readSnapshotAssets,
+  resolveCommit,
+} from '../git/snapshots.js';
 import { assetKindFromPath, mimeFromPath, parseByteRange } from '../gui/range.js';
 import {
   cookieName,
@@ -178,6 +184,38 @@ function readJsonBody(req: http.IncomingMessage, limit: number): Promise<unknown
   });
 }
 
+export interface BoundedSet {
+  has: (key: string) => boolean;
+  add: (key: string) => void;
+  readonly size: number;
+}
+
+export function createBoundedSet(max = 4096): BoundedSet {
+  const map = new Map<string, true>();
+  return {
+    has(key: string): boolean {
+      if (!map.has(key)) return false;
+      map.delete(key);
+      map.set(key, true);
+      return true;
+    },
+    add(key: string): void {
+      if (map.has(key)) {
+        map.delete(key);
+      } else if (map.size >= max) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) {
+          map.delete(oldest);
+        }
+      }
+      map.set(key, true);
+    },
+    get size(): number {
+      return map.size;
+    },
+  };
+}
+
 export async function startServer(
   repoDir: string,
   options: {
@@ -188,7 +226,14 @@ export async function startServer(
     readOnly?: boolean;
   } = {},
 ): Promise<ServerHandle> {
-  const verifiedOids = new Set<string>();
+  const verifiedOids = createBoundedSet(4096);
+  let cachedCommonDir: string | undefined;
+  const getCommonDir = (): string => {
+    if (cachedCommonDir === undefined) {
+      cachedCommonDir = resolveGitCommonDir(repoDir, options.env);
+    }
+    return cachedCommonDir;
+  };
   const allowed = new Map<string, string>();
   const publicOriginEntries = (options.publicOrigins ?? []).map((o) => parsePublicOrigin(o));
   for (const entry of publicOriginEntries) {
@@ -407,13 +452,19 @@ export async function startServer(
           return;
         }
         const sha = resolveCommit(repoDir, shaParam, options.env);
-        const snap = readSnapshotAssets(repoDir, sha, options.env);
-        const asset = snap.allAssets.find((a) => a.path === relPath && a.oid === oid);
-        if (!asset) {
+        let asset: { oid: string; size: number } | null;
+        try {
+          asset = readSingleLfsAsset(repoDir, sha, relPath, options.env);
+        } catch {
+          sendJson(res, 400, { code: 'INVALID_REQUEST', error: 'Invalid media parameters.', items: [] });
+          return;
+        }
+        if (!asset || asset.oid !== oid) {
           sendJson(res, 404, { code: 'ASSET_NOT_FOUND', error: 'Asset not found in snapshot.', items: [] });
           return;
         }
-        const objPath = lfsObjectPath(repoDir, oid, options.env);
+        const commonDir = getCommonDir();
+        const objPath = lfsObjectPath(repoDir, oid, options.env, commonDir);
         let stat: fs.Stats;
         try {
           stat = fs.lstatSync(objPath);
@@ -426,7 +477,7 @@ export async function startServer(
           return;
         }
         if (!verifiedOids.has(oid)) {
-          const status = await checkObject(repoDir, oid, asset.size, options.env);
+          const status = await checkObject(repoDir, oid, asset.size, options.env, commonDir);
           if (status !== 'ok') {
             sendJson(res, status === 'missing' ? 404 : 409, {
               code: status === 'missing' ? 'OBJECT_MISSING' : 'OBJECT_CORRUPT',
@@ -473,7 +524,20 @@ export async function startServer(
           res.end();
           return;
         }
-        fs.createReadStream(objPath, { start, end }).pipe(res);
+        const stream = fs.createReadStream(objPath, { start, end });
+        stream.on('error', (err) => {
+          if (!res.headersSent) {
+            sendJson(res, 500, { code: 'INTERNAL_ERROR', error: 'Failed to read media object.', items: [relPath] });
+          } else {
+            res.destroy(err);
+          }
+        });
+        res.on('close', () => {
+          if (!res.writableEnded) {
+            stream.destroy();
+          }
+        });
+        stream.pipe(res);
         return;
       }
 

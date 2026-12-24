@@ -146,7 +146,11 @@ export async function checkoutCommit(
   const env = opts.env;
 
   if (req.ref !== undefined) {
-    const checkRef = runGit(['check-ref-format', '--branch', req.ref], {
+    const checkArgs =
+      req.expectedTagOid !== undefined
+        ? ['check-ref-format', `refs/tags/${req.ref}`]
+        : ['check-ref-format', '--branch', req.ref];
+    const checkRef = runGit(checkArgs, {
       cwd: repoDir,
       env,
       allowFail: true,
