@@ -152,6 +152,7 @@ On an empty repo, `/api/snapshots` returns `200` with `headSha: null`; the GUI s
   bash scripts/acceptance/v0519-cold-start-rehearsal.sh --duration 60 --keep
   ```
   Then open the printed repository path with `vf serve --repo <printed-repo> --port 4173` to inspect `V1 → V2 → V3` and the dashed reuse edge `V1 ⇢ V3`.
+- **Acceptance records:** See [skills/videoflow/references/acceptance-template.md](skills/videoflow/references/acceptance-template.md) for the real-environment acceptance tables (including v0.5.20 `T1–T8` results).
 
 ## Attribution / 署名
 
