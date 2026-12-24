@@ -19,13 +19,61 @@
 [environments.videoflow]
 label = "VideoFlow GUI"
 start = "vf serve --repo . --port $MULTICA_PORT"
-ttl = "1h"
+url = "http://localhost:$MULTICA_PORT"
+ttl = "24h"
 ```
 
 - 启动：`multica env start videoflow --output json`
 - 停止：`multica env stop videoflow`
 - Agent 调用：使用 `GET http://localhost:<port>/api/revision` 与 `/api/snapshots`，写请求携带同源 `Origin: http://localhost:<port>` 和 `Content-Type: application/json`。
 - 注意：`http://localhost:<port>` 仅在运行 daemon 的本机可访问；向远端用户交付审片结果时，必须附带 720p proxy MP4 附件。
+
+### 2.1 冷启动仓库初始化（不使用 `vf init`）
+
+VideoFlow 当前 CLI **不存在 `vf init` 子命令**（仅支持 `serve`、`save`、`releases`、`release`）。请使用原生 Git 与 Git LFS 命令完成冷启动初始化：
+
+```bash
+mkdir -p <project-dir> && cd <project-dir>
+git init -b main
+git config user.name "VideoFlow Agent"
+git config user.email "agent@videoflow.local"
+git lfs install --local
+
+cat > .gitattributes <<'EOF'
+*.mp4 filter=lfs diff=lfs merge=lfs -text
+*.mov filter=lfs diff=lfs merge=lfs -text
+*.webm filter=lfs diff=lfs merge=lfs -text
+*.wav filter=lfs diff=lfs merge=lfs -text
+*.mp3 filter=lfs diff=lfs merge=lfs -text
+*.m4a filter=lfs diff=lfs merge=lfs -text
+*.ogg filter=lfs diff=lfs merge=lfs -text
+*.flac filter=lfs diff=lfs merge=lfs -text
+*.png filter=lfs diff=lfs merge=lfs -text
+*.jpg filter=lfs diff=lfs merge=lfs -text
+*.jpeg filter=lfs diff=lfs merge=lfs -text
+*.webp filter=lfs diff=lfs merge=lfs -text
+*.svg filter=lfs diff=lfs merge=lfs -text
+EOF
+
+cat > .gitignore <<'EOF'
+renders/proxy-*.mp4
+.cache/
+tmp/
+*.tmp
+.env
+.env.*
+.DS_Store
+EOF
+
+mkdir -p .multica
+cat > .multica/environments.toml <<'EOF'
+[environments.videoflow]
+label = "VideoFlow GUI"
+start = "vf serve --repo . --port $MULTICA_PORT"
+url = "http://localhost:$MULTICA_PORT"
+ttl = "24h"
+EOF
+```
 
 ## 3. 拓扑 B：公网 HTTPS 反代（只读审片 / 远程访问）
 

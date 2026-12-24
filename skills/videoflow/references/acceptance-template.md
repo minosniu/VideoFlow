@@ -2,6 +2,17 @@
 
 > 说明：未在真实 Multica 环境（配置了本 Skill、`vf`、Git LFS 与 OpenMontage）执行的条目，必须如实标记为 **未执行**，不得标记为“通过”。
 
+## v0.5.19 真实环境验收表（C1–C6）
+
+| 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
+|---|---|---|---|---|---|
+| C1 | 按 §5.2 初始化冷启动仓库（不使用 `vf init`），绑定 `local_directory` 与 `in_place`，执行 `multica env start videoflow` | 真实 Multica 环境 | `GET /api/snapshots` 与 `GET /api/revision` 返回 `200`。GUI 在 `#graph-list` 显示「暂无提交，等待首次制作」，在 `#header-ref` 显示 `main (未提交)`。`#mainline-hint` 隐藏，`#btn-release` 禁用。 | — | 未执行 |
+| C2 | 制作 Agent 调用纪录片管线生成试剪提交 `K1`，并创建发布标签 `V1` | 真实 Multica + OpenMontage | `ffprobe` 核验成片时长 `57–63s`、分辨率 `1920×1080`、比例 `16:9`、含音频流。阶段产物通过原生 `$OPENMONTAGE_DIR/schemas/` 校验。`artifacts/research-sources.json` 含非空 `sources` 数组。Issue 含 720p 代理视频附件与不含令牌的深链接。GUI 显示 `K1` 与 `V1` 标签胶囊。 | — | 未执行 |
+| C3 | 制作 Agent 调用纪录片管线生成方向 B 试剪提交 `K2`（传入 `--repo . --expect-head <K1> --expect-ref refs/heads/main`） | 真实 Multica + OpenMontage | 已打开的 GUI 在下一次 5 秒轮询内（最多约 10 秒）提示更新。刷新后可在提交图切换并预览 `V1` 与 `V2` 的 LFS 素材。 | — | 未执行 |
+| C4 | 导演在 GUI 购物车跨提交勾选 `V1` 与 `V2` 素材（含至少一组同名不同来源素材）并点击 **Save**，生成选材提交 `K3` | 真实 Multica + GUI | 目标路径不覆盖且冲突时生成唯一 `target`。`.videoflow/sources.json` 校验通过：`version === 1`；每条 `items[]` 含 `sourceSha`、`sourcePath`、`oid`、`target`、`kind`、`size`；各 `target` 的 LFS 指针 OID 与 `sourceSha:sourcePath` 一致且 `kind`/`size` 一致；该次 GUI 保存写入当轮变更条目，后续提交不修改该文件则保留其 blob。 | — | 未执行 |
+| C5 | 制作 Agent 读取 `K3` 的 `.videoflow/sources.json`，执行回灌合成生成 `K4`，并创建发布标签 `V3` | 真实 Multica + OpenMontage | `artifacts/edit_decisions.json` 与 `artifacts/asset_manifest.json` 引用的 `target` 与 `K3` 清单一致。按入出点从 `K3` 源素材与成片抽帧，经 `ffmpeg` SSIM 核验 `>= 0.85`。`artifacts/subtitles.srt` 包含精确免责声明文本。`K4` 保留 `K3` 清单 blob，且未修改、未重命名、未删除 `target`。 | — | 未执行 |
+| C6 | 发布关系图验收与两类 HEAD 漂移并发测试（先确认工作区干净） | 真实 Multica + 双终端 | `vf releases --repo . --json` 显示 `V1 --> V2 --> V3` 祖先边与 `V1 -.-> V3` 复用边，且 `diagnostics` 为空数组（`--mermaid` 模式 stderr 无诊断）。(a) 引用漂移：保存 `K2` 前另一终端执行 `git checkout --detach <K1>`，制作 Agent 传入 `--expect-head <K1> --expect-ref refs/heads/main` 时退出码为 `30` 且 stderr 含 `BASE_CHANGED`；(b) 提交漂移：另一终端切换分支或移动 `refs/heads/main`，制作 Agent 传入当前预期 `<Ki>` 时退出码为 `30` 且 stderr 含 `BASE_CHANGED`。结束后恢复 `main`。 | — | 未执行 |
+
 ## v0.5.18 真实环境验收表（E1–E6）
 
 | 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
