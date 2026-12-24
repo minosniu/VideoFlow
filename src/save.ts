@@ -76,7 +76,7 @@ export class PlanChangedError extends VideoFlowError {
   }
 }
 
-function getHeadShaNullable(repoDir: string, env?: NodeJS.ProcessEnv): string | null {
+export function getHeadShaNullable(repoDir: string, env?: NodeJS.ProcessEnv): string | null {
   const res = runGit(['rev-parse', '--verify', 'HEAD'], { cwd: repoDir, env, allowFail: true });
   return res.status === 0 ? res.stdout.trim() : null;
 }

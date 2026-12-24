@@ -8,11 +8,11 @@ const ROOT = process.cwd();
 const CLI = path.join(ROOT, 'dist', 'cli.js');
 
 describe('version consistency', () => {
-  it('package.json, vf --version, --help, and index.html match 0.5.18', () => {
+  it('package.json, vf --version, --help, and index.html match 0.5.19', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
-    assert.equal(pkg.version, '0.5.18');
+    assert.equal(pkg.version, '0.5.19');
 
     const verRes = spawnSync(process.execPath, [CLI, '--version'], { encoding: 'utf8' });
     assert.equal(verRes.status, 0, verRes.stderr);

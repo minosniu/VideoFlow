@@ -30,7 +30,7 @@ import { checkObject, lfsObjectPath } from '../git/lfs.js';
 import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
 import { runGit } from '../git/exec.js';
 import { isExcludedRef } from '../git/ref-scope.js';
-import { headRef, headSha, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
+import { headRef, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
 import { assetKindFromPath, mimeFromPath, parseByteRange } from '../gui/range.js';
 import {
   cookieName,
@@ -41,7 +41,7 @@ import {
   parsePublicOrigin,
   tokenMatches,
 } from './auth.js';
-import { getSaveRequestStatus, PlanChangedError, saveCartPlan } from '../save.js';
+import { getHeadShaNullable, getSaveRequestStatus, PlanChangedError, saveCartPlan } from '../save.js';
 import {
   buildSavePlan,
   MAX_SAVE_BODY_BYTES,
@@ -59,6 +59,7 @@ const GUI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..',
 const GUI_JS_ALLOWLIST = new Set([
   'cart-state.js',
   'graph-layout.js',
+  'graph-state.js',
   'preview-state.js',
   'i18n.js',
   'checkout-state.js',
@@ -378,7 +379,7 @@ export async function startServer(
       if (method === 'GET' && pathname === '/api/snapshots') {
         const graph = listSnapshots(repoDir, options.env);
         const workspaceId = cachedWorkspaceId;
-        const sha = headSha(repoDir, options.env);
+        const sha = getHeadShaNullable(repoDir, options.env);
         const ref = headRef(repoDir, options.env);
         const repo = fs.realpathSync(repoDir);
         sendJson(res, 200, { workspaceId, baseSha: sha, headSha: sha, headRef: ref, repo, readOnly, ...graph });

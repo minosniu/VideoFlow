@@ -1,9 +1,9 @@
 ---
 name: videoflow
-description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.18）。
+description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.19）。
 ---
 
-# VideoFlow Skill (v0.5.18)
+# VideoFlow Skill (v0.5.19)
 
 本 Skill 使用 VideoFlow 现有命令集（`vf serve`、`vf save`、`vf releases`、`vf release`），原生 `git tag -a` 作为兜底。
 
@@ -49,6 +49,7 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 - [api-walkthrough.md](references/api-walkthrough.md) — 完整 HTTP API 与 CLI 调用步骤
 - [publish-and-recovery.md](references/publish-and-recovery.md) — 6 个关键节点记录模板、发布步骤与异常处理表
 - [multica-setup.md](references/multica-setup.md) — Multica Agent 部署与依赖清单
+- [openmontage-cold-start.md](references/openmontage-cold-start.md) — OpenMontage 冷启动 S0→S5 制作规范
 - [acceptance-template.md](references/acceptance-template.md) — §8.2 验收记录模板
 
 ## v0.5.11 Sources Manifest & Release Graph

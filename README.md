@@ -1,4 +1,4 @@
-# VideoFlow v0.5.18
+# VideoFlow v0.5.19
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 
@@ -119,6 +119,39 @@ The left column uses a single unified commit graph with a **Releases Only / All 
 | `UNPUBLISHED_SOURCE` | Valid reuse item whose `sourceSha` has no annotated tag |
 | `AMBIGUOUS_SOURCE_TAG` | Multiple annotated tags share `sourceSha` and no `sourceTag` is set |
 | `TAG_TARGET_MISMATCH` | `sourceTag` does not match the annotated tags on `sourceSha` |
+
+## Multica + OpenMontage + VideoFlow Cold-Start Example
+
+VideoFlow supports starting directly from an empty Git/LFS repository (`local_directory` + `in_place` mode, no `vf init` command).
+
+### 1. Initialize the project directory
+
+```bash
+mkdir -p <project-dir> && cd <project-dir>
+git init -b main
+git lfs install --local
+# Add .gitattributes (filter=lfs for media), .gitignore (renders/proxy-*.mp4, .env*),
+# and .multica/environments.toml with url = "http://localhost:$MULTICA_PORT" and ttl = "24h"
+```
+
+See [skills/videoflow/references/multica-setup.md](skills/videoflow/references/multica-setup.md) (§2.1) for the full template.
+
+### 2. Start the VideoFlow GUI via Multica
+
+```bash
+multica env start videoflow --output json
+```
+
+On an empty repo, `/api/snapshots` returns `200` with `headSha: null`; the GUI shows `暂无提交，等待首次制作`, `main (未提交)`, and disables the **Release** button until the first commit is selected.
+
+### 3. Run the Turn 1–5 workflow (or offline rehearsal)
+
+- **Real Multica + OpenMontage workflow (Turn 1–5):** Follow [docs/guides/multica-openmontage-cold-start.md](docs/guides/multica-openmontage-cold-start.md) to run `S0 → S5` (V1 clinical cut → V2 warm cut → GUI cart cross-commit selection `K3` → V3 hybrid cut → `vf releases` graph verification).
+- **Offline rehearsal (no Multica or OpenMontage required; requires `ffmpeg`/`ffprobe`):**
+  ```bash
+  bash scripts/acceptance/v0519-cold-start-rehearsal.sh --duration 60 --keep
+  ```
+  Then open the printed repository path with `vf serve --repo <printed-repo> --port 4173` to inspect `V1 → V2 → V3` and the dashed reuse edge `V1 ⇢ V3`.
 
 ## Attribution / 署名
 

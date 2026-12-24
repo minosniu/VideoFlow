@@ -201,4 +201,45 @@ describe('P1: pure UI state modules and asset kind', () => {
     });
     assert.equal(g9.showEmptyReleases, true);
   });
+
+  it('v0.5.19: graph-state.js pure helpers handle cold-start and release button states', async () => {
+    const {
+      shouldShowMainlineHint,
+      shouldAutoSelectHead,
+      releaseButtonState,
+      headStatusText,
+    } = await loadGui('graph-state.js');
+
+    assert.equal(shouldShowMainlineHint({ commitCount: 0, effectiveFilter: 'all', mainlineConfirmed: false }), false);
+    assert.equal(shouldShowMainlineHint({ commitCount: 2, effectiveFilter: 'all', mainlineConfirmed: false }), true);
+    assert.equal(shouldShowMainlineHint({ commitCount: 2, effectiveFilter: 'releases', mainlineConfirmed: false }), false);
+    assert.equal(shouldShowMainlineHint({ commitCount: 2, effectiveFilter: 'all', mainlineConfirmed: true }), false);
+
+    assert.equal(shouldAutoSelectHead({ snapshotsLength: 0, selectedSha: '', headSha: 'abc' }), false);
+    assert.equal(shouldAutoSelectHead({ snapshotsLength: 1, selectedSha: 'sel', headSha: 'abc' }), false);
+    assert.equal(shouldAutoSelectHead({ snapshotsLength: 1, selectedSha: '', headSha: null }), false);
+    assert.equal(shouldAutoSelectHead({ snapshotsLength: 1, selectedSha: '', headSha: 'abc' }), true);
+
+    assert.deepEqual(releaseButtonState({ selectedSha: '', readOnly: false }), {
+      disabled: true,
+      labelKey: 'release.button',
+    });
+    assert.deepEqual(releaseButtonState({ selectedSha: '', readOnly: true }), {
+      disabled: true,
+      labelKey: 'release.previewButton',
+    });
+    assert.deepEqual(releaseButtonState({ selectedSha: 'abc', readOnly: false }), {
+      disabled: false,
+      labelKey: 'release.button',
+    });
+    assert.deepEqual(releaseButtonState({ selectedSha: 'abc', readOnly: true }), {
+      disabled: false,
+      labelKey: 'release.previewButton',
+    });
+
+    assert.equal(headStatusText({ shortSha: 'abc1234', branch: 'main', unbornLabel: '未提交' }), 'main@abc1234');
+    assert.equal(headStatusText({ shortSha: 'abc1234', branch: null, unbornLabel: '未提交' }), 'DETACHED@abc1234');
+    assert.equal(headStatusText({ shortSha: '', branch: 'main', unbornLabel: '未提交' }), 'main (未提交)');
+    assert.equal(headStatusText({ shortSha: '', branch: null, unbornLabel: '未提交' }), '');
+  });
 });

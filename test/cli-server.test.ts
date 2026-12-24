@@ -613,4 +613,57 @@ describe('P4: CLI and server', () => {
       fs.rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it('v0.5.19: cold-start /api/snapshots returns 200 with null headSha, detached HEAD returns null headRef, and /gui/graph-state.js serves JS', async () => {
+    const { startServer: startBuiltServer } = (await import(
+      path.resolve('dist/service/server.js')
+    )) as { startServer: typeof startServer };
+    const emptyRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-cold-'));
+    git(emptyRepo, ['init', '-b', 'main']);
+    git(emptyRepo, ['lfs', 'install', '--local']);
+    const srv = await startBuiltServer(emptyRepo, { port: 0 });
+    try {
+      const snapsRes = await fetch(`${srv.url}/api/snapshots`);
+      assert.equal(snapsRes.status, 200);
+      const snaps = (await snapsRes.json()) as {
+        headSha: string | null;
+        baseSha: string | null;
+        headRef: string | null;
+        snapshots: unknown[];
+        edges: unknown[];
+      };
+      const revRes = await fetch(`${srv.url}/api/revision`);
+      assert.equal(revRes.status, 200);
+      const rev = (await revRes.json()) as { headSha: string | null };
+      assert.equal(snaps.headSha, null);
+      assert.equal(snaps.baseSha, null);
+      assert.equal(snaps.headRef, 'refs/heads/main');
+      assert.deepEqual(snaps.snapshots, []);
+      assert.deepEqual(snaps.edges, []);
+      assert.equal(snaps.headSha, rev.headSha);
+
+      const jsRes = await fetch(`${srv.url}/gui/graph-state.js`);
+      assert.equal(jsRes.status, 200);
+      assert.match(jsRes.headers.get('content-type') ?? '', /text\/javascript/);
+    } finally {
+      await srv.close();
+      fs.rmSync(emptyRepo, { recursive: true, force: true });
+    }
+
+    const detachedRepo = makeTempRepo();
+    git(detachedRepo, ['checkout', '--detach']);
+    const srv2 = await startServer(detachedRepo, { port: 0 });
+    try {
+      const snapsRes = await fetch(`${srv2.url}/api/snapshots`);
+      assert.equal(snapsRes.status, 200);
+      const snaps = (await snapsRes.json()) as { headSha: string | null; headRef: string | null };
+      const revRes = await fetch(`${srv2.url}/api/revision`);
+      const rev = (await revRes.json()) as { headSha: string | null };
+      assert.equal(snaps.headRef, null);
+      assert.equal(snaps.headSha, rev.headSha);
+    } finally {
+      await srv2.close();
+      fs.rmSync(detachedRepo, { recursive: true, force: true });
+    }
+  });
 });

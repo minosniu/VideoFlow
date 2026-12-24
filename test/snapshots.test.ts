@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { GitError } from '../src/errors.js';
 import { lfsObjectPath } from '../src/git/lfs.js';
 import { lockFilePath, withWriteLock } from '../src/git/lock.js';
 import { listSnapshots, readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
@@ -115,6 +116,49 @@ describe('P1: git/lfs core and snapshots', () => {
     } finally {
       fs.rmSync(wt, { recursive: true, force: true });
       fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('v0.5.19: listSnapshots handles zero-commit repo, orphan branch, non-git dir, and corrupt HEAD', () => {
+    // 1. Zero-commit repo -> empty snapshots and edges
+    const emptyRepo = makeTempRepo();
+    try {
+      const res = listSnapshots(emptyRepo);
+      assert.deepEqual(res, { snapshots: [], edges: [] });
+    } finally {
+      fs.rmSync(emptyRepo, { recursive: true, force: true });
+    }
+
+    // 2. Repo with commit on main, then checkout --orphan tmp -> still returns main snapshot
+    const orphanRepo = makeTempRepo();
+    try {
+      fs.writeFileSync(path.join(orphanRepo, 'a.txt'), 'hello');
+      git(orphanRepo, ['add', 'a.txt']);
+      git(orphanRepo, ['commit', '-m', 'main-commit']);
+      git(orphanRepo, ['checkout', '--orphan', 'tmp']);
+      const res = listSnapshots(orphanRepo);
+      assert.equal(res.snapshots.length, 1);
+      assert.equal(res.snapshots[0]?.subject, 'main-commit');
+    } finally {
+      fs.rmSync(orphanRepo, { recursive: true, force: true });
+    }
+
+    // 3. Non-git temp dir -> throws GitError (with GIT_CEILING_DIRECTORIES set)
+    const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-nongit-'));
+    try {
+      const env = { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(nonGitDir) };
+      assert.throws(() => listSnapshots(nonGitDir, env), (err: unknown) => err instanceof GitError);
+    } finally {
+      fs.rmSync(nonGitDir, { recursive: true, force: true });
+    }
+
+    // 4. Corrupt .git/HEAD -> throws GitError
+    const corruptRepo = makeTempRepo();
+    try {
+      fs.writeFileSync(path.join(corruptRepo, '.git', 'HEAD'), 'garbage\n');
+      assert.throws(() => listSnapshots(corruptRepo), (err: unknown) => err instanceof GitError);
+    } finally {
+      fs.rmSync(corruptRepo, { recursive: true, force: true });
     }
   });
 });

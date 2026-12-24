@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.18</title>
+  <title>VideoFlow v0.5.19</title>
   <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
     <div>
-      <strong>VideoFlow v0.5.18</strong>
+      <strong>VideoFlow v0.5.19</strong>
       <span id="header-ref" class="muted mono"></span>
       <span id="readonly-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="readonly.badge">只读审片</span>
     </div>
@@ -132,6 +132,12 @@
       layoutReuseCorridor,
       resolveGraphView,
     } from '/gui/graph-layout.js';
+    import {
+      headStatusText,
+      releaseButtonState,
+      shouldAutoSelectHead,
+      shouldShowMainlineHint,
+    } from '/gui/graph-state.js';
     import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState } from '/gui/preview-state.js';
     import { initReleaseModal } from '/gui/release-modal.js';
@@ -590,8 +596,17 @@
 
       const hint = $('mainline-hint');
       if (hint) {
-        hint.style.display =
-          view.effectiveFilter === 'all' && !graphLayoutState.mainlineConfirmed ? 'block' : 'none';
+        hint.style.display = shouldShowMainlineHint({
+          commitCount: unified.commits.length,
+          effectiveFilter: view.effectiveFilter,
+          mainlineConfirmed: graphLayoutState.mainlineConfirmed,
+        })
+          ? 'block'
+          : 'none';
+      }
+
+      if (state.snapshots.length === 0) {
+        wrap.append(el('div', { id: 'graph-empty', class: 'muted' }, t('graph.empty')));
       }
 
       const padLeft = Math.max(
@@ -697,6 +712,7 @@
       closePopover(false);
       const seq = ++assetSeq;
       state.selectedSha = sha;
+      applyReleaseButton();
       if (user) {
         window.history.replaceState(null, '', `${window.location.pathname}${buildDeepLinkSearch({ sha, filter: state.graphFilter })}`);
       }
@@ -902,7 +918,11 @@
     function renderHeadStatus() {
       const shortSha = (state.headSha || '').slice(0, 7);
       const branch = state.headRef ? state.headRef.replace('refs/heads/', '') : null;
-      $('header-ref').textContent = shortSha ? `${branch || 'DETACHED'}@${shortSha}` : '';
+      $('header-ref').textContent = headStatusText({
+        shortSha,
+        branch,
+        unbornLabel: t('graph.unbornHead'),
+      });
       const status = $('status-msg');
       if (status) {
         status.textContent = '';
@@ -1102,12 +1122,19 @@
       wrap.append(el('div', { class: 'banner warn' }, t('sync.changed'), btn));
     }
 
+    function applyReleaseButton() {
+      const relBtn = $('btn-release');
+      if (!relBtn) return;
+      const s = releaseButtonState({ selectedSha: state.selectedSha, readOnly: state.readOnly });
+      relBtn.textContent = t(s.labelKey);
+      relBtn.disabled = s.disabled;
+    }
+
     function applyReadOnlyUi() {
       const roBadge = $('readonly-badge');
       if (roBadge) roBadge.style.display = state.readOnly ? 'inline-block' : 'none';
       const view = releaseModalView(state.readOnly);
-      const relBtn = $('btn-release');
-      if (relBtn) relBtn.textContent = t(view.buttonKey);
+      applyReleaseButton();
       const relTag = $('release-tag');
       const relMsg = $('release-message');
       const relConfirm = $('release-confirm');
@@ -1218,7 +1245,15 @@
         }
         target = resolved.sha || state.selectedSha || state.headSha || '';
       }
-      if (target && (selectSha || isInitial)) {
+      const autoHead = shouldAutoSelectHead({
+        snapshotsLength: state.snapshots.length,
+        selectedSha: state.selectedSha,
+        headSha: state.headSha,
+      });
+      if (!target && autoHead) {
+        target = state.headSha;
+      }
+      if (target && (selectSha || isInitial || autoHead)) {
         await selectCommit(target);
       }
       return { snapshotsOk, releasesOk };

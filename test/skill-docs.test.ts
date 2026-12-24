@@ -57,6 +57,7 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
       'skills/videoflow/references/api-walkthrough.md',
       'skills/videoflow/references/publish-and-recovery.md',
       'skills/videoflow/references/multica-setup.md',
+      'skills/videoflow/references/openmontage-cold-start.md',
     ];
     for (const f of refFiles) {
       const text = fs.readFileSync(f, 'utf8');
@@ -69,6 +70,25 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
     const cliHelp = execFileSync(process.execPath, [path.resolve('dist/cli.js'), '--help'], {
       encoding: 'utf8',
     });
+    assert.equal(/\bvf\s+init\b/.test(cliHelp), false, 'vf --help must not contain init subcommand');
+
+    const multicaSetup = fs.readFileSync('skills/videoflow/references/multica-setup.md', 'utf8');
+    assert.ok(multicaSetup.includes('url = "http://localhost:$MULTICA_PORT"'));
+    assert.ok(multicaSetup.includes('ttl = "24h"'));
+    assert.equal(multicaSetup.includes('ttl = "1h"'), false);
+
+    assert.ok(skill.includes('v0.5.19'), 'SKILL.md must mention v0.5.19');
+    assert.ok(skill.includes('openmontage-cold-start.md'), 'SKILL.md must link openmontage-cold-start.md');
+
+    const tpl = fs.readFileSync('skills/videoflow/references/acceptance-template.md', 'utf8');
+    for (let i = 1; i <= 6; i++) {
+      const row = tpl.split('\n').find((line) => line.startsWith(`| C${i} |`));
+      assert.ok(row, `acceptance-template.md missing row C${i}`);
+      assert.ok(row.trimEnd().endsWith('| 未执行 |'), `row C${i} must end with | 未执行 |`);
+    }
+
+    const guide = fs.readFileSync('docs/guides/multica-openmontage-cold-start.md', 'utf8');
+    assert.ok(guide.includes('本片仅供健康科普，具体康复时机与方案请遵从神经科及康复医学科医师评估'));
     for (const flag of ['--public-origin', '--read-only', '--expect-head', '--expect-ref']) {
       assert.ok(cliHelp.includes(flag), `CLI --help missing documented flag: ${flag}`);
       assert.ok(skill.includes(flag), `SKILL.md missing flag: ${flag}`);

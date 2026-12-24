@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.19
+
+- **Stage 1 (Cold-start compatibility)**: Exported `getHeadShaNullable` from `src/save.ts`; fixed `GET /api/snapshots` returning 500 on unborn HEAD in `src/service/server.ts`; added pure `src/gui/graph-state.js` (`shouldShowMainlineHint`, `shouldAutoSelectHead`, `releaseButtonState`, `headStatusText`) and `graph.empty` / `graph.unbornHead` i18n keys; wired empty state, unborn header label, release button disablement, and auto-selection of first commit on refresh in `src/gui/index.html`.
+- **Stage 2 (Docs & Skill)**: Updated `skills/videoflow/references/multica-setup.md` (`url`, `ttl = "24h"`, §2.1 init template), added `skills/videoflow/references/openmontage-cold-start.md` and `docs/guides/multica-openmontage-cold-start.md`, updated `skills/videoflow/SKILL.md` to v0.5.19, and added `C1–C6` table to `skills/videoflow/references/acceptance-template.md`.
+- **Stage 3 (Offline rehearsal)**: Added `scripts/acceptance/v0519-cold-start-rehearsal.sh` and `test/cold-start-rehearsal.test.ts` covering `S0 → S5` with ffmpeg/ffprobe verification.
+- **Stage 5 (Release & archive)**: Bumped version to `0.5.19`, archived proposal to `docs/specs/v0.5.19.md`, and added the Multica + OpenMontage + VideoFlow cold-start example to `README.md`.
+
 ## 0.5.18
 
 - **Stage 0 (Same-origin & Host check)**: Allow `localhost:<port>` alongside `127.0.0.1:<port>` with per-server `allowed` map; enforce `403 FORBIDDEN_HOST` on all routes and read origin checks on all `GET /api/*` routes. Verified E1 against the real Multica daemon (`env start` -> `http://localhost:<port>` -> `200`).
