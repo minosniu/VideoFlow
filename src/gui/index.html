@@ -651,15 +651,15 @@
             { style: 'min-width:140px;flex:1;' },
             el(
               'div',
-              { style: 'display:flex;gap:4px;align-items:center;flex-wrap:wrap;' },
-              el('span', { class: 'mono' }, snap.sha.slice(0, 7)),
-              isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
-              tagPillsEl,
+              { style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' },
+              snap.subject || '',
             ),
             el(
               'div',
-              { class: 'muted', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' },
-              snap.subject || '',
+              { style: 'display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:2px;' },
+              el('span', { class: 'mono muted', style: 'font-size:11px;' }, snap.sha.slice(0, 7)),
+              isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
+              tagPillsEl,
             ),
           ),
         );
