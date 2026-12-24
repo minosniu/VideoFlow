@@ -875,7 +875,8 @@ async function main() {
       if (turn.turnId === 'P1' || turn.turnId === 'P5') {
         const isExemptReply = p && (replyFiles.has(p) || replyFiles.has(path.basename(p)));
         const isWriteTool = (c.name === 'Write' || c.name === 'Edit') && !isExemptReply;
-        const isRmReply = /^rm\s+/.test(cmd.trim()) && [...replyFiles].some((f) => cmd.includes(f));
+        const isRmReply =
+          /(?:^|&&\s*|;\s*)rm\s+/.test(cmd.trim()) && [...replyFiles].some((f) => cmd.includes(f));
         const isWriteCmd =
           isVfSaveCmd(cmd) ||
           isVfReleaseCmd(cmd) ||

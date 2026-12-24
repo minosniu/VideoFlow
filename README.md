@@ -1,4 +1,4 @@
-# VideoFlow v0.5.19
+# VideoFlow v0.5.20
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 

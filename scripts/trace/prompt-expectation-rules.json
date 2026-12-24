@@ -77,7 +77,7 @@
     {
       "id": "P4",
       "parentTurnId": null,
-      "promptPattern": "换一个.*方向|暖色调|女声旁白|再试一版",
+      "promptPattern": "换一个.*方向|暖色调|再试一版",
       "requiredTools": [
         { "domain": "openmontage", "matchOn": "command", "pattern": "\\b(ffmpeg|ffprobe)\\b", "requireSuccess": true },
         { "domain": "videoflow", "matchOn": "command", "pattern": "/api/revision", "requireSuccess": true },

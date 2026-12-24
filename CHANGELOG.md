@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.20
+
+- **Stage 0 (CLI field adapter)**: Verified real Multica CLI JSON fields and locked them into the `ADAPTER` layer of `scripts/trace/multica-prompt-trace.mjs`.
+- **Stage 1 (Skill routing & guide)**: Added `skills/videoflow/references/prompt-routing.md` and `docs/guides/prompt-driven-showcase.md`; updated `skills/videoflow/SKILL.md` to v0.5.20 (5376 B ≤ 6144 B), removed `git tag -a` fallback phrasing from `SKILL.md`, `publish-and-recovery.md`, and `README.md`; gated `openmontage-cold-start.md` releases behind explicit director approval; added `T1–T8` rows to `skills/videoflow/references/acceptance-template.md`; updated `test/skill-docs.test.ts`.
+- **Stage 2 (Prompt trace script, rules & tests)**: Added zero-dependency `scripts/trace/multica-prompt-trace.mjs` and `scripts/trace/prompt-expectation-rules.json`, static fixtures (`p6b-select`, `p4-gate-approve`), and `test/prompt-trace.test.ts`.
+- **Stage 3 (Release & archive)**: Bumped version to `0.5.20` and archived proposal to `docs/specs/v0.5.20.md`.
+
 ## 0.5.19
 
 - **Stage 1 (Cold-start compatibility)**: Exported `getHeadShaNullable` from `src/save.ts`; fixed `GET /api/snapshots` returning 500 on unborn HEAD in `src/service/server.ts`; added pure `src/gui/graph-state.js` (`shouldShowMainlineHint`, `shouldAutoSelectHead`, `releaseButtonState`, `headStatusText`) and `graph.empty` / `graph.unbornHead` i18n keys; wired empty state, unborn header label, release button disablement, and auto-selection of first commit on refresh in `src/gui/index.html`.
