@@ -621,7 +621,7 @@
                     onclick: (ev) => {
                       ev.stopPropagation();
                       if (disabled) return;
-                      void selectCommit(snap.sha);
+                      void selectCommit(snap.sha, { user: true });
                       if (graphClick.tagHit(tagClickKey(snap.sha, tg.tag, tg.tagOid))) {
                         const resolved = resolveTagCheckout({
                           sha: snap.sha,
@@ -648,7 +648,7 @@
             class: `snap-row${isSelected ? ' selected' : ''}`,
             style: `padding-left:${padLeft}px;`,
             onclick: () => {
-              void selectCommit(snap.sha);
+              void selectCommit(snap.sha, { user: true });
               if (graphClick.rowHit(snap.sha)) {
                 const ref = pickBranchRef(snap.refs);
                 void doCheckout({ sha: snap.sha, ...(ref ? { ref } : {}) });
@@ -693,10 +693,13 @@
       }
     }
 
-    async function selectCommit(sha) {
+    async function selectCommit(sha, { user = false } = {}) {
       closePopover(false);
       const seq = ++assetSeq;
       state.selectedSha = sha;
+      if (user) {
+        window.history.replaceState(null, '', `${window.location.pathname}${buildDeepLinkSearch({ sha, filter: state.graphFilter })}`);
+      }
       $('selected-sha').textContent = sha.slice(0, 7);
       updateSelection(sha);
       const res = await api.getShow(sha);
@@ -1256,6 +1259,7 @@
         headSha: state.headSha,
         releaseData: state.releaseData,
         workspaceId: state.workspaceId,
+        readOnly: state.readOnly,
       }),
       refreshGraph,
       renderGraph,

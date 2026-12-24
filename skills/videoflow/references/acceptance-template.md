@@ -7,11 +7,11 @@
 | 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
 |---|---|---|---|---|---|
 | E1 | Multica daemon `env start` 启动 `videoflow` 并同源 `GET`/`POST` | 真实 Multica daemon（临时以 `node <abs>/VideoFlow/dist/cli.js` 替代 PATH `vf`） | `url` 为 `http://localhost:<port>`，`GET /api/graph/releases` 与 `POST /api/cart/preview` 均返回 `200`，`env stop` 停止 | `url: http://localhost:41000`，GET `200`，POST `200`，stop `stopped` | 通过（脱敏实测） |
-| E2 | 公网 HTTPS 反代（`--public-origin` + `VF_ACCESS_TOKEN` + `--read-only`） | 真实公网 HTTPS 域名/反代 | 未登录 `401` 登录页，登录后下发 `Secure` Cookie，写接口返回 `403 READ_ONLY_MODE` | — | 未执行 |
-| E3 | GUI 5 秒修订轮询与更新横幅 | 真实 Multica 浏览器 | 新提交/标签后弹出 `sync.changed` 横幅，点击「立即刷新」保留购物车 | — | 未执行 |
-| E4 | GUI 登录态过期 `401` 提示与不丢失购物车 | 真实 Multica 浏览器 | 停止轮询并显示 `sync.reauth` 横幅，不自动刷新页面 | — | 未执行 |
-| E5 | 深链接 `/?sha=<fullSha>&filter=all` 点击跳转 | 真实 Multica 人工点击 | 自动选中目标提交并居中滚动 | — | 未执行 |
-| E6 | 并发 `refs/multica/*` 写入不污染提交图与 `/api/revision` | 真实 Multica daemon | `revision` 不变，提交图与复用关系无噪音 | — | 未执行 |
+| E2 | 使用固定端口远程审片拓扑（实测反向代理或隧道透传 `Host`），从 Multica Issue 页面点击 `https://<domain>/?sha=<fullSha>&filter=all` | 真实公网 HTTPS 反代 + Multica Issue 页面 | 未登录时显示内联登录页；输入令牌登录后保留 `sha` 与 `filter` 并成功定位；无令牌 API 请求返回 `401` | — | 未执行 |
+| E3 | 以 `--read-only` 启动服务 | 真实 Multica 实例 | 顶栏显示「只读审片」；「发布版本」变为「发布预览」且隐藏输入与确认按钮；5 个写接口均返回 `403 READ_ONLY_MODE`；`cart/preview` 与 `save/plan` 返回 `200` | — | 未执行 |
+| E4 | 导演打开 GUI 期间，制作 Agent 在后台执行 `vf save` 与 `vf release` | 真实 Multica 实例 | 页面可见时 10 秒内显示仓库更新提示；点击刷新后显示新提交节点和发布标签胶囊，且保留购物车 | — | 未执行 |
+| E5 | 从 Multica Issue 页面点击制作 Agent 回复中的 `?sha=<fullSha>&filter=all` 深链接 | 真实 Multica Issue 页面 | GUI 打开后自动定位到目标提交并加载其 LFS 素材列表 | — | 未执行 |
+| E6 | 导演在制作 Agent 两步之间于 GUI 切换 HEAD（含在同一 SHA 变为分离状态） | 真实 Multica 实例 | 制作 Agent 执行 `vf save --paths --expect-head <sha> --expect-ref <ref>` 返回 `BASE_CHANGED`（退出码 `30`），不产生误挂提交或意外草稿分支 | — | 未执行 |
 
 ## 真实 Multica 验收表（§8.2 完整 10 项）
 

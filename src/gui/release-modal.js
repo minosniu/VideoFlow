@@ -87,7 +87,8 @@ export function initReleaseModal(deps) {
   }
 
   function setReleaseBusy(busy) {
-    releaseConfirmBtn.disabled = busy;
+    const ctx = getContext();
+    releaseConfirmBtn.disabled = busy || Boolean(ctx && ctx.readOnly);
     releaseOpenBtn.disabled = busy;
   }
 
