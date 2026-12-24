@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -28,6 +29,40 @@ function makeTempRepo(): string {
   git(dir, ['add', '.gitattributes', 'clip.bin']);
   git(dir, ['commit', '-m', 's1']);
   return dir;
+}
+
+function rawRequest(opts: {
+  port: number;
+  method?: string;
+  path: string;
+  headers?: http.OutgoingHttpHeaders;
+  body?: string;
+}): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: opts.port,
+        method: opts.method ?? 'GET',
+        path: opts.path,
+        headers: opts.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+    req.on('error', reject);
+    if (opts.body !== undefined) req.write(opts.body);
+    req.end();
+  });
 }
 
 describe('P4: CLI and server', () => {
@@ -213,6 +248,91 @@ describe('P4: CLI and server', () => {
       assert.equal(missingRes.status, 404);
       const missingBody = (await missingRes.json()) as { code: string };
       assert.equal(missingBody.code, 'OBJECT_MISSING');
+    } finally {
+      await srv.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('allows localhost Host/Origin, rejects forged Host on all routes, and rejects mixed Host/Origin', async () => {
+    const repo = makeTempRepo();
+    const srv = await startServer(repo, { port: 0 });
+    try {
+      const s1 = resolveCommit(repo, 'HEAD');
+      const asset = readSnapshotAssets(repo, s1).allAssets[0]!;
+      const snapsRes = await fetch(`${srv.url}/api/snapshots`);
+      const snaps = (await snapsRes.json()) as { workspaceId: string; baseSha: string };
+      const localhostHost = `localhost:${srv.port}`;
+      const localhostOrigin = `http://${localhostHost}`;
+
+      // Host localhost:<p> + Origin http://localhost:<p> -> 200 on GET and POST
+      const graphRes = await rawRequest({
+        port: srv.port,
+        path: '/api/graph/releases',
+        headers: { Host: localhostHost, Origin: localhostOrigin },
+      });
+      assert.equal(graphRes.status, 200);
+
+      const previewRelRes = await rawRequest({
+        port: srv.port,
+        path: `/api/release/preview?sha=${s1}`,
+        headers: { Host: localhostHost, Origin: localhostOrigin },
+      });
+      assert.equal(previewRelRes.status, 200);
+
+      const cartRes = await rawRequest({
+        port: srv.port,
+        method: 'POST',
+        path: '/api/cart/preview',
+        headers: {
+          Host: localhostHost,
+          Origin: localhostOrigin,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workspaceId: snaps.workspaceId,
+          baseSha: snaps.baseSha,
+          items: [{ sourceSha: s1, sourcePath: 'clip.bin', oid: asset.oid }],
+        }),
+      });
+      assert.equal(cartRes.status, 200);
+
+      // Forged Host -> 403 FORBIDDEN_HOST on /, /api/snapshots, /api/media, /api/save/status
+      for (const p of [
+        '/',
+        '/api/snapshots',
+        `/api/media?sha=${s1}&path=clip.bin&oid=${asset.oid}`,
+        '/api/save/status?requestId=00000000-0000-4000-8000-000000000000',
+      ]) {
+        const forged = await rawRequest({
+          port: srv.port,
+          path: p,
+          headers: { Host: `evil.example:${srv.port}` },
+        });
+        assert.equal(forged.status, 403, `expected 403 for forged Host on ${p}`);
+        const body = JSON.parse(forged.body) as { code: string };
+        assert.equal(body.code, 'FORBIDDEN_HOST');
+      }
+
+      // Mixed Host localhost + Origin 127.0.0.1 on write -> 403
+      const mixedRes = await rawRequest({
+        port: srv.port,
+        method: 'POST',
+        path: '/api/cart/preview',
+        headers: {
+          Host: localhostHost,
+          Origin: srv.url,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          workspaceId: snaps.workspaceId,
+          baseSha: snaps.baseSha,
+          items: [],
+        }),
+      });
+      assert.equal(mixedRes.status, 403);
+      const mixedBody = JSON.parse(mixedRes.body) as { code: string };
+      assert.equal(mixedBody.code, 'FORBIDDEN');
     } finally {
       await srv.close();
       fs.rmSync(repo, { recursive: true, force: true });

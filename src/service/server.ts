@@ -119,22 +119,14 @@ export function errorToStatus(err: unknown): number {
   return 500;
 }
 
-function checkSameOrigin(req: http.IncomingMessage, port: number): boolean {
-  const expectedHost = `127.0.0.1:${port}`;
-  const expectedOrigin = `http://${expectedHost}`;
-  const host = req.headers.host;
-  const origin = req.headers.origin;
-  if (host !== expectedHost) return false;
-  if (origin !== expectedOrigin) return false;
+function checkSameOrigin(req: http.IncomingMessage, expectedOrigin: string): boolean {
+  if (req.headers.origin !== expectedOrigin) return false;
   const ct = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
   if (ct !== 'application/json') return false;
   return true;
 }
 
-function checkReadOrigin(req: http.IncomingMessage, port: number): boolean {
-  const expectedHost = `127.0.0.1:${port}`;
-  const expectedOrigin = `http://${expectedHost}`;
-  if (req.headers.host !== expectedHost) return false;
+function checkReadOrigin(req: http.IncomingMessage, expectedOrigin: string): boolean {
   if (req.headers.origin !== undefined && req.headers.origin !== expectedOrigin) return false;
   const fetchSite = req.headers['sec-fetch-site'];
   if (fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none') return false;
@@ -175,11 +167,19 @@ export async function startServer(
   options: { port?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<ServerHandle> {
   const verifiedOids = new Set<string>();
+  const allowed = new Map<string, string>();
   let listenPort = options.port ?? 0;
 
   const server = http.createServer(async (req, res) => {
     try {
-      const url = new URL(req.url ?? '/', `http://127.0.0.1:${listenPort}`);
+      const hostKey = req.headers.host?.toLowerCase();
+      const expectedOrigin = hostKey ? allowed.get(hostKey) : undefined;
+      if (!expectedOrigin) {
+        sendJson(res, 403, { code: 'FORBIDDEN_HOST', error: 'Forbidden host.', items: [] });
+        return;
+      }
+
+      const url = new URL(req.url ?? '/', expectedOrigin);
       const pathname = url.pathname;
       const method = req.method ?? 'GET';
 
@@ -215,11 +215,14 @@ export async function startServer(
         }
       }
 
-      if (method === 'GET' && pathname === '/api/release/preview') {
-        if (!checkReadOrigin(req, listenPort)) {
+      if (method === 'GET' && pathname.startsWith('/api/')) {
+        if (!checkReadOrigin(req, expectedOrigin)) {
           sendJson(res, 403, { code: 'FORBIDDEN_ORIGIN', error: 'Forbidden origin.', items: [] });
           return;
         }
+      }
+
+      if (method === 'GET' && pathname === '/api/release/preview') {
         const sha = normalizeCommitSha(url.searchParams.get('sha'));
         if (!sha) {
           sendJson(res, 400, { code: 'INVALID_COMMIT', error: 'Invalid commit SHA.', items: [] });
@@ -231,10 +234,6 @@ export async function startServer(
       }
 
       if (method === 'GET' && pathname === '/api/graph/releases') {
-        if (!checkReadOrigin(req, listenPort)) {
-          sendJson(res, 403, { code: 'FORBIDDEN_ORIGIN', error: 'Forbidden origin.', items: [] });
-          return;
-        }
         const graph = buildReleaseGraph(repoDir, options.env);
         const snapshotReuse = buildSnapshotReuse(repoDir, options.env);
         sendJson(res, 200, { ...graph, snapshotReuse });
@@ -337,7 +336,7 @@ export async function startServer(
       }
 
       if (method === 'POST' && (pathname === '/api/cart/preview' || pathname === '/api/cart/apply')) {
-        if (!checkSameOrigin(req, listenPort)) {
+        if (!checkSameOrigin(req, expectedOrigin)) {
           sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
           return;
         }
@@ -366,7 +365,7 @@ export async function startServer(
       }
 
       if (method === 'POST' && pathname === '/api/cart/release-applied') {
-        if (!checkSameOrigin(req, listenPort)) {
+        if (!checkSameOrigin(req, expectedOrigin)) {
           sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
           return;
         }
@@ -385,7 +384,7 @@ export async function startServer(
       }
 
       if (method === 'POST' && pathname === '/api/save/plan') {
-        if (!checkSameOrigin(req, listenPort)) {
+        if (!checkSameOrigin(req, expectedOrigin)) {
           sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
           return;
         }
@@ -404,7 +403,7 @@ export async function startServer(
       }
 
       if (method === 'POST' && pathname === '/api/save/commit') {
-        if (!checkSameOrigin(req, listenPort)) {
+        if (!checkSameOrigin(req, expectedOrigin)) {
           sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
           return;
         }
@@ -426,7 +425,7 @@ export async function startServer(
       }
 
       if (method === 'POST' && pathname === '/api/checkout') {
-        if (!checkSameOrigin(req, listenPort)) {
+        if (!checkSameOrigin(req, expectedOrigin)) {
           sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
           return;
         }
@@ -445,7 +444,7 @@ export async function startServer(
       }
 
       if (method === 'POST' && pathname === '/api/release') {
-        if (!checkSameOrigin(req, listenPort)) {
+        if (!checkSameOrigin(req, expectedOrigin)) {
           sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
           return;
         }
@@ -557,6 +556,8 @@ export async function startServer(
       if (addr && typeof addr === 'object') {
         listenPort = addr.port;
       }
+      allowed.set(`127.0.0.1:${listenPort}`, `http://127.0.0.1:${listenPort}`);
+      allowed.set(`localhost:${listenPort}`, `http://localhost:${listenPort}`);
       resolve();
     });
   });
