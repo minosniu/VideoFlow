@@ -23,8 +23,10 @@ export function createDoubleClickDetector(opts = {}) {
   };
 }
 
-export function pickBranchRef(refs) {
-  if (!Array.isArray(refs)) return null;
+export function listBranchRefs(refs) {
+  if (!Array.isArray(refs)) return [];
+  const seen = new Set();
+  const out = [];
   for (const raw of refs) {
     if (typeof raw !== 'string') continue;
     let r = raw.trim();
@@ -32,10 +34,27 @@ export function pickBranchRef(refs) {
     if (r.startsWith('HEAD -> ')) {
       r = r.slice('HEAD -> '.length).trim();
     }
-    if (!r || r === 'HEAD' || r.startsWith('tag: ') || r.startsWith('refs/')) continue;
-    return r;
+    if (!r || r === 'HEAD' || r.startsWith('tag: ') || r.startsWith('refs/') || r.endsWith('/HEAD')) {
+      continue;
+    }
+    if (seen.has(r)) continue;
+    seen.add(r);
+    out.push(r);
   }
-  return null;
+  return out;
+}
+
+export function pickBranchRef(refs) {
+  const list = listBranchRefs(refs);
+  return list.length > 0 ? list[0] : null;
+}
+
+export function formatCompactTime(iso) {
+  if (typeof iso !== 'string' || !iso.trim()) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function createGraphClickController(opts = {}) {

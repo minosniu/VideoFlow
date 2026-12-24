@@ -150,6 +150,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   box-shadow: 0 10px 30px rgba(0,0,0,0.5);
   display: none;
 }
+#popover.pinned { border-color: var(--accent); }
+button.in-cart { color: var(--head); border-color: var(--head); }
 #popover img, #popover video, #popover audio { width: 100%; max-height: 220px; border-radius: 4px; }
 dialog {
   background: var(--panel);

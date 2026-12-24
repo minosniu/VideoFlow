@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
@@ -145,6 +146,48 @@ describe('Stage 2 GUI modules and i18n', () => {
       'release.previewButton',
     ];
     for (const k of required) {
+      assert.ok(k in MESSAGES['zh-CN'], `missing zh-CN key: ${k}`);
+      assert.ok(k in MESSAGES['en-US'], `missing en-US key: ${k}`);
+    }
+  });
+
+  it('v0.5.21 S3: static checks on index.html and new i18n keys', async () => {
+    const html = fs.readFileSync(path.resolve('src/gui/index.html'), 'utf8');
+    // Uses createGraphRefresher
+    assert.match(html, /import\s*\{[^}]*createGraphRefresher[^}]*\}\s*from\s*'\/gui\/revision-sync\.js'/);
+    // reuse-popover Escape handler present
+    assert.match(html, /reuse-popover['"]\)\.style\.display\s*===\s*'block'/);
+    // Checkout button guard
+    assert.equal(/<button[^>]*id="[^"]*checkout[^"]*"/i.test(html), false);
+    // btn-copy-link present
+    assert.match(html, /id="btn-copy-link"/);
+    // RESULT_UNKNOWN keeps PENDING_KEY
+    assert.match(html, /data\.code\s*===\s*'RESULT_UNKNOWN'/);
+    const catchBlock = html.slice(html.indexOf("$('save-confirm').addEventListener"));
+    const saveEnd = catchBlock.indexOf('finally {');
+    const saveBody = catchBlock.slice(0, saveEnd);
+    const saveCatch = saveBody.slice(saveBody.indexOf('} catch'));
+    assert.equal(saveCatch.includes('removeItem(PENDING_KEY)'), false);
+
+    const { MESSAGES } = await import(path.resolve('dist/gui/i18n.js'));
+    const s3Keys = [
+      'cart.alreadyAdded',
+      'cart.availabilityPending',
+      'cart.availabilityFailed',
+      'save.resultUnknown',
+      'reconcile.retry',
+      'link.copy',
+      'link.copied',
+      'link.copyFallback',
+      'graph.dblClickHint',
+      'graph.moreBranches',
+      'loading.assets',
+      'loading.applying',
+      'loading.planning',
+      'loading.saving',
+      'loading.checkout',
+    ];
+    for (const k of s3Keys) {
       assert.ok(k in MESSAGES['zh-CN'], `missing zh-CN key: ${k}`);
       assert.ok(k in MESSAGES['en-US'], `missing en-US key: ${k}`);
     }
