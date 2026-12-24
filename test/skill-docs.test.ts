@@ -80,7 +80,7 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
     assert.ok(multicaSetup.includes('ttl = "24h"'));
     assert.equal(multicaSetup.includes('ttl = "1h"'), false);
 
-    assert.ok(skill.includes('v0.5.20'), 'SKILL.md must mention v0.5.20');
+    assert.ok(skill.includes('v0.5.21'), 'SKILL.md must mention v0.5.21');
     assert.ok(skill.includes('openmontage-cold-start.md'), 'SKILL.md must link openmontage-cold-start.md');
     assert.ok(skill.includes('prompt-routing.md'), 'SKILL.md must link prompt-routing.md');
 
