@@ -113,6 +113,20 @@
     </div>
   </dialog>
 
+  <dialog id="artifact-dialog">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+      <strong id="artifact-path" class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></strong>
+      <button id="artifact-close" type="button" data-i18n="artifacts.close">关闭</button>
+    </div>
+    <div id="artifact-meta" class="muted mono"></div>
+    <div class="actions" style="margin-bottom:8px;">
+      <button id="artifact-copy" type="button" data-i18n="artifacts.copy">复制内容</button>
+      <button id="artifact-toggle-format" type="button" style="display:none;"></button>
+    </div>
+    <div id="artifact-notice" role="status" aria-live="polite"></div>
+    <pre id="artifact-content" class="mono"></pre>
+  </dialog>
+
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script type="module">
@@ -144,6 +158,16 @@
     import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState } from '/gui/preview-state.js';
     import { initReleaseModal } from '/gui/release-modal.js';
+    import {
+      artifactErrorMessage,
+      createArtifactViewerState,
+      formatArtifactContent,
+    } from '/gui/artifact-viewer.js';
+
+    const artifactViewer = createArtifactViewerState();
+    let artifactRawContent = '';
+    let artifactCurrentExt = '';
+    let artifactPretty = false;
 
     const langStore = createLangStore(typeof localStorage !== 'undefined' ? localStorage : undefined);
     let currentLang = langStore.get();
@@ -342,6 +366,10 @@
     $('pop-close').addEventListener('click', () => closePopover(true));
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        const artifactDlg = $('artifact-dialog');
+        if (artifactDlg && artifactDlg.open) {
+          return;
+        }
         if ($('reuse-popover').style.display === 'block') {
           $('reuse-popover').style.display = 'none';
         }
@@ -882,8 +910,122 @@
       }
       table.append(tbody);
       wrap.append(table);
+      const textArtifacts = Array.isArray(data.textArtifacts) ? data.textArtifacts : [];
+      if (textArtifacts.length > 0) {
+        const details = el('details', { id: 'artifacts-details', class: 'artifacts-details' });
+        details.append(el('summary', {}, t('artifacts.sectionTitle', { count: textArtifacts.length })));
+        const aTable = el('table');
+        aTable.append(
+          el('thead', {}, el('tr', {},
+            el('th', {}, 'Path'),
+            el('th', {}, 'Size'),
+            el('th', {}, 'Status'),
+          )),
+        );
+        const aBody = el('tbody');
+        for (const art of textArtifacts) {
+          const pathCell = art.previewable
+            ? el('a', {
+              href: '#',
+              class: 'asset-link mono',
+              onclick: (e) => {
+                e.preventDefault();
+                openArtifactDialog(sha, art);
+              },
+            }, art.path)
+            : el('span', { class: 'mono muted' }, art.path);
+          const statusCell = art.previewable
+            ? el('span', { class: 'badge head' }, art.ext || 'text')
+            : el('span', { class: 'badge warn' }, art.reason || 'UNAVAILABLE');
+          aBody.append(el('tr', {},
+            el('td', {}, pathCell),
+            el('td', {}, fmtSize(art.size)),
+            el('td', {}, statusCell),
+          ));
+        }
+        aTable.append(aBody);
+        details.append(aTable);
+        wrap.append(details);
+      }
       refreshAddButtons();
     }
+
+    function renderArtifactText() {
+      const pre = $('artifact-content');
+      const notice = $('artifact-notice');
+      const toggle = $('artifact-toggle-format');
+      const formatted = formatArtifactContent(artifactRawContent, artifactCurrentExt, { pretty: artifactPretty });
+      pre.textContent = formatted.text;
+      if (artifactCurrentExt === '.json') {
+        toggle.style.display = '';
+        toggle.textContent = artifactPretty ? t('artifacts.formatRaw') : t('artifacts.formatPretty');
+        notice.textContent = formatted.parseError ? t('artifacts.parseError') : '';
+      } else {
+        toggle.style.display = 'none';
+        notice.textContent = '';
+      }
+    }
+
+    async function openArtifactDialog(sha, art) {
+      const dlg = $('artifact-dialog');
+      const req = artifactViewer.open(`${sha}\0${art.path}`);
+      artifactRawContent = '';
+      artifactCurrentExt = (art.ext || '').toLowerCase();
+      artifactPretty = false;
+      $('artifact-path').textContent = art.path;
+      $('artifact-meta').textContent = `${sha.slice(0, 7)} · ${fmtSize(art.size)}`;
+      $('artifact-notice').textContent = '';
+      $('artifact-toggle-format').style.display = 'none';
+      $('artifact-content').textContent = t('artifacts.loading');
+      $('artifact-close').disabled = false;
+      if (!dlg.open) dlg.showModal();
+      try {
+        const res = await api.getArtifact(sha, art.path, { signal: req.signal });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!artifactViewer.isCurrent(req.token)) return;
+        if (!res.ok) {
+          const msg = artifactErrorMessage(data && data.code, res.status, t);
+          $('artifact-notice').textContent = msg;
+          $('artifact-content').textContent = '';
+          $('artifact-close').disabled = false;
+          return;
+        }
+        artifactRawContent = data && typeof data.content === 'string' ? data.content : '';
+        artifactCurrentExt = data && typeof data.ext === 'string' ? data.ext.toLowerCase() : artifactCurrentExt;
+        renderArtifactText();
+      } catch (err) {
+        if (!artifactViewer.isCurrent(req.token)) return;
+        if (err && err.name === 'AbortError') return;
+        $('artifact-notice').textContent = t('artifacts.loadFailed');
+        $('artifact-content').textContent = String(err);
+      }
+    }
+
+    $('artifact-toggle-format').addEventListener('click', () => {
+      artifactPretty = !artifactPretty;
+      renderArtifactText();
+    });
+    $('artifact-copy').addEventListener('click', async () => {
+      const text = $('artifact-content').textContent || '';
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          showToast(t('artifacts.copied'), 'ok');
+          return;
+        }
+      } catch {
+        // Fall through to prompt fallback
+      }
+      window.prompt(t('artifacts.copyFallback'), text);
+    });
+    $('artifact-close').addEventListener('click', () => $('artifact-dialog').close());
+    $('artifact-dialog').addEventListener('cancel', () => artifactViewer.close());
+    $('artifact-dialog').addEventListener('close', () => artifactViewer.close());
 
     function renderCart() {
       const items = cart.items();

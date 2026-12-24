@@ -76,6 +76,7 @@ const GUI_JS_ALLOWLIST = new Set([
   'revision-sync.js',
   'deep-link.js',
   'readonly-view.js',
+  'artifact-viewer.js',
 ]);
 const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 
