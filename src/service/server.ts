@@ -28,7 +28,16 @@ import {
 import { checkObject, lfsObjectPath } from '../git/lfs.js';
 import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
 import { headRef, headSha, listSnapshots, readSnapshotAssets, resolveCommit } from '../git/snapshots.js';
-import { mimeFromPath, parseByteRange } from '../gui/range.js';
+import { assetKindFromPath, mimeFromPath, parseByteRange } from '../gui/range.js';
+import {
+  cookieName,
+  cookieValue,
+  isAuthorized,
+  LOGIN_BODY_LIMIT,
+  LOGIN_HTML,
+  parsePublicOrigin,
+  tokenMatches,
+} from './auth.js';
 import { getSaveRequestStatus, PlanChangedError, saveCartPlan } from '../save.js';
 import {
   buildSavePlan,
@@ -164,10 +173,22 @@ function readJsonBody(req: http.IncomingMessage, limit: number): Promise<unknown
 
 export async function startServer(
   repoDir: string,
-  options: { port?: number; env?: NodeJS.ProcessEnv } = {},
+  options: {
+    port?: number;
+    env?: NodeJS.ProcessEnv;
+    publicOrigins?: string[];
+    accessToken?: string;
+    readOnly?: boolean;
+  } = {},
 ): Promise<ServerHandle> {
   const verifiedOids = new Set<string>();
   const allowed = new Map<string, string>();
+  const publicOriginEntries = (options.publicOrigins ?? []).map((o) => parsePublicOrigin(o));
+  for (const entry of publicOriginEntries) {
+    allowed.set(entry.host, entry.origin);
+  }
+  const accessToken = options.accessToken;
+  const readOnly = Boolean(options.readOnly);
   let listenPort = options.port ?? 0;
 
   const server = http.createServer(async (req, res) => {
@@ -182,6 +203,74 @@ export async function startServer(
       const url = new URL(req.url ?? '/', expectedOrigin);
       const pathname = url.pathname;
       const method = req.method ?? 'GET';
+
+      // Login route (handled before auth & read-only checks)
+      if (method === 'POST' && pathname === '/api/auth/login') {
+        if (!accessToken) {
+          sendJson(res, 404, { code: 'NOT_FOUND', error: 'Not found.', items: [] });
+          return;
+        }
+        if (!checkSameOrigin(req, expectedOrigin)) {
+          sendJson(res, 403, { code: 'FORBIDDEN', error: 'Cross-origin or invalid request.', items: [] });
+          return;
+        }
+        let body: unknown;
+        try {
+          body = await readJsonBody(req, LOGIN_BODY_LIMIT);
+        } catch (err) {
+          const e = err as { statusCode?: number; code?: string; message?: string };
+          sendJson(res, e.statusCode ?? 400, { code: e.code ?? 'INVALID_REQUEST', error: e.message ?? 'Bad request', items: [] });
+          return;
+        }
+        if (
+          typeof body !== 'object' ||
+          body === null ||
+          Array.isArray(body) ||
+          typeof (body as { token?: unknown }).token !== 'string'
+        ) {
+          sendJson(res, 400, { code: 'INVALID_REQUEST', error: 'Body must be { token: string }.', items: [] });
+          return;
+        }
+        if (!tokenMatches((body as { token: string }).token, accessToken)) {
+          sendJson(res, 401, { code: 'UNAUTHORIZED', error: 'Invalid token.', items: [] });
+          return;
+        }
+        const secureAttr = expectedOrigin.startsWith('https:') ? '; Secure' : '';
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader(
+          'Set-Cookie',
+          `${cookieName(listenPort)}=${cookieValue(accessToken, listenPort)}; HttpOnly; SameSite=Lax; Path=/${secureAttr}`,
+        );
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // Auth check (when accessToken is configured)
+      if (accessToken && !isAuthorized(req.headers, accessToken, listenPort)) {
+        const accept = req.headers.accept ?? '';
+        if (method === 'GET' && pathname === '/' && accept.includes('text/html')) {
+          const html = Buffer.from(LOGIN_HTML, 'utf8');
+          res.statusCode = 401;
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Length', String(html.length));
+          res.end(html);
+          return;
+        }
+        sendJson(res, 401, { code: 'UNAUTHORIZED', error: 'Authentication required.', items: [] });
+        return;
+      }
+
+      // Read-only mode guard (after auth; login already handled above)
+      if (readOnly && method !== 'GET') {
+        const isAllowedReadPost =
+          method === 'POST' && (pathname === '/api/cart/preview' || pathname === '/api/save/plan');
+        if (!isAllowedReadPost) {
+          sendJson(res, 403, { code: 'READ_ONLY_MODE', error: 'Server is running in read-only mode.', items: [] });
+          return;
+        }
+      }
 
       if (method === 'GET' && pathname === '/') {
         const html = fs.readFileSync(path.join(GUI_DIR, 'index.html'));
@@ -324,6 +413,12 @@ export async function startServer(
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Content-Type', mimeFromPath(relPath));
         res.setHeader('Content-Length', String(length));
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', 'sandbox');
+        if (assetKindFromPath(relPath) === 'other') {
+          const encodedName = encodeURIComponent(path.basename(relPath));
+          res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodedName}`);
+        }
         if (range.kind === 'partial') {
           res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
         }

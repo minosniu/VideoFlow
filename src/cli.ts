@@ -8,6 +8,7 @@ import { createReleaseTag, normalizeCommitSha } from './git/release.js';
 import { buildReleaseGraph, toMermaidReleaseGraph } from './git/relations.js';
 import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
+import { loadAccessToken, MAX_PUBLIC_ORIGINS, parsePublicOrigin } from './service/auth.js';
 import { startServer } from './service/server.js';
 
 function readPackageVersion(): string {
@@ -24,7 +25,7 @@ const VERSION = readPackageVersion();
 const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
-  vf serve --repo <dir> [--port <n>]
+  vf serve --repo <dir> [--port <n>] [--public-origin <https://host>] [--read-only]
   vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf releases --repo <dir> [--mermaid|--json]
@@ -38,9 +39,16 @@ function die(message: string, code: number): never {
   process.exit(code);
 }
 
-function parseServeArgs(args: string[]): { repo: string; port: number } {
+function parseServeArgs(args: string[]): {
+  repo: string;
+  port: number;
+  publicOrigins: string[];
+  readOnly: boolean;
+} {
   let repo = '';
   let port = 0;
+  let readOnly = false;
+  const publicOriginSet = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--repo' && i + 1 < args.length) {
@@ -51,6 +59,20 @@ function parseServeArgs(args: string[]): { repo: string; port: number } {
         die('Invalid --port value.', EXIT_CODE.VALIDATION);
       }
       port = n;
+    } else if (arg === '--public-origin' && i + 1 < args.length) {
+      const raw = args[++i]!;
+      let parsed: { origin: string };
+      try {
+        parsed = parsePublicOrigin(raw);
+      } catch (err) {
+        die(err instanceof Error ? err.message : String(err), EXIT_CODE.VALIDATION);
+      }
+      publicOriginSet.add(parsed.origin);
+      if (publicOriginSet.size > MAX_PUBLIC_ORIGINS) {
+        die(`INVALID_PUBLIC_ORIGIN: At most ${MAX_PUBLIC_ORIGINS} --public-origin values are allowed.`, EXIT_CODE.VALIDATION);
+      }
+    } else if (arg === '--read-only') {
+      readOnly = true;
     } else {
       die(`Unknown flag for serve: ${arg}`, EXIT_CODE.VALIDATION);
     }
@@ -58,7 +80,12 @@ function parseServeArgs(args: string[]): { repo: string; port: number } {
   if (!repo) {
     die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
   }
-  return { repo: path.resolve(repo), port };
+  return {
+    repo: path.resolve(repo),
+    port,
+    publicOrigins: [...publicOriginSet],
+    readOnly,
+  };
 }
 
 function parseSaveArgs(args: string[]): {
@@ -240,7 +267,20 @@ async function main(): Promise<void> {
 
   if (cmd === 'serve') {
     const parsed = parseServeArgs(rest);
-    const handle = await startServer(parsed.repo, { port: parsed.port });
+    let accessToken: string | undefined;
+    try {
+      accessToken = loadAccessToken(process.env, parsed.publicOrigins.length > 0);
+    } catch (err) {
+      delete process.env.VF_ACCESS_TOKEN;
+      die(err instanceof Error ? err.message : String(err), EXIT_CODE.VALIDATION);
+    }
+    delete process.env.VF_ACCESS_TOKEN;
+    const handle = await startServer(parsed.repo, {
+      port: parsed.port,
+      publicOrigins: parsed.publicOrigins,
+      ...(accessToken !== undefined ? { accessToken } : {}),
+      readOnly: parsed.readOnly,
+    });
     process.stdout.write(`${handle.url}\n`);
     await new Promise(() => {});
     return;
