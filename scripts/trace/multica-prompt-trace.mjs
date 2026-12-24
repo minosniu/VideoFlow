@@ -267,6 +267,22 @@ function getCallCommand(call) {
 }
 
 /** @param {any} call */
+function getToolDisplayName(call) {
+  const cmd = getCallCommand(call);
+  if (call.name === 'Bash' && cmd) {
+    const vf = cmd.match(/\bvf\s+(serve|save|releases|release)\b|dist\/cli\.js\s+(serve|save|releases|release)\b/);
+    if (vf) return `vf ${vf[1] || vf[2]}`;
+    const api = cmd.match(/(\/api\/[a-z0-9/_-]+)/i);
+    if (api) return `${isHttpPost(cmd) ? 'POST' : 'GET'} ${api[1]}`;
+    if (/\bffprobe\b/.test(cmd)) return 'ffprobe';
+    if (/\bffmpeg\b/.test(cmd)) return 'ffmpeg';
+    const mc = cmd.match(/\bmultica\s+(env\s+start|issue\s+comment\s+add)\b/);
+    if (mc) return `multica ${mc[1]}`;
+  }
+  return call.name;
+}
+
+/** @param {any} call */
 function getCallPath(call) {
   return String(call.input?.file_path ?? call.input?.path ?? '');
 }
@@ -973,6 +989,9 @@ async function main() {
           const gotHead = headMatch[1].toLowerCase();
           const gotRef = refMatch[1];
           if (!expectedSha) {
+            if (!opts.repo) {
+              fail('MISSING_DRIFT_BASE_EVIDENCE', `missing prior ${expectedKey} SHA and no --repo provided`);
+            }
             violations.push({
               code: 'DRIFT_GUARD_UNVERIFIED',
               turnId: turn.turnId,
@@ -993,7 +1012,7 @@ async function main() {
       if (domain === 'other') {
         unclassifiedTools.push({ callId: c.callId, toolName: c.name, reason: 'no domain pattern matched' });
       } else {
-        turn.matchedTools.push({ callId: c.callId, domain, toolName: c.name });
+        turn.matchedTools.push({ callId: c.callId, domain, toolName: getToolDisplayName(c) });
       }
     }
 
