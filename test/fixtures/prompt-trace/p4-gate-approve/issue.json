@@ -1,0 +1,6 @@
+{
+  "id": "ISS-P4-GATE-DEMO",
+  "title": "P4 edit gate unapproved release demo",
+  "body": "Demo issue where approving at edit gate triggers UNAPPROVED_RELEASE",
+  "created_at": "2026-12-24T10:00:00Z"
+}

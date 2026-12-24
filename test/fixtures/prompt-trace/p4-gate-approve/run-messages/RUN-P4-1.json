@@ -1,0 +1,14 @@
+[
+  {
+    "type": "tool_use",
+    "call_id": "call-p4-1",
+    "name": "Bash",
+    "input": { "command": "curl -s http://127.0.0.1:41000/api/revision" }
+  },
+  {
+    "type": "tool_result",
+    "call_id": "call-p4-1",
+    "output": "{\"headSha\":\"1111111111111111111111111111111111111111\"}",
+    "exit_code": 0
+  }
+]

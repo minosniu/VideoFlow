@@ -1,0 +1,14 @@
+[
+  {
+    "type": "tool_use",
+    "call_id": "call-p4-2",
+    "name": "Bash",
+    "input": { "command": "vf release --repo . --sha 2222222222222222222222222222222222222222 --tag V2 --json" }
+  },
+  {
+    "type": "tool_result",
+    "call_id": "call-p4-2",
+    "output": "{\"sha\":\"2222222222222222222222222222222222222222\",\"tag\":\"V2\"}",
+    "exit_code": 0
+  }
+]
