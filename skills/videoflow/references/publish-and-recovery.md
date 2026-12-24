@@ -10,7 +10,7 @@
    ```
    - 退出码：`0` 成功；`4` 参数非法；`30` 冲突（如 `TAG_EXISTS`）；`27` 锁冲突；`1` 失败。
    - 若执行中发生 Ctrl-C，先用 `git rev-parse --verify refs/tags/<tag>` 核验是否已创建，再决定是否重试。
-3. 兜底路径：仅当 `vf release` 不可用时，使用原生 `git tag -a <tag> <fullSha> -F <msg-file>`（禁止 `-f`，禁止 `git push`）。
+3. 若 `vf release` 不可用，立即停止并向导演汇报错误（禁止绕过使用 `git tag -a` 或 `-f`，禁止 `git push`）。
 
 ## `SOURCE_PIN_FAILED` 恢复
 

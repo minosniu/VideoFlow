@@ -17,11 +17,13 @@
 - **K1（首次提交，unborn HEAD）**：
   ```bash
   vf save --repo . --paths .gitattributes .gitignore .multica/environments.toml artifacts assets renders/output.mp4 checkpoint_*.json -m "feat: V1 documentary cut (clinical style A)" --json
+  # 仅在导演明确批准后（见 prompt-routing.md P3）：
   vf release --repo . --sha <K1> --tag V1 -m "V1 release" --json
   ```
 - **K2（防漂移提交）**：
   ```bash
   vf save --repo . --paths artifacts assets renders/output.mp4 checkpoint_*.json --expect-head <K1> --expect-ref refs/heads/main -m "feat: V2 documentary cut (warm rehab style B)" --json
+  # 仅在导演明确批准后（见 prompt-routing.md P4-confirm）：
   vf release --repo . --sha <K2> --tag V2 -m "V2 release" --json
   ```
 - 每次提交后转码生成 720p H.264 代理视频 `renders/proxy-*.mp4`（不入库），并在 Issue 回复代理视频附件与不含令牌的深链接 `<preview-url>/?sha=<fullSha>&filter=all`。

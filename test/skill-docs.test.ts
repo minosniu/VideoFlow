@@ -58,11 +58,14 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
       'skills/videoflow/references/publish-and-recovery.md',
       'skills/videoflow/references/multica-setup.md',
       'skills/videoflow/references/openmontage-cold-start.md',
+      'skills/videoflow/references/prompt-routing.md',
     ];
+    const multicaRouteExclusions = ['/api/tasks/', '/api/attachments/'];
     for (const f of refFiles) {
       const text = fs.readFileSync(f, 'utf8');
       const routes = text.match(/\/api\/[a-z0-9/_-]+/g) || [];
       for (const route of routes) {
+        if (multicaRouteExclusions.some((prefix) => route.startsWith(prefix))) continue;
         assert.ok(serverSrc.includes(route), `Route ${route} in ${f} not found in src/service/server.ts`);
       }
     }
@@ -77,10 +80,21 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
     assert.ok(multicaSetup.includes('ttl = "24h"'));
     assert.equal(multicaSetup.includes('ttl = "1h"'), false);
 
-    assert.ok(skill.includes('v0.5.19'), 'SKILL.md must mention v0.5.19');
+    assert.ok(skill.includes('v0.5.20'), 'SKILL.md must mention v0.5.20');
     assert.ok(skill.includes('openmontage-cold-start.md'), 'SKILL.md must link openmontage-cold-start.md');
+    assert.ok(skill.includes('prompt-routing.md'), 'SKILL.md must link prompt-routing.md');
+
+    const pubRec = fs.readFileSync('skills/videoflow/references/publish-and-recovery.md', 'utf8');
+    const fallbackRe = /git tag -a[^\n]*兜底|兜底[^\n]*git tag -a/;
+    assert.equal(fallbackRe.test(skill), false, 'SKILL.md must not describe git tag -a as a fallback');
+    assert.equal(fallbackRe.test(pubRec), false, 'publish-and-recovery.md must not describe git tag -a as a fallback');
 
     const tpl = fs.readFileSync('skills/videoflow/references/acceptance-template.md', 'utf8');
+    for (const id of ['T1', 'T2', 'T3', 'T4a', 'T4b', 'T5', 'T6', 'T7', 'T8']) {
+      const row = tpl.split('\n').find((line) => line.startsWith(`| ${id} |`));
+      assert.ok(row, `acceptance-template.md missing row ${id}`);
+      assert.ok(row.trimEnd().endsWith('| 未执行 |'), `row ${id} must end with | 未执行 |`);
+    }
     for (let i = 1; i <= 6; i++) {
       const row = tpl.split('\n').find((line) => line.startsWith(`| C${i} |`));
       assert.ok(row, `acceptance-template.md missing row C${i}`);

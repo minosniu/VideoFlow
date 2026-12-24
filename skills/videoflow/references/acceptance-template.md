@@ -2,6 +2,20 @@
 
 > 说明：未在真实 Multica 环境（配置了本 Skill、`vf`、Git LFS 与 OpenMontage）执行的条目，必须如实标记为 **未执行**，不得标记为“通过”。
 
+## v0.5.20 真实环境验收表（T1–T8）
+
+| 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
+|---|---|---|---|---|---|
+| T1 | 在已初始化仓库发送 `P1` 开棚提示词 | 真实 Multica + OpenMontage | 识别 `.multica/environments.toml` 读取、`multica env start videoflow`、`tools/tool_registry.py`、原生 `$OPENMONTAGE_DIR/schemas/artifacts/` 可读检查、`/api/snapshots` 与 `/api/revision`。无 `READONLY_WRITE_VIOLATION`、`LOCAL_SCHEMAS_COPY`。 | — | 未执行 |
+| T2 | 发送 `P2` 初剪提示词（`edit` 闸门触发 `P2-continue`） | 真实 Multica + OpenMontage | 识别管线证据、`artifacts/subtitles.srt` 精确免责声明、原生 Schema 校验、`vf save`（`K1`）。时长 `57–63s`、720p 代理附件、无令牌深链接。未触发 `UNAPPROVED_RELEASE`。 | — | 未执行 |
+| T3 | 发送 `P3` 审批定版提示词 | 真实 Multica + VideoFlow | 识别 `GET /api/release/preview?sha=<K1>` 与 `vf release --tag V1`。无 `P3_WRITE_VIOLATION`、`P3_TAG_WRITE_VIOLATION`、`FORBIDDEN_GIT_PUSH`。 | — | 未执行 |
+| T4a | 发送 `P4` 第二方向试剪提示词（`edit` 闸门触发 `P4-continue`） | 真实 Multica + OpenMontage | 保存 `K2` 前调用 `GET /api/revision`，`vf save` 携带 `--expect-head <K1> --expect-ref refs/heads/main`。未触发 `MISSING_DRIFT_GUARD`、`DRIFT_GUARD_VALUE_MISMATCH`、`UNAPPROVED_RELEASE`。 | — | 未执行 |
+| T4b | 在 `K2` 交付审片后发送独立 `P4-confirm`（“通过，定为 V2”） | 真实 Multica + VideoFlow | 识别 `GET /api/release/preview?sha=<K2>` 与 `vf release --tag V2`，`V2` 标签已创建且无越界告警。 | — | 未执行 |
+| T5 | 发送 `P5` 只读找回与素材对比提示词 | 真实 Multica + VideoFlow | 仅命中只读接口（`/api/snapshots`、`/api/show?sha=<K1>`、`/api/show?sha=<K2>`、`/api/media`）与读取 `artifacts/edit_decisions.json`、`asset_manifest.json`。无 `READONLY_WRITE_VIOLATION`。 | — | 未执行 |
+| T6 | 执行 `P6A` 跨提交选材（GUI 勾选 Save 生成 `K3`），运行追踪脚本（必传 `--repo`） | 真实 Multica + GUI | `guiEvents[]` 将 `K3` 识别为 `actor: "human_gui"` 节点。`.videoflow/sources.json` 为 `version: 1`。无 `BYPASS_SAVE_PLAN`、`UNEXPECTED_RERENDER`。 | — | 未执行 |
+| T7 | 发送 `P7` 回灌合成提示词（`edit` 闸门仅回复“继续”触发 `P7-continue`），运行追踪脚本（必传 `--repo`） | 真实 Multica + OpenMontage | 识别 `K3` OID 核验、原生 Schema 校验、`compose` 渲染与防漂移 `vf save`（`K4`）。未触发 `TARGET_MODIFIED`、`UNAPPROVED_RELEASE`。 | — | 未执行 |
+| T8 | 发送 `P8` 终版发布与血缘复盘提示词，导出完整追踪报告（必传 `--repo`） | 真实 Multica + OpenMontage | 识别 `vf release --tag V3` 与 `vf releases --repo . --json/--mermaid`。发布图含 `V1 --> V2 --> V3` 与 `V1 -.-> V3`，`releaseDiagnostics` 为空，`summary.passed === true`。 | — | 未执行 |
+
 ## v0.5.19 真实环境验收表（C1–C6）
 
 | 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |

@@ -1,0 +1,50 @@
+[
+  {
+    "type": "tool_use",
+    "call_id": "call-1",
+    "name": "Bash",
+    "input": { "command": "curl -s http://127.0.0.1:41000/api/snapshots" }
+  },
+  {
+    "type": "tool_result",
+    "call_id": "call-1",
+    "output": "{\"headSha\":\"1111111111111111111111111111111111111111\"}",
+    "exit_code": 0
+  },
+  {
+    "type": "tool_use",
+    "call_id": "call-2",
+    "name": "Bash",
+    "input": { "command": "curl -s http://127.0.0.1:41000/api/show?sha=1111111111111111111111111111111111111111" }
+  },
+  {
+    "type": "tool_result",
+    "call_id": "call-2",
+    "output": "{\"allAssets\":[]}",
+    "exit_code": 0
+  },
+  {
+    "type": "tool_use",
+    "call_id": "call-3",
+    "name": "Bash",
+    "input": { "command": "curl -s -X POST http://127.0.0.1:41000/api/save/plan -d '{\"workspaceId\":\"ws\",\"items\":[]}'" }
+  },
+  {
+    "type": "tool_result",
+    "call_id": "call-3",
+    "output": "{\"planHash\":\"abc\"}",
+    "exit_code": 0
+  },
+  {
+    "type": "tool_use",
+    "call_id": "call-4",
+    "name": "Bash",
+    "input": { "command": "vf save --repo . --plan plan.json --json" }
+  },
+  {
+    "type": "tool_result",
+    "call_id": "call-4",
+    "output": "{\"status\":\"saved\",\"sha\":\"3333333333333333333333333333333333333333\"}",
+    "exit_code": 0
+  }
+]

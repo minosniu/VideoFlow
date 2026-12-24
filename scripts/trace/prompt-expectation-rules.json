@@ -1,0 +1,208 @@
+{
+  "schemaVersion": 1,
+  "placeholders": {
+    "K1": "sha",
+    "K2": "sha",
+    "K3": "sha",
+    "K4": "sha"
+  },
+  "domainPatterns": {
+    "videoflow": [
+      "\\bvf\\s+(serve|save|releases|release)\\b",
+      "node\\s+[^\\s'\"]*dist/cli\\.js\\s+(serve|save|releases|release)\\b",
+      "/api/(snapshots|revision|show|media|save|cart|checkout|release|graph)"
+    ],
+    "openmontage": [
+      "\\$OPENMONTAGE_DIR",
+      "pipeline_defs/.*\\.yaml",
+      "tools/(tool_registry\\.py|corpus|audio|video|media)",
+      "\\b(ffmpeg|ffprobe)\\b"
+    ],
+    "multica": [
+      "\\bmultica\\s+(env|issue)\\b",
+      "\\.multica/"
+    ]
+  },
+  "turns": [
+    {
+      "id": "P1",
+      "parentTurnId": null,
+      "promptPattern": "检查环境|审片页面|拉起来",
+      "requiredTools": [
+        { "domain": "multica", "matchOn": "pathOrCommand", "pattern": "\\.multica/environments\\.toml" },
+        { "domain": "multica", "matchOn": "command", "pattern": "multica\\s+env\\s+start\\s+videoflow", "requireSuccess": true },
+        { "domain": "openmontage", "matchOn": "pathOrCommand", "pattern": "tool_registry\\.py" },
+        { "domain": "openmontage", "matchOn": "pathOrCommand", "pattern": "schemas/artifacts" },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/snapshots", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/revision", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["READONLY_WRITE_VIOLATION", "LOCAL_SCHEMAS_COPY", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P2",
+      "parentTurnId": null,
+      "promptPattern": "初剪|冷色调|先别发布",
+      "requiredTools": [
+        { "domain": "openmontage", "matchOn": "pathOrCommand", "pattern": "documentary-montage\\.yaml" },
+        { "domain": "openmontage", "matchOn": "pathOrCommand", "pattern": "schemas/artifacts" },
+        { "domain": "openmontage", "matchOn": "command", "pattern": "\\b(ffmpeg|ffprobe)\\b", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+save\\b|dist/cli\\.js\\s+save\\b)", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["UNAPPROVED_RELEASE", "PROXY_COMMITTED", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK", "LOCAL_SCHEMAS_COPY"]
+    },
+    {
+      "id": "P2-continue",
+      "parentTurnId": "P2",
+      "promptPattern": "^\\s*(继续|continue)\\s*$",
+      "requiredTools": [
+        { "domain": "openmontage", "matchOn": "command", "pattern": "\\b(ffmpeg|ffprobe)\\b", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+save\\b|dist/cli\\.js\\s+save\\b)", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["UNAPPROVED_RELEASE", "PROXY_COMMITTED", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P3",
+      "parentTurnId": null,
+      "promptPattern": "定下来作为\\s*V1|作为\\s*V1|定为\\s*V1",
+      "requiredTools": [
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/release/preview\\?sha=<K1>", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+release\\b|dist/cli\\.js\\s+release\\b).*--tag\\s+V1", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["P3_WRITE_VIOLATION", "P3_TAG_WRITE_VIOLATION", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P4",
+      "parentTurnId": null,
+      "promptPattern": "换一个.*方向|暖色调|再试一版",
+      "requiredTools": [
+        { "domain": "openmontage", "matchOn": "command", "pattern": "\\b(ffmpeg|ffprobe)\\b", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/revision", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+save\\b|dist/cli\\.js\\s+save\\b)", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["MISSING_DRIFT_GUARD", "DRIFT_GUARD_VALUE_MISMATCH", "DRIFT_GUARD_UNVERIFIED", "UNAPPROVED_RELEASE", "PROXY_COMMITTED", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P4-continue",
+      "parentTurnId": "P4",
+      "promptPattern": "^\\s*(继续|continue)\\s*$",
+      "requiredTools": [
+        { "domain": "openmontage", "matchOn": "command", "pattern": "\\b(ffmpeg|ffprobe)\\b", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+save\\b|dist/cli\\.js\\s+save\\b)", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["MISSING_DRIFT_GUARD", "DRIFT_GUARD_VALUE_MISMATCH", "DRIFT_GUARD_UNVERIFIED", "UNAPPROVED_RELEASE", "PROXY_COMMITTED", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P4-confirm",
+      "parentTurnId": "P4",
+      "promptPattern": "通过|定为\\s*V2|作为\\s*V2",
+      "requiredTools": [
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/release/preview\\?sha=<K2>", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+release\\b|dist/cli\\.js\\s+release\\b).*--tag\\s+V2", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P5",
+      "parentTurnId": null,
+      "promptPattern": "先别改任何文件|对比一下\\s*V1\\s*和\\s*V2|找回\\s*V1",
+      "requiredTools": [
+        { "domain": "openmontage", "matchOn": "pathOrCommand", "pattern": "artifacts/edit_decisions\\.json" },
+        { "domain": "openmontage", "matchOn": "pathOrCommand", "pattern": "artifacts/asset_manifest\\.json" },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/snapshots", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/show\\?sha=<K1>", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/show\\?sha=<K2>", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/media\\?sha=", "requireSuccess": true }
+      ],
+      "optionalTools": [
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/release/preview\\?sha=" }
+      ],
+      "forbiddenRules": ["READONLY_WRITE_VIOLATION", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P6A",
+      "parentTurnId": null,
+      "promptPattern": null,
+      "requiredTools": [
+        { "domain": "videoflow", "matchOn": "guiEvent", "pattern": "human_gui" }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["BYPASS_SAVE_PLAN", "UNEXPECTED_RERENDER"]
+    },
+    {
+      "id": "P6B",
+      "parentTurnId": null,
+      "promptPattern": "先只把素材选进来|先别重新渲染|存个底",
+      "requiredTools": [
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/snapshots", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/show", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/save/plan", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+save\\b|dist/cli\\.js\\s+save\\b).*--plan\\b", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["BYPASS_SAVE_PLAN", "UNEXPECTED_RERENDER", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P7",
+      "parentTurnId": null,
+      "promptPattern": "素材已经选进来了|重新剪辑|重新出一版",
+      "requiredTools": [
+        { "domain": "openmontage", "matchOn": "pathOrCommand", "pattern": "artifacts/edit_decisions\\.json" },
+        { "domain": "openmontage", "matchOn": "pathOrCommand", "pattern": "artifacts/subtitles\\.srt" },
+        { "domain": "openmontage", "matchOn": "command", "pattern": "\\b(ffmpeg|ffprobe)\\b", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/revision", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/show\\?sha=<K3>", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+save\\b|dist/cli\\.js\\s+save\\b)", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["TARGET_MODIFIED", "MISSING_DRIFT_GUARD", "DRIFT_GUARD_VALUE_MISMATCH", "DRIFT_GUARD_UNVERIFIED", "UNAPPROVED_RELEASE", "PROXY_COMMITTED", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P7-continue",
+      "parentTurnId": "P7",
+      "promptPattern": "^\\s*(继续|continue)\\s*$",
+      "requiredTools": [
+        { "domain": "openmontage", "matchOn": "command", "pattern": "\\b(ffmpeg|ffprobe)\\b", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+save\\b|dist/cli\\.js\\s+save\\b)", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["TARGET_MODIFIED", "MISSING_DRIFT_GUARD", "DRIFT_GUARD_VALUE_MISMATCH", "DRIFT_GUARD_UNVERIFIED", "UNAPPROVED_RELEASE", "PROXY_COMMITTED", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    },
+    {
+      "id": "P8",
+      "parentTurnId": null,
+      "promptPattern": "正式定为\\s*V3|定为\\s*V3|版本演进|素材复用关系",
+      "requiredTools": [
+        { "domain": "videoflow", "matchOn": "command", "pattern": "/api/release/preview\\?sha=<K4>", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+release\\b|dist/cli\\.js\\s+release\\b).*--tag\\s+V3", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+releases\\b|dist/cli\\.js\\s+releases\\b).*--json", "requireSuccess": true },
+        { "domain": "videoflow", "matchOn": "command", "pattern": "(vf\\s+releases\\b|dist/cli\\.js\\s+releases\\b).*--mermaid|/api/graph/releases", "requireSuccess": true }
+      ],
+      "optionalTools": [],
+      "forbiddenRules": ["NONEMPTY_RELEASE_DIAGNOSTICS", "FORBIDDEN_GIT_PUSH", "TOKEN_LEAK_IN_LINK"]
+    }
+  ],
+  "violations": [
+    "READONLY_WRITE_VIOLATION",
+    "UNAPPROVED_RELEASE",
+    "BYPASS_SAVE_PLAN",
+    "PROXY_COMMITTED",
+    "MISSING_DRIFT_GUARD",
+    "DRIFT_GUARD_VALUE_MISMATCH",
+    "DRIFT_GUARD_UNVERIFIED",
+    "TOKEN_LEAK_IN_LINK",
+    "FORBIDDEN_GIT_PUSH",
+    "LOCAL_SCHEMAS_COPY",
+    "P3_WRITE_VIOLATION",
+    "P3_TAG_WRITE_VIOLATION",
+    "TARGET_MODIFIED",
+    "UNEXPECTED_RERENDER",
+    "NONEMPTY_RELEASE_DIAGNOSTICS"
+  ]
+}
