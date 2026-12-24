@@ -91,6 +91,23 @@ export class CheckoutError extends VideoFlowError {
   }
 }
 
+export class ArtifactError extends VideoFlowError {
+  readonly httpStatus: number;
+  readonly items: string[];
+
+  constructor(
+    code: string,
+    message: string,
+    httpStatus: number,
+    items: string[] = [],
+  ) {
+    const exitCode = httpStatus === 400 || httpStatus === 422 ? EXIT_CODE.VALIDATION : EXIT_CODE.GENERIC;
+    super(message, exitCode, code);
+    this.httpStatus = httpStatus;
+    this.items = items;
+  }
+}
+
 export const RELEASE_ERROR_STATUS = {
   INVALID_REQUEST: 400,
   INVALID_TAG_NAME: 400,

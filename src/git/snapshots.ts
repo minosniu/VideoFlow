@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { gitStdout, runGit, runGitBuffer } from './exec.js';
 import { EXCLUDED_REF_ARGS } from './ref-scope.js';
 import { lfsAttr, lfsObjectPath, parseLfsPointer, resolveGitCommonDir } from './lfs.js';
+import { classifyTextArtifacts, type TextArtifact } from './artifacts.js';
 import { assertPosixRelativePath } from '../paths.js';
 import { mimeFromPath } from '../gui/range.js';
 
@@ -56,6 +57,7 @@ export interface SnapshotAssetsResult {
   sha: string;
   allAssets: SnapshotAsset[];
   invalid: InvalidAsset[];
+  textArtifacts: TextArtifact[];
 }
 
 export function listSnapshots(repoDir: string, env?: NodeJS.ProcessEnv): SnapshotGraph {
@@ -95,6 +97,8 @@ export function resolveCommit(
 
 interface TreeBlob {
   path: string;
+  mode: string;
+  type: string;
   blobSha: string;
   blobSize: number;
 }
@@ -194,12 +198,13 @@ export function readSnapshotAssets(
     if (tabIdx === -1) continue;
     const meta = entry.slice(0, tabIdx).trim().split(/\s+/);
     const filePath = entry.slice(tabIdx + 1);
-    const type = meta[1];
+    const mode = meta[0] ?? '';
+    const type = meta[1] ?? '';
     const blobSha = meta[2] ?? '';
     const sizeRaw = meta[3] ?? '0';
     if (type !== 'blob') continue;
     const blobSize = sizeRaw === '-' ? 0 : Number(sizeRaw);
-    blobs.push({ path: filePath, blobSha, blobSize });
+    blobs.push({ path: filePath, mode, type, blobSha, blobSize });
   }
 
   const attrs = lfsAttr(
@@ -253,5 +258,7 @@ export function readSnapshotAssets(
     });
   }
 
-  return { sha, allAssets, invalid };
+  const textArtifacts = classifyTextArtifacts(blobs, attrs);
+
+  return { sha, allAssets, invalid, textArtifacts };
 }

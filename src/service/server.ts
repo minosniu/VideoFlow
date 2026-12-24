@@ -18,6 +18,7 @@ import {
   validateCheckoutRequest,
 } from '../git/checkout.js';
 import { BlockedError, CheckoutError, ReleaseError, SaveFailedError, VideoFlowError } from '../errors.js';
+import { readTextArtifact } from '../git/artifacts.js';
 import {
   createReleaseTag,
   MAX_RELEASE_BODY_BYTES,
@@ -78,10 +79,20 @@ const GUI_JS_ALLOWLIST = new Set([
 ]);
 const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 
-function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+function sendJson(
+  res: http.ServerResponse,
+  status: number,
+  body: unknown,
+  extraHeaders?: Record<string, string>,
+): void {
   const payload = JSON.stringify(body);
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      res.setHeader(k, v);
+    }
+  }
   res.setHeader('Content-Length', String(Buffer.byteLength(payload)));
   res.end(payload);
 }
@@ -362,6 +373,29 @@ export async function startServer(
           sendJson(res, 403, { code: 'FORBIDDEN_ORIGIN', error: 'Forbidden origin.', items: [] });
           return;
         }
+      }
+
+      if (method === 'GET' && pathname === '/api/artifact') {
+        const artifactHeaders = {
+          'X-Content-Type-Options': 'nosniff',
+          'Cache-Control': 'no-store',
+        };
+        const shaParam = url.searchParams.get('sha') ?? '';
+        const relPath = url.searchParams.get('path') ?? '';
+        try {
+          const artifact = readTextArtifact(repoDir, shaParam, relPath, options.env);
+          sendJson(res, 200, artifact, artifactHeaders);
+        } catch (err) {
+          const status = errorToStatus(err);
+          const code = err instanceof VideoFlowError ? err.code : 'INTERNAL_ERROR';
+          const error = err instanceof Error ? err.message : 'Unknown error';
+          const items =
+            err instanceof VideoFlowError && 'items' in err && Array.isArray(err.items)
+              ? err.items
+              : [];
+          sendJson(res, status, { code, error, items }, artifactHeaders);
+        }
+        return;
       }
 
       if (method === 'GET' && pathname === '/api/release/preview') {
