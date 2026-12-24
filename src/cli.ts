@@ -26,7 +26,7 @@ const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
   vf serve --repo <dir> [--port <n>] [--public-origin <https://host>] [--read-only]
-  vf save --repo <dir> --paths <paths...> [--message <msg>] [--json] [--project <id> --budget-cap-millionths <n>]
+  vf save --repo <dir> --paths <paths...> [--message <msg>] [--expect-head <sha>] [--expect-ref <ref>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf releases --repo <dir> [--mermaid|--json]
   vf release --repo <dir> --sha <sha> --tag <tag> [-m|--message <msg>] [--json]
@@ -97,6 +97,8 @@ function parseSaveArgs(args: string[]): {
   json: boolean;
   projectId?: string;
   budgetCapMillionths?: number;
+  expectHead?: string;
+  expectRef?: string;
 } {
   let repo = '';
   let message = 'snapshot';
@@ -105,6 +107,8 @@ function parseSaveArgs(args: string[]): {
   let requestId: string | undefined;
   let projectId: string | undefined;
   let budgetCapMillionths: number | undefined;
+  let expectHead: string | undefined;
+  let expectRef: string | undefined;
   const paths: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -123,6 +127,18 @@ function parseSaveArgs(args: string[]): {
       planFile = args[++i]!;
     } else if (arg === '--request-id' && i + 1 < args.length) {
       requestId = args[++i]!;
+    } else if (arg === '--expect-head' && i + 1 < args.length) {
+      const raw = args[++i]!.toLowerCase();
+      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(raw)) {
+        die('Invalid --expect-head value.', EXIT_CODE.VALIDATION);
+      }
+      expectHead = raw;
+    } else if (arg === '--expect-ref' && i + 1 < args.length) {
+      const raw = args[++i]!;
+      if (raw !== 'HEAD' && !raw.startsWith('refs/heads/')) {
+        die('Invalid --expect-ref value.', EXIT_CODE.VALIDATION);
+      }
+      expectRef = raw;
     } else if (arg === '--paths' && i + 1 < args.length) {
       while (i + 1 < args.length && !args[i + 1]!.startsWith('-')) {
         const raw = args[++i]!;
@@ -153,6 +169,9 @@ function parseSaveArgs(args: string[]): {
   if (planFile && paths.length > 0) {
     die('--plan and --paths are mutually exclusive.', EXIT_CODE.VALIDATION);
   }
+  if (planFile && (expectHead !== undefined || expectRef !== undefined)) {
+    die('--expect-head and --expect-ref cannot be used with --plan.', EXIT_CODE.VALIDATION);
+  }
   if (!planFile && paths.length === 0) {
     die('Missing required --paths <paths> or --plan <file>.', EXIT_CODE.VALIDATION);
   }
@@ -165,6 +184,8 @@ function parseSaveArgs(args: string[]): {
     json,
     ...(projectId !== undefined ? { projectId } : {}),
     ...(budgetCapMillionths !== undefined ? { budgetCapMillionths } : {}),
+    ...(expectHead !== undefined ? { expectHead } : {}),
+    ...(expectRef !== undefined ? { expectRef } : {}),
   };
 }
 

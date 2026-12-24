@@ -1,9 +1,9 @@
 ---
 name: videoflow
-description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.10）。
+description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.18）。
 ---
 
-# VideoFlow Skill (v0.5.17)
+# VideoFlow Skill (v0.5.18)
 
 本 Skill 使用 VideoFlow 现有命令集（`vf serve`、`vf save`、`vf releases`、`vf release`），原生 `git tag -a` 作为兜底。
 
@@ -35,7 +35,7 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 - 详见 [api-walkthrough.md](references/api-walkthrough.md) 与 `examples/*.json`。
 
 ### 4. 试剪导出（Cut）
-使用 OpenMontage 完成时间轴与导出后，仅针对本轮改动路径执行 `vf save --repo <dir> --paths <paths...> --message <msg> --json`。对照时间轴与成片文件双重校验。向用户交付可播放媒体时必须使用附件，不得仅提供 `127.0.0.1` 链接。
+使用 OpenMontage 完成时间轴与导出后，仅针对本轮改动路径执行 `vf save --repo <dir> --paths <paths...> --expect-head <sha> --expect-ref <ref> --message <msg> --json`。对照时间轴与成片文件双重校验。向用户交付审片结果时，同时提供代理 MP4 附件与不含 token 的 `<preview-url>/?sha=<fullSha>&filter=all` 链接（注意：`http://localhost:<port>` 仅在运行机器本机可访问）。
 
 ### 5. 发布定义（Publish — 依据 v0.5.10 §7）
 发布是指为**用户已明确批准的试剪提交**创建**本地附注标签（annotated tag）**：
@@ -57,3 +57,9 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 - Untagged `sourceSha` commits not reachable from any `refs/tags` or `refs/heads` are pinned to `refs/videoflow/sources/<sha>`.
 - Use `vf releases --repo <dir> [--mermaid|--json]` or `GET /api/graph/releases` to inspect release ancestry (`-->`) and LFS asset reuse (`-.->`) read-only.
 - Use `GET /api/release/preview` (read-only) to inspect diff counts against nearest upstream annotated tags and unmaterialized local LFS objects before publishing.
+
+## v0.5.18 Remote Preview & Concurrency Safety
+
+- `vf serve` supports repeatable `--public-origin <https://host>` (requires `VF_ACCESS_TOKEN`, min 16 bytes) and `--read-only`, with `POST /api/auth/login` cookie login and `GET /api/revision` polling.
+- `vf save --paths` supports `--expect-head <sha>` and `--expect-ref <HEAD|refs/heads/...>` to prevent HEAD drift under concurrent edits.
+- Pin failures emit `SOURCE_PIN_FAILED` warning without aborting manifest/index sync or record cleanup.
