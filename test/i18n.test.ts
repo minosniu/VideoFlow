@@ -219,4 +219,11 @@ describe('i18n module', () => {
       assert.ok(html.includes(attr), `index.html missing ${attr}`);
     }
   });
+
+  it('v0.5.23 regression: cart.apply, cart.save, and cart.clear differ between zh-CN and en-US', async () => {
+    const { t } = await loadI18n();
+    assert.notEqual(t('cart.apply', {}, 'zh-CN'), t('cart.apply', {}, 'en-US'));
+    assert.notEqual(t('cart.save', { count: 2 }, 'zh-CN'), t('cart.save', { count: 2 }, 'en-US'));
+    assert.notEqual(t('cart.clear', {}, 'zh-CN'), t('cart.clear', {}, 'en-US'));
+  });
 });
