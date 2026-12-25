@@ -1,4 +1,4 @@
-# VideoFlow API Walkthrough (v0.5.18)
+# VideoFlow API Walkthrough (v0.5.21)
 
 ## 1. 依赖预检（Preflight）
 
@@ -13,7 +13,8 @@ git status -sb && git rev-parse HEAD
 
 - `GET /api/revision` — 返回 `{ revision, headSha, headRef, workspaceId, readOnly }`（最多 3 次 git 调用，已排除 `refs/stash` 与 `refs/multica/*`）。
 - `GET /api/snapshots` — 获取提交图、`headSha`、`headRef`、`workspaceId` 与 `readOnly`。
-- `GET /api/show?sha=<fullSha>` — 获取该提交下由 `filter=lfs` 判定的素材列表。
+- `GET /api/show?sha=<fullSha>` — 获取该提交下由 `filter=lfs` 判定的素材列表以及 `textArtifacts`（`artifacts/` 下的非 LFS 文本产物与 `.videoflow/sources.json`）。
+- `GET /api/artifact?sha=<fullSha>&path=<p>` — 只读获取单个文本产物（响应含 `X-Content-Type-Options: nosniff`、`Cache-Control: no-store`）。错误矩阵：`400 INVALID_REQUEST`（缺参/非法 SHA）、`400 INVALID_PATH`（非法或非规范路径）、`403 ARTIFACT_FORBIDDEN`（非白名单根目录/敏感路径/不允许扩展名/LFS 指针）、`404 ARTIFACT_NOT_FOUND`（提交或文件不存在、symlink/非 blob）、`415 NOT_TEXT`（含 NUL 或非法 UTF-8）、`422 ARTIFACT_TOO_LARGE`（> 256 KB）、`401 UNAUTHORIZED`（启用令牌且未认证）。
 - `GET /api/media?sha=<fullSha>&path=<p>&oid=<oid>` — 读取本地 LFS 对象字节（支持 `Range`；返回 `X-Content-Type-Options: nosniff`、`Content-Security-Policy: sandbox`；非音视频/图片返回 `Content-Disposition: attachment`）。
 - `GET /api/graph/releases` — 读取发布标签祖先图与复用关系。
 - `GET /api/release/preview?sha=<fullSha>` — 只读预览发布变更统计与未物化 LFS 对象。

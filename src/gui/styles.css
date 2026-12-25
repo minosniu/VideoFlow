@@ -150,6 +150,8 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   box-shadow: 0 10px 30px rgba(0,0,0,0.5);
   display: none;
 }
+#popover.pinned { border-color: var(--accent); }
+button.in-cart { color: var(--head); border-color: var(--head); }
 #popover img, #popover video, #popover audio { width: 100%; max-height: 220px; border-radius: 4px; }
 dialog {
   background: var(--panel);
@@ -196,3 +198,9 @@ input[type="text"] {
 #toast.ok { border-color: var(--head); background: #14261c; }
 #toast.error { border-color: var(--danger); background: #2a1618; }
 #toast.warn { border-color: var(--warn); background: #2b2412; }
+.artifacts-details { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.artifacts-details summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+#artifact-dialog { width: 720px; max-width: 95vw; }
+#artifact-meta { font-size: 11px; margin-bottom: 8px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+#artifact-content { max-height: 60vh; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px; font-size: 12px; white-space: pre-wrap; word-break: break-word; margin: 0; }
+#artifact-notice { font-size: 12px; margin-bottom: 6px; color: var(--warn); }

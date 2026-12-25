@@ -1,9 +1,9 @@
 ---
 name: videoflow
-description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.20）。
+description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.21）。
 ---
 
-# VideoFlow Skill (v0.5.20)
+# VideoFlow Skill (v0.5.21)
 
 本 Skill 使用 VideoFlow 现有命令集（`vf serve`、`vf save`、`vf releases`、`vf release`）。若 `vf release` 不可用，立即停止并汇报。
 
@@ -67,3 +67,8 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 - `vf serve` supports repeatable `--public-origin <https://host>` (requires `VF_ACCESS_TOKEN`, min 16 bytes) and `--read-only`, with `POST /api/auth/login` cookie login and `GET /api/revision` polling.
 - `vf save --paths` supports `--expect-head <sha>` and `--expect-ref <HEAD|refs/heads/...>` to prevent HEAD drift under concurrent edits.
 - Pin failures emit `SOURCE_PIN_FAILED` warning without aborting manifest/index sync or record cleanup.
+
+## v0.5.21 Read-Only Artifact Viewer
+
+- `GET /api/show` includes `textArtifacts` (non-LFS text files under `artifacts/` and `.videoflow/sources.json`).
+- `GET /api/artifact?sha=<fullSha>&path=<p>` serves read-only text artifacts with `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.

@@ -242,4 +242,104 @@ describe('P1: pure UI state modules and asset kind', () => {
     assert.equal(headStatusText({ shortSha: '', branch: 'main', unbornLabel: '未提交' }), 'main (未提交)');
     assert.equal(headStatusText({ shortSha: '', branch: null, unbornLabel: '未提交' }), '');
   });
+
+  it('v0.5.21 S3: cart-state persistence, validation, and applyAvailability', async () => {
+    const { createCartState } = await loadGui('cart-state.js');
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+    };
+    const sha1 = 'a'.repeat(40);
+    const sha2 = 'b'.repeat(40);
+    const oid1 = '1'.repeat(64);
+    const oid2 = '2'.repeat(64);
+
+    const cart = createCartState({ storage });
+    cart.hydrate('vf_cart_v1:ws1');
+    assert.equal(cart.count(), 0);
+    cart.add({ sourceSha: sha1, sourcePath: 'clips/a.mp4', oid: oid1, size: 100, kind: 'video', localAvailable: true });
+    cart.add({ sourceSha: sha2, sourcePath: 'clips/b.mp4', oid: oid2, size: 200, kind: 'video', localAvailable: true });
+    cart.setChecked({ sourceSha: sha2, sourcePath: 'clips/b.mp4', oid: oid2 }, false);
+
+    // Persisted payload must NOT contain localAvailable
+    const saved = JSON.parse(store.get('vf_cart_v1:ws1') || '[]');
+    assert.equal(saved.length, 2);
+    assert.equal('localAvailable' in saved[0], false);
+
+    // New instance hydrates with localAvailable: null (pending)
+    const cart2 = createCartState({ storage });
+    cart2.hydrate('vf_cart_v1:ws1');
+    assert.equal(cart2.count(), 2);
+    assert.equal(cart2.pendingCount(), 2);
+    assert.equal(cart2.items()[0].localAvailable, null);
+    assert.equal(cart2.items()[1].checked, false);
+
+    cart2.applyAvailability(sha1, [{ path: 'clips/a.mp4', oid: oid1, localAvailable: true }]);
+    assert.equal(cart2.pendingCount(), 1);
+    assert.equal(cart2.items()[0].localAvailable, true);
+    cart2.applyAvailability(sha2, []);
+    assert.equal(cart2.pendingCount(), 0);
+    assert.equal(cart2.items()[1].localAvailable, false);
+
+    // One corrupt entry drops the whole payload
+    store.set('vf_cart_v1:ws2', JSON.stringify([
+      { sourceSha: sha1, sourcePath: 'clips/a.mp4', oid: oid1, size: 10, kind: 'video', checked: true },
+      { sourceSha: sha1, sourcePath: 'clips/./bad.mp4', oid: oid1, size: 10, kind: 'video', checked: true },
+    ]));
+    const cart3 = createCartState({ storage });
+    assert.equal(cart3.hydrate('vf_cart_v1:ws2'), 0);
+    assert.equal(cart3.count(), 0);
+
+    // Throwing storage degrades cleanly to memory-only
+    const throwingStorage = {
+      getItem: () => { throw new Error('denied'); },
+      setItem: () => { throw new Error('quota'); },
+    };
+    const cart4 = createCartState({ storage: throwingStorage });
+    assert.equal(cart4.hydrate('vf_cart_v1:ws3'), 0);
+    assert.equal(cart4.add({ sourceSha: sha1, sourcePath: 'a.mp4', oid: oid1, size: 1, kind: 'video', localAvailable: true }), true);
+    assert.equal(cart4.count(), 1);
+  });
+
+  it('v0.5.21 S3: preview-state hover/pinned modes and pin()', async () => {
+    const { createPreviewState } = await loadGui('preview-state.js');
+    const preview = createPreviewState();
+    assert.equal(preview.mode(), null);
+    assert.equal(preview.isPinned(), false);
+    assert.equal(preview.pin(), false);
+
+    const r1 = preview.open('k1');
+    assert.equal(r1.mode, 'hover');
+    assert.equal(preview.mode(), 'hover');
+    assert.equal(preview.isPinned(), false);
+    assert.equal(preview.pin(), true);
+    assert.equal(preview.isPinned(), true);
+
+    const r2 = preview.open('k2', { mode: 'pinned' });
+    assert.equal(r1.signal?.aborted, true);
+    assert.equal(r2.mode, 'pinned');
+    assert.equal(preview.isPinned(), true);
+
+    preview.close();
+    assert.equal(preview.mode(), null);
+    assert.equal(preview.isPinned(), false);
+    assert.equal(r2.signal?.aborted, true);
+  });
+
+  it('v0.5.21 S3: listBranchRefs (drops */HEAD) and formatCompactTime', async () => {
+    const { listBranchRefs, formatCompactTime } = await loadGui('checkout-state.js');
+    assert.deepEqual(
+      listBranchRefs(['HEAD -> main', 'origin/HEAD', 'origin/main', 'main', 'tag: v1', 'refs/videoflow/x', 'feat/a']),
+      ['main', 'origin/main', 'feat/a'],
+    );
+
+    const iso = '2026-05-12T08:09:00.000Z';
+    const d = new Date(iso);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const expected = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    assert.equal(formatCompactTime(iso), expected);
+    assert.equal(formatCompactTime('not-a-date'), '');
+    assert.equal(formatCompactTime(''), '');
+  });
 });

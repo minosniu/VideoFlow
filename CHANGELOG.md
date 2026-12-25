@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.21
+
+- **Stage 1 (Backend fixes & performance)**: Added `runGitBuffer` with `maxBuffer` (default 64 MiB); rewrote `readBlobsBatch` with Buffer cursor slicing; prefiltered LFS pointers (`0 < blobSize <= 1024`) and cached `resolveGitCommonDir()`; replaced `/api/media` full snapshot read with single-path helper `readSingleLfsAsset`; added stream `error`/`close` handlers and `createBoundedSet(max = 4096)`; fixed tag ref validation in `checkout.ts`.
+- **Stage 2 (Text-artifact backend)**: Added `src/git/artifacts.ts`, `ArtifactError`, `textArtifacts` in `/api/show` (excluding symlinks/non-blobs and keeping `.videoflow/sources.json`), and read-only `GET /api/artifact` with `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
+- **Stage 3 (Front-end hardening & usability)**: Added safe `localStorage` cart hydration and `applyAvailability`; `hover`/`pinned` preview modes with bounds clamping; add-to-cart feedback; async locks and `RESULT_UNKNOWN` handling in `save-confirm`/`reconcilePending`; `#reuse-popover` Escape & outside-click close; `createGraphRefresher` wrapper; reauth query preservation; `#btn-copy-link`; `listBranchRefs` (dropping `*/HEAD`) and `formatCompactTime`; zh-CN/en-US i18n keys.
+- **Stage 4 (Artifact viewer GUI)**: Added `src/gui/artifact-viewer.js` (allowlisted in `server.ts`), `getArtifact` in `api-client.js`, collapsible read-only artifacts section, `<dialog id="artifact-dialog">` with `textContent`-only rendering, JSON pretty/raw toggle, `415 NOT_TEXT` handling, abort-on-close, and Escape guard.
+- **Stage 5 (Release wrap-up & archive)**: Bumped version to `0.5.21`, updated `README.md`, `CHANGELOG.md`, `skills/videoflow/SKILL.md` (≤ 6144 B), `skills/videoflow/references/api-walkthrough.md`, `test/version.test.ts`, `test/skill-docs.test.ts`, archived proposal to `docs/specs/v0.5.21.md`, and recorded A1–A10 results.
+
 ## 0.5.20
 
 - **Stage 0 (CLI field adapter)**: Verified real Multica CLI JSON fields and locked them into the `ADAPTER` layer of `scripts/trace/multica-prompt-trace.mjs`.

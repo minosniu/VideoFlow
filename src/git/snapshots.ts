@@ -1,7 +1,9 @@
 import fs from 'node:fs';
-import { gitStdout, runGit } from './exec.js';
+import { gitStdout, runGit, runGitBuffer } from './exec.js';
 import { EXCLUDED_REF_ARGS } from './ref-scope.js';
-import { lfsAttr, lfsObjectPath, parseLfsPointer } from './lfs.js';
+import { lfsAttr, lfsObjectPath, parseLfsPointer, resolveGitCommonDir } from './lfs.js';
+import { classifyTextArtifacts, type TextArtifact } from './artifacts.js';
+import { assertPosixRelativePath } from '../paths.js';
 import { mimeFromPath } from '../gui/range.js';
 
 export type AssetKind = 'image' | 'video' | 'audio' | 'other';
@@ -55,6 +57,7 @@ export interface SnapshotAssetsResult {
   sha: string;
   allAssets: SnapshotAsset[];
   invalid: InvalidAsset[];
+  textArtifacts: TextArtifact[];
 }
 
 export function listSnapshots(repoDir: string, env?: NodeJS.ProcessEnv): SnapshotGraph {
@@ -94,6 +97,8 @@ export function resolveCommit(
 
 interface TreeBlob {
   path: string;
+  mode: string;
+  type: string;
   blobSha: string;
   blobSize: number;
 }
@@ -108,7 +113,7 @@ export function readBlobsBatch(
   if (unique.length === 0) {
     return result;
   }
-  const raw = runGit(['cat-file', '--batch'], {
+  const raw = runGitBuffer(['cat-file', '--batch'], {
     cwd: repoDir,
     env,
     input: `${unique.join('\n')}\n`,
@@ -116,9 +121,9 @@ export function readBlobsBatch(
 
   let offset = 0;
   for (let i = 0; i < unique.length && offset < raw.length; i++) {
-    const nl = raw.indexOf('\n', offset);
+    const nl = raw.indexOf(0x0a, offset);
     if (nl === -1) break;
-    const header = raw.slice(offset, nl);
+    const header = raw.subarray(offset, nl).toString('utf8');
     offset = nl + 1;
     const parts = header.split(' ');
     const sha = parts[0] ?? '';
@@ -127,17 +132,57 @@ export function readBlobsBatch(
       continue;
     }
     const byteLen = Number(parts[2] ?? '0');
-    // cat-file --batch returns byte length; compute buffer slice safely for UTF-8 content
-    const restBuf = Buffer.from(raw.slice(offset), 'utf8');
-    const content = restBuf.subarray(0, byteLen).toString('utf8');
-    const consumedChars = Buffer.from(content, 'utf8').toString('utf8').length;
-    result.set(sha, content);
-    offset += consumedChars;
-    if (raw[offset] === '\n') {
+    if (!Number.isSafeInteger(byteLen) || byteLen < 0) {
+      break;
+    }
+    const end = Math.min(offset + byteLen, raw.length);
+    result.set(sha, raw.subarray(offset, end).toString('utf8'));
+    offset = end;
+    if (raw[offset] === 0x0a) {
       offset += 1;
     }
   }
   return result;
+}
+
+export function readSingleLfsAsset(
+  repoDir: string,
+  sha: string,
+  relPath: string,
+  env?: NodeJS.ProcessEnv,
+): { oid: string; size: number } | null {
+  const normalized = assertPosixRelativePath(relPath);
+  if (normalized !== relPath) {
+    throw new Error(`Non-canonical path: ${relPath}`);
+  }
+  if (normalized.startsWith('.videoflow/')) {
+    return null;
+  }
+  const attrs = lfsAttr(repoDir, [normalized], sha, env);
+  if (attrs.get(normalized) !== true) {
+    return null;
+  }
+  const sizeRes = runGit(['cat-file', '-s', `${sha}:${normalized}`], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  if (sizeRes.status !== 0) {
+    return null;
+  }
+  const blobSize = Number(sizeRes.stdout.trim());
+  if (!Number.isSafeInteger(blobSize) || blobSize <= 0 || blobSize > 1024) {
+    return null;
+  }
+  const contentRes = runGit(['cat-file', '-p', `${sha}:${normalized}`], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  if (contentRes.status !== 0) {
+    return null;
+  }
+  return parseLfsPointer(contentRes.stdout);
 }
 
 export function readSnapshotAssets(
@@ -153,13 +198,13 @@ export function readSnapshotAssets(
     if (tabIdx === -1) continue;
     const meta = entry.slice(0, tabIdx).trim().split(/\s+/);
     const filePath = entry.slice(tabIdx + 1);
-    const type = meta[1];
+    const mode = meta[0] ?? '';
+    const type = meta[1] ?? '';
     const blobSha = meta[2] ?? '';
     const sizeRaw = meta[3] ?? '0';
     if (type !== 'blob') continue;
-    if (filePath.startsWith('.videoflow/')) continue;
     const blobSize = sizeRaw === '-' ? 0 : Number(sizeRaw);
-    blobs.push({ path: filePath, blobSha, blobSize });
+    blobs.push({ path: filePath, mode, type, blobSha, blobSize });
   }
 
   const attrs = lfsAttr(
@@ -169,18 +214,20 @@ export function readSnapshotAssets(
     env,
   );
 
-  const lfsBlobs = blobs.filter((b) => attrs.get(b.path) === true);
+  const lfsBlobs = blobs.filter((b) => !b.path.startsWith('.videoflow/') && attrs.get(b.path) === true);
+  const pointerCandidates = lfsBlobs.filter((b) => b.blobSize > 0 && b.blobSize <= 1024);
   const contents = readBlobsBatch(
     repoDir,
-    lfsBlobs.map((b) => b.blobSha),
+    pointerCandidates.map((b) => b.blobSha),
     env,
   );
 
+  const commonDir = resolveGitCommonDir(repoDir, env);
   const allAssets: SnapshotAsset[] = [];
   const invalid: InvalidAsset[] = [];
 
   for (const blob of lfsBlobs) {
-    if (blob.blobSize >= 1024) {
+    if (blob.blobSize <= 0 || blob.blobSize > 1024) {
       invalid.push({ path: blob.path, reason: 'INVALID_POINTER' });
       continue;
     }
@@ -194,7 +241,7 @@ export function readSnapshotAssets(
       invalid.push({ path: blob.path, reason: 'INVALID_POINTER' });
       continue;
     }
-    const objPath = lfsObjectPath(repoDir, pointer.oid, env);
+    const objPath = lfsObjectPath(repoDir, pointer.oid, env, commonDir);
     let localAvailable = false;
     try {
       const st = fs.lstatSync(objPath);
@@ -211,5 +258,7 @@ export function readSnapshotAssets(
     });
   }
 
-  return { sha, allAssets, invalid };
+  const textArtifacts = classifyTextArtifacts(blobs, attrs);
+
+  return { sha, allAssets, invalid, textArtifacts };
 }

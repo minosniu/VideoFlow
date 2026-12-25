@@ -7,7 +7,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { lfsObjectPath } from '../src/git/lfs.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
-import { startServer } from '../src/service/server.js';
+import { createBoundedSet, startServer } from '../src/service/server.js';
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, {
@@ -664,6 +664,114 @@ describe('P4: CLI and server', () => {
     } finally {
       await srv2.close();
       fs.rmSync(detachedRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('S1: createBoundedSet(2) evicts oldest and refreshes on has()', () => {
+    const s = createBoundedSet(2);
+    s.add('a');
+    s.add('b');
+    assert.equal(s.size, 2);
+    assert.equal(s.has('a'), true); // refresh 'a', so 'b' is oldest
+    s.add('c'); // evicts 'b'
+    assert.equal(s.size, 2);
+    assert.equal(s.has('a'), true);
+    assert.equal(s.has('b'), false);
+    assert.equal(s.has('c'), true);
+  });
+
+  it('S1: /api/media runs 0 ls-tree on Range, enforces error matrix, and survives aborted stream', async () => {
+    const repo = makeTempRepo();
+    const traceFile = path.join(os.tmpdir(), `vf-s1-media-${Date.now()}.log`);
+    const env = { ...process.env, GIT_TRACE: traceFile };
+    const sha = resolveCommit(repo, 'HEAD');
+    const snap = readSnapshotAssets(repo, sha);
+    const clip = snap.allAssets[0]!;
+    fs.writeFileSync(traceFile, '');
+    const srv = await startServer(repo, { port: 0, env });
+    try {
+      // Range request runs 0 ls-tree
+      const rangeRes = await fetch(
+        `${srv.url}/api/media?sha=${sha}&path=${encodeURIComponent(clip.path)}&oid=${clip.oid}`,
+        { headers: { Range: 'bytes=0-3' } },
+      );
+      assert.equal(rangeRes.status, 206);
+      assert.equal(await rangeRes.text(), '0123');
+      const trace = fs.readFileSync(traceFile, 'utf8');
+      assert.equal((trace.match(/git ls-tree/g) ?? []).length, 0);
+
+      // Unsatisfiable range -> 416
+      const badRange = await fetch(
+        `${srv.url}/api/media?sha=${sha}&path=${encodeURIComponent(clip.path)}&oid=${clip.oid}`,
+        { headers: { Range: 'bytes=9999-10000' } },
+      );
+      assert.equal(badRange.status, 416);
+
+      // Path/OID mismatch -> 404 ASSET_NOT_FOUND
+      const wrongOid = await fetch(
+        `${srv.url}/api/media?sha=${sha}&path=${encodeURIComponent(clip.path)}&oid=${'a'.repeat(64)}`,
+      );
+      assert.equal(wrongOid.status, 404);
+      assert.equal(((await wrongOid.json()) as { code: string }).code, 'ASSET_NOT_FOUND');
+
+      // .videoflow/sources.json -> 404
+      const vfPath = await fetch(
+        `${srv.url}/api/media?sha=${sha}&path=${encodeURIComponent('.videoflow/sources.json')}&oid=${clip.oid}`,
+      );
+      assert.equal(vfPath.status, 404);
+
+      // Traversal / non-canonical path -> 400
+      const travPath = await fetch(
+        `${srv.url}/api/media?sha=${sha}&path=${encodeURIComponent('a/../b')}&oid=${clip.oid}`,
+      );
+      assert.equal(travPath.status, 400);
+
+      // Abort mid-stream -> next request still gets 200
+      await new Promise<void>((resolve) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: srv.port,
+            path: `/api/media?sha=${sha}&path=${encodeURIComponent(clip.path)}&oid=${clip.oid}`,
+          },
+          (res) => {
+            res.once('data', () => {
+              req.destroy();
+              resolve();
+            });
+          },
+        );
+        req.on('error', () => resolve());
+        req.end();
+      });
+      const afterAbort = await fetch(
+        `${srv.url}/api/media?sha=${sha}&path=${encodeURIComponent(clip.path)}&oid=${clip.oid}`,
+      );
+      assert.equal(afterAbort.status, 200);
+      assert.equal((await afterAbort.text()).length, 16);
+
+      // Corrupt object -> 409 OBJECT_CORRUPT
+      const objPath = lfsObjectPath(repo, clip.oid);
+      const origContent = fs.readFileSync(objPath);
+      fs.writeFileSync(objPath, Buffer.from('corrupt'));
+      const corruptRes = await fetch(
+        `${srv.url}/api/media?sha=${sha}&path=${encodeURIComponent(clip.path)}&oid=${clip.oid}`,
+      );
+      assert.equal(corruptRes.status, 409);
+      assert.equal(((await corruptRes.json()) as { code: string }).code, 'OBJECT_CORRUPT');
+
+      // Missing object -> 404 OBJECT_MISSING
+      fs.unlinkSync(objPath);
+      const missingRes = await fetch(
+        `${srv.url}/api/media?sha=${sha}&path=${encodeURIComponent(clip.path)}&oid=${clip.oid}`,
+      );
+      assert.equal(missingRes.status, 404);
+      assert.equal(((await missingRes.json()) as { code: string }).code, 'OBJECT_MISSING');
+      fs.writeFileSync(objPath, origContent);
+    } finally {
+      await srv.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(traceFile, { force: true });
     }
   });
 });

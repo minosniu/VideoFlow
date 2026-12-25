@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { GitError } from '../src/errors.js';
 import { lfsObjectPath } from '../src/git/lfs.js';
 import { lockFilePath, withWriteLock } from '../src/git/lock.js';
-import { listSnapshots, readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
+import { listSnapshots, readBlobsBatch, readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 
 function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync('git', args, {
@@ -159,6 +159,74 @@ describe('P1: git/lfs core and snapshots', () => {
       assert.throws(() => listSnapshots(corruptRepo), (err: unknown) => err instanceof GitError);
     } finally {
       fs.rmSync(corruptRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('S1: readBlobsBatch handles mixed missing/binary/text batch without misaligning', () => {
+    const repo = makeTempRepo();
+    try {
+      const binFile = path.join(repo, 'bin.dat');
+      const txtFile = path.join(repo, 'hello.txt');
+      fs.writeFileSync(binFile, Buffer.from([0xff, 0xfe, 0x00, 0x80, 0xc3, 0x28, 0x0a]));
+      fs.writeFileSync(txtFile, 'alpha\nbeta\n');
+      const binSha = git(repo, ['hash-object', '-w', '--no-filters', binFile]);
+      const txtSha = git(repo, ['hash-object', '-w', '--no-filters', txtFile]);
+      const missingSha = '0'.repeat(40);
+
+      const batch = readBlobsBatch(repo, [binSha, missingSha, txtSha]);
+      assert.equal(batch.has(missingSha), false);
+      assert.equal(batch.has(binSha), true);
+      assert.equal(batch.get(txtSha), 'alpha\nbeta\n');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('S1: readSnapshotAssets handles non-UTF-8 LFS blob, >1MB LFS blob, and spawns 1 ls-tree + 1 rev-parse --git-common-dir', () => {
+    const repo = makeTempRepo();
+    const traceFile = path.join(os.tmpdir(), `vf-s1-trace-${Date.now()}.log`);
+    try {
+      fs.writeFileSync(
+        path.join(repo, '.gitattributes'),
+        '*.bin filter=lfs diff=lfs merge=lfs -text\n',
+      );
+      fs.writeFileSync(path.join(repo, 'a.bin'), Buffer.from('asset-a'));
+      fs.writeFileSync(path.join(repo, 'b.bin'), Buffer.from('asset-b'));
+      fs.writeFileSync(path.join(repo, 'c.bin'), Buffer.from('asset-c'));
+      git(repo, ['add', '.']);
+
+      // Add a non-UTF-8 blob (<= 1024 B) directly to the index under filter=lfs
+      const rawBinPath = path.join(repo, 'badutf8.bin');
+      fs.writeFileSync(rawBinPath, Buffer.from([0xff, 0xfe, 0x00, 0x81, 0x90, 0x0a]));
+      const rawBinSha = git(repo, ['hash-object', '-w', '--no-filters', rawBinPath]);
+      git(repo, ['update-index', '--add', '--cacheinfo', `100644,${rawBinSha},badutf8.bin`]);
+
+      // Add a >1 MB blob directly to the index under filter=lfs
+      const bigPath = path.join(repo, 'big.bin');
+      fs.writeFileSync(bigPath, Buffer.alloc(1024 * 1024 + 16, 0x41));
+      const bigSha = git(repo, ['hash-object', '-w', '--no-filters', bigPath]);
+      git(repo, ['update-index', '--add', '--cacheinfo', `100644,${bigSha},big.bin`]);
+
+      git(repo, ['commit', '-m', 's1-batch']);
+      const sha = resolveCommit(repo, 'HEAD');
+
+      fs.writeFileSync(traceFile, '');
+      const env = { ...process.env, GIT_TRACE: traceFile };
+      const res = readSnapshotAssets(repo, sha, env);
+      const trace = fs.readFileSync(traceFile, 'utf8');
+
+      assert.deepEqual(
+        res.allAssets.map((a) => a.path).sort(),
+        ['a.bin', 'b.bin', 'c.bin'],
+      );
+      const invalidMap = new Map(res.invalid.map((i) => [i.path, i.reason]));
+      assert.equal(invalidMap.get('badutf8.bin'), 'INVALID_POINTER');
+      assert.equal(invalidMap.get('big.bin'), 'INVALID_POINTER');
+      assert.equal((trace.match(/git ls-tree/g) ?? []).length, 1);
+      assert.equal((trace.match(/git rev-parse --git-common-dir/g) ?? []).length, 1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(traceFile, { force: true });
     }
   });
 });

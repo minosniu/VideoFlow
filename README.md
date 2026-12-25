@@ -1,4 +1,4 @@
-# VideoFlow v0.5.20
+# VideoFlow v0.5.21
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 
@@ -152,7 +152,7 @@ On an empty repo, `/api/snapshots` returns `200` with `headSha: null`; the GUI s
   bash scripts/acceptance/v0519-cold-start-rehearsal.sh --duration 60 --keep
   ```
   Then open the printed repository path with `vf serve --repo <printed-repo> --port 4173` to inspect `V1 → V2 → V3` and the dashed reuse edge `V1 ⇢ V3`.
-- **Acceptance records:** See [skills/videoflow/references/acceptance-template.md](skills/videoflow/references/acceptance-template.md) for the real-environment acceptance tables (including v0.5.20 `T1–T8` results) and [docs/guides/v0.5.20-acceptance-steps.md](docs/guides/v0.5.20-acceptance-steps.md) for the step-by-step `T1–T8` natural-language acceptance guide (Given-When-Then).
+- **Acceptance records:** See [skills/videoflow/references/acceptance-template.md](skills/videoflow/references/acceptance-template.md) for the real-environment acceptance tables (including v0.5.20 `T1–T8` results) and [docs/guides/v0.5.20-acceptance-steps.md](docs/guides/v0.5.20-acceptance-steps.md) for the step-by-step `T1–T8` natural-language acceptance guide (Given-When-Then). v0.5.21 (`docs/specs/v0.5.21.md`) 已于 2026-12-25 验收通过。
 
 ## Attribution / 署名
 

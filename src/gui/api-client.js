@@ -59,3 +59,10 @@ export function getReleasePreview(sha, opts = {}) {
     signal: opts.signal,
   });
 }
+
+export function getArtifact(sha, relPath, opts = {}) {
+  return fetch(
+    `/api/artifact?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(relPath)}`,
+    { signal: opts.signal },
+  );
+}

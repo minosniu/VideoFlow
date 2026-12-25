@@ -3,18 +3,19 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.20</title>
+  <title>VideoFlow v0.5.21</title>
   <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
     <div>
-      <strong>VideoFlow v0.5.20</strong>
+      <strong>VideoFlow v0.5.21</strong>
       <span id="header-ref" class="muted mono"></span>
       <span id="readonly-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="readonly.badge">只读审片</span>
     </div>
     <div style="display:flex;align-items:center;gap:10px;">
       <div id="status-msg" class="muted"></div>
+      <button id="btn-copy-link" type="button" data-i18n="link.copy">复制链接</button>
       <button id="btn-refresh" type="button" data-i18n="toolbar.refresh">刷新</button>
       <button id="btn-lang" type="button">EN</button>
     </div>
@@ -112,6 +113,20 @@
     </div>
   </dialog>
 
+  <dialog id="artifact-dialog">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+      <strong id="artifact-path" class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></strong>
+      <button id="artifact-close" type="button" data-i18n="artifacts.close">关闭</button>
+    </div>
+    <div id="artifact-meta" class="muted mono"></div>
+    <div class="actions" style="margin-bottom:8px;">
+      <button id="artifact-copy" type="button" data-i18n="artifacts.copy">复制内容</button>
+      <button id="artifact-toggle-format" type="button" style="display:none;"></button>
+    </div>
+    <div id="artifact-notice" role="status" aria-live="polite"></div>
+    <pre id="artifact-content" class="mono"></pre>
+  </dialog>
+
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script type="module">
@@ -119,13 +134,15 @@
     import { createCartState } from '/gui/cart-state.js';
     import {
       createGraphClickController,
+      formatCompactTime,
+      listBranchRefs,
       pickBranchRef,
       resolveTagCheckout,
       tagClickKey,
     } from '/gui/checkout-state.js';
     import { buildDeepLinkSearch, parseDeepLink, resolveInitialSelection } from '/gui/deep-link.js';
     import { canCheckout, cartButtonState, releaseModalView } from '/gui/readonly-view.js';
-    import { createRevisionPoller } from '/gui/revision-sync.js';
+    import { createGraphRefresher, createRevisionPoller } from '/gui/revision-sync.js';
     import {
       buildUnifiedGraph,
       layoutGraph,
@@ -141,6 +158,16 @@
     import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState } from '/gui/preview-state.js';
     import { initReleaseModal } from '/gui/release-modal.js';
+    import {
+      artifactErrorMessage,
+      createArtifactViewerState,
+      formatArtifactContent,
+    } from '/gui/artifact-viewer.js';
+
+    const artifactViewer = createArtifactViewerState();
+    let artifactRawContent = '';
+    let artifactCurrentExt = '';
+    let artifactPretty = false;
 
     const langStore = createLangStore(typeof localStorage !== 'undefined' ? localStorage : undefined);
     let currentLang = langStore.get();
@@ -164,11 +191,32 @@
       if (btnLang) btnLang.textContent = t('lang.toggle');
     }
 
+    function safeLocalStorage() {
+      try {
+        if (typeof localStorage === 'undefined') return undefined;
+        return {
+          getItem(k) {
+            try { return localStorage.getItem(k); } catch { return null; }
+          },
+          setItem(k, v) {
+            try { localStorage.setItem(k, v); } catch {}
+          },
+          removeItem(k) {
+            try { localStorage.removeItem(k); } catch {}
+          },
+        };
+      } catch {
+        return undefined;
+      }
+    }
+
+    const storage = safeLocalStorage();
     const PENDING_KEY = 'vf_pending_save_v059';
-    const cart = createCartState();
+    const cart = createCartState({ storage });
+    let cartHydrated = false;
+    const addBtnByKey = new Map();
     const preview = createPreviewState();
     const graphClick = createGraphClickController({ windowMs: 400 });
-    let graphSeq = 0;
     let assetSeq = 0;
     let hasInitialLoad = false;
 
@@ -190,6 +238,10 @@
       headRef: null,
       cartBaseSha: '',
       checkoutInFlight: false,
+      applyInFlight: false,
+      planInFlight: false,
+      saveInFlight: false,
+      saveBlockedUnknown: false,
       snapshots: [],
       selectedSha: '',
       currentPlan: null,
@@ -241,53 +293,71 @@
       clearTimeout(closeTimer);
       preview.close();
       stopPopoverMedia();
-      $('popover').style.display = 'none';
+      const pop = $('popover');
+      pop.classList.remove('pinned');
+      pop.style.display = 'none';
       if (returnFocus && lastTriggerEl) {
         lastTriggerEl.focus();
       }
     }
 
     function scheduleClose() {
+      if (preview.isPinned()) return;
       clearTimeout(closeTimer);
       closeTimer = setTimeout(() => closePopover(false), 200);
     }
 
-    function openPopoverFor(asset, anchorEl) {
+    function renderPopoverContent(asset, anchorEl, req) {
+      const pop = $('popover');
+      const rect = anchorEl.getBoundingClientRect();
+      pop.style.left = `${Math.max(8, Math.min(rect.left + 20, window.innerWidth - 360))}px`;
+      pop.style.top = `${Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 280))}px`;
+      pop.classList.toggle('pinned', preview.isPinned());
+      pop.style.display = 'block';
+      $('pop-title').textContent = asset.path;
+      const body = $('pop-body');
+      stopPopoverMedia();
+      body.innerHTML = '';
+
+      if (!asset.localAvailable) {
+        body.append(el('div', { class: 'banner error' }, t('preview.missingObject')));
+        return;
+      }
+      if (asset.kind === 'other') {
+        body.append(el('div', { class: 'banner' }, t('preview.unsupported')));
+        return;
+      }
+      if (!preview.isCurrent(req.token)) return;
+      const src = `/api/media?sha=${encodeURIComponent(state.selectedSha)}&path=${encodeURIComponent(asset.path)}&oid=${encodeURIComponent(asset.oid)}`;
+      if (asset.kind === 'image') {
+        body.append(el('img', { src, alt: asset.path }));
+      } else if (asset.kind === 'video') {
+        const v = el('video', { src, controls: '', preload: 'metadata' });
+        body.append(v);
+      } else if (asset.kind === 'audio') {
+        const a = el('audio', { src, controls: '', preload: 'metadata' });
+        body.append(a);
+      }
+    }
+
+    function openPopoverFor(asset, anchorEl, { mode = 'hover' } = {}) {
       clearTimeout(openTimer);
       clearTimeout(closeTimer);
       lastTriggerEl = anchorEl;
+      const key = `${state.selectedSha}\0${asset.path}\0${asset.oid}`;
+      if (mode === 'pinned') {
+        if (preview.currentKey() === key && preview.mode() === 'hover') {
+          preview.pin();
+          $('popover').classList.add('pinned');
+          return;
+        }
+        const req = preview.open(key, { mode: 'pinned' });
+        renderPopoverContent(asset, anchorEl, req);
+        return;
+      }
       openTimer = setTimeout(() => {
-        const key = `${state.selectedSha}\0${asset.path}\0${asset.oid}`;
-        const req = preview.open(key);
-        const pop = $('popover');
-        const rect = anchorEl.getBoundingClientRect();
-        pop.style.left = `${Math.min(rect.left + 20, window.innerWidth - 360)}px`;
-        pop.style.top = `${Math.min(rect.bottom + 6, window.innerHeight - 280)}px`;
-        pop.style.display = 'block';
-        $('pop-title').textContent = asset.path;
-        const body = $('pop-body');
-        stopPopoverMedia();
-        body.innerHTML = '';
-
-        if (!asset.localAvailable) {
-          body.append(el('div', { class: 'banner error' }, t('preview.missingObject')));
-          return;
-        }
-        if (asset.kind === 'other') {
-          body.append(el('div', { class: 'banner' }, t('preview.unsupported')));
-          return;
-        }
-        if (!preview.isCurrent(req.token)) return;
-        const src = `/api/media?sha=${encodeURIComponent(state.selectedSha)}&path=${encodeURIComponent(asset.path)}&oid=${encodeURIComponent(asset.oid)}`;
-        if (asset.kind === 'image') {
-          body.append(el('img', { src, alt: asset.path }));
-        } else if (asset.kind === 'video') {
-          const v = el('video', { src, controls: '', preload: 'metadata' });
-          body.append(v);
-        } else if (asset.kind === 'audio') {
-          const a = el('audio', { src, controls: '', preload: 'metadata' });
-          body.append(a);
-        }
+        const req = preview.open(key, { mode: 'hover' });
+        renderPopoverContent(asset, anchorEl, req);
       }, 150);
     }
 
@@ -295,8 +365,23 @@
     $('popover').addEventListener('mouseleave', scheduleClose);
     $('pop-close').addEventListener('click', () => closePopover(true));
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && $('popover').style.display === 'block') {
-        closePopover(true);
+      if (e.key === 'Escape') {
+        const artifactDlg = $('artifact-dialog');
+        if (artifactDlg && artifactDlg.open) {
+          return;
+        }
+        if ($('reuse-popover').style.display === 'block') {
+          $('reuse-popover').style.display = 'none';
+        }
+        if ($('popover').style.display === 'block') {
+          closePopover(true);
+        }
+      }
+    });
+    document.addEventListener('pointerdown', (e) => {
+      const rp = $('reuse-popover');
+      if (rp && rp.style.display === 'block' && !rp.contains(e.target)) {
+        rp.style.display = 'none';
       }
     });
 
@@ -657,11 +742,23 @@
             )
           : null;
 
+        const branches = listBranchRefs(snap.refs);
+        const visibleBranches = branches.slice(0, 2);
+        const extraBranches = branches.slice(2);
+        const branchBadges = visibleBranches.map((b) => el('span', { class: 'badge accent', title: b }, b));
+        if (extraBranches.length > 0) {
+          branchBadges.push(
+            el('span', { class: 'badge', title: t('graph.moreBranches', { count: extraBranches.length, list: extraBranches.join(', ') }) }, `+${extraBranches.length}`),
+          );
+        }
+        const compactTime = formatCompactTime(snap.date || snap.authoredAt || '');
+
         const item = el(
           'div',
           {
             class: `snap-row${isSelected ? ' selected' : ''}`,
             style: `padding-left:${padLeft}px;`,
+            title: t('graph.dblClickHint'),
             onclick: () => {
               void selectCommit(snap.sha, { user: true });
               if (graphClick.rowHit(snap.sha)) {
@@ -682,7 +779,9 @@
               'div',
               { style: 'display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:2px;' },
               el('span', { class: 'mono muted', style: 'font-size:11px;' }, snap.sha.slice(0, 7)),
+              compactTime ? el('span', { class: 'muted mono', style: 'font-size:10px;' }, compactTime) : null,
               isHead ? el('span', { class: 'badge head' }, 'HEAD') : null,
+              ...branchBadges,
               tagPillsEl,
             ),
           ),
@@ -708,6 +807,15 @@
       }
     }
 
+    function refreshAddButtons() {
+      const inCartKeys = new Set(cart.items().map((i) => `${i.sourceSha}\0${i.sourcePath}\0${i.oid}`));
+      for (const [k, btn] of addBtnByKey.entries()) {
+        const added = inCartKeys.has(k);
+        btn.textContent = added ? '✓' : '+';
+        btn.classList.toggle('in-cart', added);
+      }
+    }
+
     async function selectCommit(sha, { user = false } = {}) {
       closePopover(false);
       const seq = ++assetSeq;
@@ -718,13 +826,25 @@
       }
       $('selected-sha').textContent = sha.slice(0, 7);
       updateSelection(sha);
-      const res = await api.getShow(sha);
-      const data = await res.json();
-      if (seq !== assetSeq) return;
       const wrap = $('assets-wrap');
       wrap.innerHTML = '';
+      wrap.append(el('div', { class: 'muted' }, t('loading.assets')));
+      let res;
+      let data;
+      try {
+        res = await api.getShow(sha);
+        data = await res.json();
+      } catch (err) {
+        if (seq !== assetSeq) return;
+        wrap.innerHTML = '';
+        wrap.append(el('div', { class: 'banner error' }, String(err)));
+        return;
+      }
+      if (seq !== assetSeq) return;
+      wrap.innerHTML = '';
+      addBtnByKey.clear();
       if (!res.ok) {
-        wrap.append(el('div', { class: 'banner error' }, data.error || 'Failed to load assets'));
+        wrap.append(el('div', { class: 'banner error' }, (data && data.error) || 'Failed to load assets'));
         return;
       }
       const table = el('table');
@@ -740,18 +860,20 @@
       );
       const tbody = el('tbody');
       for (const a of data.allAssets) {
+        const assetKey = `${sha}\0${a.path}\0${a.oid}`;
         const link = el('a', {
           href: '#',
           class: 'asset-link mono',
-          onclick: (e) => { e.preventDefault(); openPopoverFor(a, link); },
-          onmouseenter: () => openPopoverFor(a, link),
-          onfocus: () => openPopoverFor(a, link),
+          onclick: (e) => { e.preventDefault(); openPopoverFor(a, link, { mode: 'pinned' }); },
+          onmouseenter: () => openPopoverFor(a, link, { mode: 'hover' }),
+          onfocus: () => openPopoverFor(a, link, { mode: 'hover' }),
           onmouseleave: scheduleClose,
           onblur: scheduleClose,
         }, a.path);
         const addBtn = el('button', {
+          type: 'button',
           onclick: () => {
-            cart.add({
+            const added = cart.add({
               sourceSha: sha,
               sourcePath: a.path,
               oid: a.oid,
@@ -759,9 +881,14 @@
               kind: a.kind,
               localAvailable: a.localAvailable,
             });
+            if (!added) {
+              showToast(t('cart.alreadyAdded'), 'warn');
+              return;
+            }
             renderCart();
           },
         }, '+');
+        addBtnByKey.set(assetKey, addBtn);
         tbody.append(el('tr', {},
           el('td', {}, link),
           el('td', {}, a.kind),
@@ -783,22 +910,149 @@
       }
       table.append(tbody);
       wrap.append(table);
+      const textArtifacts = Array.isArray(data.textArtifacts) ? data.textArtifacts : [];
+      if (textArtifacts.length > 0) {
+        const details = el('details', { id: 'artifacts-details', class: 'artifacts-details' });
+        details.append(el('summary', {}, t('artifacts.sectionTitle', { count: textArtifacts.length })));
+        const aTable = el('table');
+        aTable.append(
+          el('thead', {}, el('tr', {},
+            el('th', {}, 'Path'),
+            el('th', {}, 'Size'),
+            el('th', {}, 'Status'),
+          )),
+        );
+        const aBody = el('tbody');
+        for (const art of textArtifacts) {
+          const pathCell = art.previewable
+            ? el('a', {
+              href: '#',
+              class: 'asset-link mono',
+              onclick: (e) => {
+                e.preventDefault();
+                openArtifactDialog(sha, art);
+              },
+            }, art.path)
+            : el('span', { class: 'mono muted' }, art.path);
+          const statusCell = art.previewable
+            ? el('span', { class: 'badge head' }, art.ext || 'text')
+            : el('span', { class: 'badge warn' }, art.reason || 'UNAVAILABLE');
+          aBody.append(el('tr', {},
+            el('td', {}, pathCell),
+            el('td', {}, fmtSize(art.size)),
+            el('td', {}, statusCell),
+          ));
+        }
+        aTable.append(aBody);
+        details.append(aTable);
+        wrap.append(details);
+      }
+      refreshAddButtons();
     }
+
+    function renderArtifactText() {
+      const pre = $('artifact-content');
+      const notice = $('artifact-notice');
+      const toggle = $('artifact-toggle-format');
+      const formatted = formatArtifactContent(artifactRawContent, artifactCurrentExt, { pretty: artifactPretty });
+      pre.textContent = formatted.text;
+      if (artifactCurrentExt === '.json') {
+        toggle.style.display = '';
+        toggle.textContent = artifactPretty ? t('artifacts.formatRaw') : t('artifacts.formatPretty');
+        notice.textContent = formatted.parseError ? t('artifacts.parseError') : '';
+      } else {
+        toggle.style.display = 'none';
+        notice.textContent = '';
+      }
+    }
+
+    async function openArtifactDialog(sha, art) {
+      const dlg = $('artifact-dialog');
+      const req = artifactViewer.open(`${sha}\0${art.path}`);
+      artifactRawContent = '';
+      artifactCurrentExt = (art.ext || '').toLowerCase();
+      artifactPretty = false;
+      $('artifact-path').textContent = art.path;
+      $('artifact-meta').textContent = `${sha.slice(0, 7)} · ${fmtSize(art.size)}`;
+      $('artifact-notice').textContent = '';
+      $('artifact-toggle-format').style.display = 'none';
+      $('artifact-content').textContent = t('artifacts.loading');
+      $('artifact-close').disabled = false;
+      if (!dlg.open) dlg.showModal();
+      try {
+        const res = await api.getArtifact(sha, art.path, { signal: req.signal });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {
+          data = null;
+        }
+        if (!artifactViewer.isCurrent(req.token)) return;
+        if (!res.ok) {
+          const msg = artifactErrorMessage(data && data.code, res.status, t);
+          $('artifact-notice').textContent = msg;
+          $('artifact-content').textContent = '';
+          $('artifact-close').disabled = false;
+          return;
+        }
+        artifactRawContent = data && typeof data.content === 'string' ? data.content : '';
+        artifactCurrentExt = data && typeof data.ext === 'string' ? data.ext.toLowerCase() : artifactCurrentExt;
+        renderArtifactText();
+      } catch (err) {
+        if (!artifactViewer.isCurrent(req.token)) return;
+        if (err && err.name === 'AbortError') return;
+        $('artifact-notice').textContent = t('artifacts.loadFailed');
+        $('artifact-content').textContent = String(err);
+      }
+    }
+
+    $('artifact-toggle-format').addEventListener('click', () => {
+      artifactPretty = !artifactPretty;
+      renderArtifactText();
+    });
+    $('artifact-copy').addEventListener('click', async () => {
+      const text = $('artifact-content').textContent || '';
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          showToast(t('artifacts.copied'), 'ok');
+          return;
+        }
+      } catch {
+        // Fall through to prompt fallback
+      }
+      window.prompt(t('artifacts.copyFallback'), text);
+    });
+    $('artifact-close').addEventListener('click', () => $('artifact-dialog').close());
+    $('artifact-dialog').addEventListener('cancel', () => artifactViewer.close());
+    $('artifact-dialog').addEventListener('close', () => artifactViewer.close());
 
     function renderCart() {
       const items = cart.items();
       const checked = cart.checkedItems();
       const hasMissing = checked.some((i) => i.localAvailable === false);
+      const pendingCount = cart.pendingCount();
       const btns = cartButtonState({ checkedCount: checked.length, hasMissing, readOnly: state.readOnly });
       $('cart-count').textContent = String(items.length);
       const saveBtn = $('btn-save');
-      saveBtn.textContent = `Save (${checked.length})`;
-      saveBtn.disabled = btns.saveDisabled || hasMissing;
-      saveBtn.title = state.readOnly ? t('readonly.blocked') : (hasMissing ? 'Checked item is missing its local LFS object' : '');
-      $('btn-apply').disabled = btns.applyDisabled;
+      const applyBtn = $('btn-apply');
+      saveBtn.textContent = state.planInFlight ? t('loading.planning') : `Save (${checked.length})`;
+      applyBtn.textContent = state.applyInFlight ? t('loading.applying') : t('cart.apply');
+      saveBtn.disabled = btns.saveDisabled || hasMissing || pendingCount > 0 || state.saveBlockedUnknown || state.planInFlight;
+      saveBtn.title = state.readOnly
+        ? t('readonly.blocked')
+        : state.saveBlockedUnknown
+          ? t('save.resultUnknown')
+          : pendingCount > 0
+            ? t('cart.availabilityPending')
+            : (hasMissing ? 'Checked item is missing its local LFS object' : '');
+      applyBtn.disabled = btns.applyDisabled || pendingCount > 0 || state.applyInFlight;
 
       const list = $('cart-list');
       list.innerHTML = '';
+      if (pendingCount > 0) {
+        list.append(el('div', { class: 'banner warn' }, t('cart.availabilityPending')));
+      }
       for (const item of items) {
         const missing = item.checked && item.localAvailable === false;
         const cb = el('input', {
@@ -816,6 +1070,7 @@
           el('button', { onclick: () => { cart.remove(item); renderCart(); } }, '×'),
         ));
       }
+      refreshAddButtons();
     }
 
     function renderStaleAppliedNotice(items, container, onDone) {
@@ -976,129 +1231,171 @@
     }
 
     $('btn-apply').addEventListener('click', async () => {
+      if (state.applyInFlight) return;
       const checked = cart.checkedItems();
       if (checked.length === 0) return;
-      const body = {
-        workspaceId: state.workspaceId,
-        baseSha: state.headSha,
-        items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
-      };
-      const baseChanged = Boolean(state.cartBaseSha && state.headSha && state.cartBaseSha !== state.headSha);
-      if (baseChanged) {
-        const prevRes = await api.postCartPreview(body);
-        const prevData = await prevRes.json();
-        if (!prevRes.ok) {
-          $('cart-feedback').innerHTML = '';
-          $('cart-feedback').append(el('div', { class: 'banner error' }, `${prevData.code}: ${prevData.error}`));
-          return;
-        }
-      }
-      const res = await api.postCartApply(body);
-      const data = await res.json();
-      $('cart-feedback').innerHTML = '';
-      $('cart-feedback').append(el('div', { class: `banner ${res.ok ? 'ok' : 'error'}` },
-        res.ok ? `Applied: new=${data.summary.newFiles}, reused=${data.summary.reused}` : `${data.code}: ${data.error}`,
-      ));
-      if (!res.ok) {
-        try {
+      state.applyInFlight = true;
+      renderCart();
+      try {
+        const body = {
+          workspaceId: state.workspaceId,
+          baseSha: state.headSha,
+          items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
+        };
+        const baseChanged = Boolean(state.cartBaseSha && state.headSha && state.cartBaseSha !== state.headSha);
+        if (baseChanged) {
           const prevRes = await api.postCartPreview(body);
-          if (prevRes.ok) {
-            const prevData = await prevRes.json();
-            renderStaleAppliedNotice(prevData.items, $('cart-feedback'), async (releaseData) => {
-              $('cart-feedback').innerHTML = '';
-              $('cart-feedback').append(el('div', { class: 'banner ok' },
-                t('applied.reassigned', { count: (releaseData.released || []).length }),
-              ));
-            });
+          const prevData = await prevRes.json();
+          if (!prevRes.ok) {
+            $('cart-feedback').innerHTML = '';
+            $('cart-feedback').append(el('div', { class: 'banner error' }, `${prevData.code}: ${prevData.error}`));
+            return;
           }
-        } catch {
-          // ignore preview failure
         }
-      }
-      if (res.ok) {
-        state.cartBaseSha = state.headSha;
-        renderHeadStatus();
+        const res = await api.postCartApply(body);
+        const data = await res.json();
+        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').append(el('div', { class: `banner ${res.ok ? 'ok' : 'error'}` },
+          res.ok ? `Applied: new=${data.summary.newFiles}, reused=${data.summary.reused}` : `${data.code}: ${data.error}`,
+        ));
+        if (!res.ok) {
+          try {
+            const prevRes = await api.postCartPreview(body);
+            if (prevRes.ok) {
+              const prevData = await prevRes.json();
+              renderStaleAppliedNotice(prevData.items, $('cart-feedback'), async (releaseData) => {
+                $('cart-feedback').innerHTML = '';
+                $('cart-feedback').append(el('div', { class: 'banner ok' },
+                  t('applied.reassigned', { count: (releaseData.released || []).length }),
+                ));
+              });
+            }
+          } catch {
+            // ignore preview failure
+          }
+        }
+        if (res.ok) {
+          state.cartBaseSha = state.headSha;
+          renderHeadStatus();
+        }
+      } catch (err) {
+        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').append(el('div', { class: 'banner error' }, String(err)));
+      } finally {
+        state.applyInFlight = false;
+        renderCart();
       }
     });
 
     $('btn-save').addEventListener('click', async () => {
+      if (state.planInFlight || state.saveBlockedUnknown) return;
       const checked = cart.checkedItems();
       if (checked.length === 0) return;
-      const res = await api.postSavePlan({
-        workspaceId: state.workspaceId,
-        items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
-      });
-      const data = await res.json();
-      if (!res.ok) {
+      state.planInFlight = true;
+      renderCart();
+      try {
+        const res = await api.postSavePlan({
+          workspaceId: state.workspaceId,
+          items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          $('cart-feedback').innerHTML = '';
+          $('cart-feedback').append(el('div', { class: 'banner error' }, `${data.code}: ${data.error}`));
+          return;
+        }
+        state.currentRequestId = crypto.randomUUID();
+        renderSaveDialog(data);
+        $('save-dialog').showModal();
+      } catch (err) {
         $('cart-feedback').innerHTML = '';
-        $('cart-feedback').append(el('div', { class: 'banner error' }, `${data.code}: ${data.error}`));
-        return;
+        $('cart-feedback').append(el('div', { class: 'banner error' }, String(err)));
+      } finally {
+        state.planInFlight = false;
+        renderCart();
       }
-      state.currentRequestId = crypto.randomUUID();
-      renderSaveDialog(data);
-      $('save-dialog').showModal();
     });
 
     $('save-cancel').addEventListener('click', () => $('save-dialog').close());
 
     $('save-confirm').addEventListener('click', async () => {
+      if (state.saveInFlight) return;
+      state.saveInFlight = true;
       const btn = $('save-confirm');
       btn.disabled = true;
       const reqId = state.currentRequestId;
-      localStorage.setItem(PENDING_KEY, JSON.stringify({ requestId: reqId, workspaceId: state.workspaceId }));
-      const res = await api.postSaveCommit({
-        requestId: reqId,
-        message: $('save-message').value.trim() || 'Save selected assets',
-        planHash: state.currentPlan.planHash,
-        plan: state.currentPlan,
-      });
-      const data = await res.json();
-      if (res.status === 409 && data.code === 'PLAN_CHANGED' && data.plan) {
-        const prevBranch = state.currentPlan && state.currentPlan.newBranch;
-        localStorage.removeItem(PENDING_KEY);
-        state.currentRequestId = crypto.randomUUID();
-        renderSaveDialog(data.plan, {
-          branchRenamed: Boolean(prevBranch && data.plan.newBranch && prevBranch !== data.plan.newBranch),
+      if (storage) storage.setItem(PENDING_KEY, JSON.stringify({ requestId: reqId, workspaceId: state.workspaceId }));
+      try {
+        const res = await api.postSaveCommit({
+          requestId: reqId,
+          message: $('save-message').value.trim() || 'Save selected assets',
+          planHash: state.currentPlan.planHash,
+          plan: state.currentPlan,
         });
-        return;
+        const data = await res.json();
+        if (res.status === 409 && data.code === 'PLAN_CHANGED' && data.plan) {
+          const prevBranch = state.currentPlan && state.currentPlan.newBranch;
+          if (storage) storage.removeItem(PENDING_KEY);
+          state.currentRequestId = crypto.randomUUID();
+          renderSaveDialog(data.plan, {
+            branchRenamed: Boolean(prevBranch && data.plan.newBranch && prevBranch !== data.plan.newBranch),
+          });
+          return;
+        }
+        if (res.status >= 500 || data.code === 'RESULT_UNKNOWN') {
+          $('save-dialog').close();
+          state.saveBlockedUnknown = true;
+          $('cart-feedback').innerHTML = '';
+          $('cart-feedback').append(el('div', { class: 'banner error' }, t('save.resultUnknown')));
+          renderCart();
+          return;
+        }
+        $('save-dialog').close();
+        $('cart-feedback').innerHTML = '';
+        if (!res.ok) {
+          if (storage) storage.removeItem(PENDING_KEY);
+          const errKey = data.code ? `save.err.${data.code}` : '';
+          const detail = errKey && t(errKey) !== errKey
+            ? t(errKey, { branch: (state.currentPlan && state.currentPlan.newBranch) || '' })
+            : [data.code, data.reasonCode, data.error].filter(Boolean).join(': ');
+          $('cart-feedback').append(el('div', { class: 'banner error' }, detail));
+          return;
+        }
+        if (storage) storage.removeItem(PENDING_KEY);
+        if (data.status === 'no_change') {
+          $('cart-feedback').append(el('div', { class: 'banner warn' }, t('cart.noChange')));
+          return;
+        }
+        const checked = cart.checkedItems();
+        cart.removeMany(checked);
+        renderCart();
+        const shortSha = data.sha.slice(0, 7);
+        let bannerMsg;
+        if (data.warning === 'HEAD_ATTACH_FAILED' && data.createdBranch) {
+          bannerMsg = t('save.warn.HEAD_ATTACH_FAILED', { branch: data.createdBranch, hint: data.hint || `git switch ${data.createdBranch}` });
+        } else if (data.createdBranch) {
+          bannerMsg = t('cart.savedNewBranch', { sha: shortSha, branch: data.createdBranch });
+        } else {
+          bannerMsg = t('cart.saved', { sha: shortSha, warning: data.warning ? ` (${data.warning})` : '' });
+        }
+        $('cart-feedback').append(el('div', { class: 'banner ok' }, bannerMsg));
+        if (data.createdBranch && typeof showToast === 'function') {
+          showToast(bannerMsg, data.warning ? 'warn' : 'ok');
+        }
+        state.cartBaseSha = data.sha;
+        await refreshGraph({ selectSha: data.sha });
+      } catch {
+        // Keep PENDING_KEY on network error or JSON parse failure.
+        $('save-dialog').close();
+        state.saveBlockedUnknown = true;
+        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').append(el('div', { class: 'banner error' }, t('save.resultUnknown')));
+        renderCart();
+      } finally {
+        state.saveInFlight = false;
       }
-      $('save-dialog').close();
-      $('cart-feedback').innerHTML = '';
-      if (!res.ok) {
-        localStorage.removeItem(PENDING_KEY);
-        const errKey = data.code ? `save.err.${data.code}` : '';
-        const detail = errKey && t(errKey) !== errKey
-          ? t(errKey, { branch: (state.currentPlan && state.currentPlan.newBranch) || '' })
-          : [data.code, data.reasonCode, data.error].filter(Boolean).join(': ');
-        $('cart-feedback').append(el('div', { class: 'banner error' }, detail));
-        return;
-      }
-      localStorage.removeItem(PENDING_KEY);
-      if (data.status === 'no_change') {
-        $('cart-feedback').append(el('div', { class: 'banner warn' }, t('cart.noChange')));
-        return;
-      }
-      const checked = cart.checkedItems();
-      cart.removeMany(checked);
-      renderCart();
-      const shortSha = data.sha.slice(0, 7);
-      let bannerMsg;
-      if (data.warning === 'HEAD_ATTACH_FAILED' && data.createdBranch) {
-        bannerMsg = t('save.warn.HEAD_ATTACH_FAILED', { branch: data.createdBranch, hint: data.hint || `git switch ${data.createdBranch}` });
-      } else if (data.createdBranch) {
-        bannerMsg = t('cart.savedNewBranch', { sha: shortSha, branch: data.createdBranch });
-      } else {
-        bannerMsg = t('cart.saved', { sha: shortSha, warning: data.warning ? ` (${data.warning})` : '' });
-      }
-      $('cart-feedback').append(el('div', { class: 'banner ok' }, bannerMsg));
-      if (data.createdBranch && typeof showToast === 'function') {
-        showToast(bannerMsg, data.warning ? 'warn' : 'ok');
-      }
-      state.cartBaseSha = data.sha;
-      await refreshGraph({ selectSha: data.sha });
     });
 
-    let baselineRevision = null;
     const initialDeepLink = parseDeepLink(window.location.search);
     if (initialDeepLink.filter) {
       state.graphFilter = initialDeepLink.filter;
@@ -1110,7 +1407,7 @@
       wrap.innerHTML = '';
       if (!kind) return;
       if (kind === 'reauth') {
-        const link = el('a', { href: '/', target: '_blank', rel: 'noopener', style: 'margin-left:8px;' }, t('sync.refreshNow'));
+        const link = el('a', { href: `${window.location.pathname}${window.location.search}`, target: '_blank', rel: 'noopener', style: 'margin-left:8px;' }, t('sync.refreshNow'));
         wrap.append(el('div', { class: 'banner error' }, t('sync.reauth'), link));
         return;
       }
@@ -1146,90 +1443,93 @@
       }
     }
 
+    async function hydrateAndCheckCartAvailability(workspaceId) {
+      if (cartHydrated || !workspaceId) return;
+      cartHydrated = true;
+      cart.hydrate(`vf_cart_v1:${workspaceId}`);
+      renderCart();
+      const shas = [...new Set(cart.items().filter((i) => i.localAvailable === null).map((i) => i.sourceSha))];
+      for (const sha of shas) {
+        try {
+          const res = await api.getShow(sha);
+          const data = await res.json();
+          if (res.ok && data && Array.isArray(data.allAssets)) {
+            cart.applyAvailability(sha, data.allAssets);
+          } else {
+            cart.applyAvailability(sha, []);
+            showToast(t('cart.availabilityFailed', { sha: sha.slice(0, 7) }), 'warn');
+          }
+        } catch {
+          cart.applyAvailability(sha, []);
+          showToast(t('cart.availabilityFailed', { sha: sha.slice(0, 7) }), 'warn');
+        }
+        renderCart();
+      }
+    }
+
+    let lastRefreshFlags = { snapshotsOk: false, releasesOk: false };
+    const graphRefresher = createGraphRefresher({
+      getRevision: () => api.getRevision(),
+      getSnapshots: () => api.getSnapshots(),
+      getReleaseGraph: () => api.getReleaseGraph(),
+      onRender: ({ snapData, relData, opts }) => {
+        const snapshotsOk = snapData !== null;
+        const releasesOk = relData !== null;
+        lastRefreshFlags = { snapshotsOk, releasesOk };
+        if (snapshotsOk) {
+          state.workspaceId = snapData.workspaceId;
+          state.repo = snapData.repo || '';
+          state.headSha = snapData.headSha || snapData.baseSha;
+          state.headRef = snapData.headRef || null;
+          state.readOnly = Boolean(snapData.readOnly);
+          if (!state.cartBaseSha && state.headSha) state.cartBaseSha = state.headSha;
+          state.snapshots = snapData.snapshots || [];
+          renderHeadStatus();
+          applyReadOnlyUi();
+          renderCart();
+          if (!cartHydrated && state.workspaceId) {
+            void hydrateAndCheckCartAvailability(state.workspaceId);
+          }
+        } else if (!opts || !opts.strict) {
+          showToast('Failed to load snapshots', 'error');
+        }
+        if (releasesOk) {
+          state.releaseData = relData;
+          state.releaseStatus = 'loaded';
+        } else {
+          state.releaseData = null;
+          state.releaseStatus = 'error';
+        }
+      },
+      onBaselineCommitted: () => {
+        showRevisionBanner(null);
+        if (revisionPoller.isStoppedForAuth()) {
+          revisionPoller.resumeAfterAuth();
+        }
+      },
+      onUnauthorized: () => {
+        revisionPoller.stop();
+        showRevisionBanner('reauth');
+      },
+    });
+
     const revisionPoller = createRevisionPoller({
       intervalMs: 5000,
-      getBaseline: () => baselineRevision,
+      getBaseline: () => graphRefresher.getBaseline(),
       getRevision: () => api.getRevision(),
       onChanged: () => showRevisionBanner('changed'),
       onUnauthorized: () => showRevisionBanner('reauth'),
     });
 
     async function refreshGraph({ selectSha, strict } = {}) {
-      const seq = ++graphSeq;
       state.releaseStatus = 'loading';
-
-      let revOk = false;
-      let revValue = null;
-      try {
-        const revRes = await api.getRevision();
-        if (revRes.status === 401) {
-          revisionPoller.stop();
-          showRevisionBanner('reauth');
-          return { snapshotsOk: false, releasesOk: false, unauthorized: true };
-        }
-        if (revRes.ok) {
-          const revData = await revRes.json();
-          if (revData && typeof revData.revision === 'string') {
-            revValue = revData.revision;
-            revOk = true;
-          }
-        }
-      } catch {
-        revOk = false;
-      }
-
-      const [snapRes, relRes] = await Promise.allSettled([
-        api.getSnapshots(),
-        api.getReleaseGraph(),
-      ]);
-      if (seq !== graphSeq) return { stale: true };
-
-      if (
-        (snapRes.status === 'fulfilled' && snapRes.value.status === 401) ||
-        (relRes.status === 'fulfilled' && relRes.value.status === 401)
-      ) {
-        revisionPoller.stop();
-        showRevisionBanner('reauth');
+      lastRefreshFlags = { snapshotsOk: false, releasesOk: false };
+      const result = await graphRefresher.refresh({ strict });
+      if (result.unauthorized) {
         return { snapshotsOk: false, releasesOk: false, unauthorized: true };
       }
-
-      let snapshotsOk = false;
-      if (snapRes.status === 'fulfilled' && snapRes.value.ok) {
-        const data = await snapRes.value.json();
-        if (seq !== graphSeq) return { stale: true };
-        state.workspaceId = data.workspaceId;
-        state.repo = data.repo || '';
-        state.headSha = data.headSha || data.baseSha;
-        state.headRef = data.headRef || null;
-        state.readOnly = Boolean(data.readOnly);
-        if (!state.cartBaseSha && state.headSha) state.cartBaseSha = state.headSha;
-        state.snapshots = data.snapshots || [];
-        renderHeadStatus();
-        applyReadOnlyUi();
-        renderCart();
-        snapshotsOk = true;
-      } else if (!strict) {
-        showToast('Failed to load snapshots', 'error');
-      }
-
-      let releasesOk = false;
-      if (relRes.status === 'fulfilled' && relRes.value.ok) {
-        const relData = await relRes.value.json();
-        if (seq !== graphSeq) return { stale: true };
-        state.releaseData = relData;
-        state.releaseStatus = 'loaded';
-        releasesOk = true;
-      } else {
-        state.releaseData = null;
-        state.releaseStatus = 'error';
-      }
-
-      if (revOk && snapshotsOk && releasesOk && seq === graphSeq) {
-        baselineRevision = revValue;
-        showRevisionBanner(null);
-        if (revisionPoller.isStoppedForAuth()) {
-          revisionPoller.resumeAfterAuth();
-        }
+      if (result.stale) {
+        return { stale: true };
       }
 
       const isInitial = !hasInitialLoad;
@@ -1256,32 +1556,69 @@
       if (target && (selectSha || isInitial || autoHead)) {
         await selectCommit(target);
       }
-      return { snapshotsOk, releasesOk };
+      return { snapshotsOk: lastRefreshFlags.snapshotsOk, releasesOk: lastRefreshFlags.releasesOk };
     }
 
     async function reconcilePending() {
-      const raw = localStorage.getItem(PENDING_KEY);
+      const raw = storage ? storage.getItem(PENDING_KEY) : null;
       if (!raw) return;
+      let pending;
       try {
-        const pending = JSON.parse(raw);
-        if (!pending.requestId) return;
+        pending = JSON.parse(raw);
+      } catch {
+        // Corrupt local marker: remove it.
+        if (storage) storage.removeItem(PENDING_KEY);
+        return;
+      }
+      if (!pending || !pending.requestId) {
+        if (storage) storage.removeItem(PENDING_KEY);
+        return;
+      }
+      const wrap = $('reconcile-banner');
+      wrap.innerHTML = '';
+      try {
         const res = await api.getSaveStatus(pending.requestId);
+        if (!res.ok) {
+          // Keep PENDING_KEY on 401/5xx/error responses.
+          state.saveBlockedUnknown = true;
+          wrap.append(el('div', { class: 'banner error' }, t('reconcile.retry')));
+          renderCart();
+          return;
+        }
         const st = await res.json();
-        const wrap = $('reconcile-banner');
-        wrap.innerHTML = '';
         if (st.status === 'committed') {
-          localStorage.removeItem(PENDING_KEY);
+          if (storage) storage.removeItem(PENDING_KEY);
+          state.saveBlockedUnknown = false;
           wrap.append(el('div', { class: 'banner ok' }, t('reconcile.committed', { sha: (st.sha || '').slice(0, 7) })));
         } else if (st.status === 'not_committed') {
-          localStorage.removeItem(PENDING_KEY);
+          if (storage) storage.removeItem(PENDING_KEY);
+          state.saveBlockedUnknown = false;
         } else {
-          $('btn-save').disabled = true;
+          state.saveBlockedUnknown = true;
           wrap.append(el('div', { class: 'banner error' }, t('reconcile.unknown', { hint: st.hint || 'git log -n 5' })));
         }
+        renderCart();
       } catch {
-        localStorage.removeItem(PENDING_KEY);
+        // Keep PENDING_KEY on network error or JSON parse failure.
+        state.saveBlockedUnknown = true;
+        wrap.append(el('div', { class: 'banner error' }, t('reconcile.retry')));
+        renderCart();
       }
     }
+
+    $('btn-copy-link').addEventListener('click', async () => {
+      const url = `${window.location.origin}${window.location.pathname}${buildDeepLinkSearch({ sha: state.selectedSha || state.headSha, filter: state.graphFilter })}`;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(url);
+          showToast(t('link.copied'), 'ok');
+          return;
+        }
+      } catch {
+        // Fallback to prompt below.
+      }
+      window.prompt(t('link.copyFallback'), url);
+    });
 
     initReleaseModal({
       $,

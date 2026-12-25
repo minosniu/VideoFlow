@@ -473,7 +473,9 @@ describe('v0.5.10 graph-layout', () => {
     assert.equal(modal.includes('loadSnapshots'), false);
     assert.equal(modal.includes('loadReleases'), false);
 
-    assert.equal(html.includes('if (seq !== graphSeq)'), true, 'refreshGraph must check graphSeq');
+    assert.equal(html.includes('createGraphRefresher('), true, 'refreshGraph must use createGraphRefresher');
+    const revSync = fs.readFileSync(path.join(guiDir, 'revision-sync.js'), 'utf8');
+    assert.equal(revSync.includes('if (mySeq !== seq)'), true, 'createGraphRefresher must check seq');
     const saveStart = html.indexOf("$('save-confirm').addEventListener");
     const saveEnd = html.indexOf('async function refreshGraph', saveStart);
     const saveSlice = html.slice(saveStart, saveEnd);
