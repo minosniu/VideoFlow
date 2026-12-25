@@ -45,6 +45,7 @@ describe('Stage 2 GUI modules and i18n', () => {
     assert.deepEqual(cartButtonState({ checkedCount: 2, hasMissing: false, readOnly: true }), {
       applyDisabled: true,
       saveDisabled: true,
+      saveDisabledReason: 'READ_ONLY',
     });
     assert.deepEqual(cartButtonState({ checkedCount: 2, hasMissing: false, readOnly: false }), {
       applyDisabled: false,
