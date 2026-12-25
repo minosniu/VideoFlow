@@ -82,7 +82,7 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
     assert.ok(multicaSetup.includes('multica skill import'), 'multica-setup.md must include multica skill import');
     assert.ok(multicaSetup.includes('agent skills add'), 'multica-setup.md must include agent skills add');
 
-    assert.ok(skill.includes('v0.5.22-rc.1'), 'SKILL.md must mention v0.5.22-rc.1');
+    assert.ok(skill.includes('v0.5.22'), 'SKILL.md must mention v0.5.22');
     assert.ok(skill.includes('openmontage-cold-start.md'), 'SKILL.md must link openmontage-cold-start.md');
     assert.ok(skill.includes('prompt-routing.md'), 'SKILL.md must link prompt-routing.md');
 
