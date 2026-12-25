@@ -14,8 +14,10 @@ export function getRevision() {
   return fetch('/api/revision');
 }
 
-export function getShow(sha) {
-  return fetch(`/api/show?sha=${encodeURIComponent(sha)}`);
+export function getShow(sha, compareTo) {
+  const params = new URLSearchParams({ sha });
+  if (compareTo) params.set('compareTo', compareTo);
+  return fetch(`/api/show?${params.toString()}`);
 }
 
 export function getReleaseGraph() {

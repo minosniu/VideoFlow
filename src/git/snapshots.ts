@@ -3,6 +3,7 @@ import { gitStdout, runGit, runGitBuffer } from './exec.js';
 import { EXCLUDED_REF_ARGS } from './ref-scope.js';
 import { lfsAttr, lfsObjectPath, parseLfsPointer, resolveGitCommonDir } from './lfs.js';
 import { classifyTextArtifacts, type TextArtifact } from './artifacts.js';
+import { EXIT_CODE, VideoFlowError } from '../errors.js';
 import { assertPosixRelativePath } from '../paths.js';
 import { mimeFromPath } from '../gui/range.js';
 
@@ -85,6 +86,34 @@ export function listSnapshots(repoDir: string, env?: NodeJS.ProcessEnv): Snapsho
   }
 
   return { snapshots, edges };
+}
+
+export function assertRefSyntax(ref: string): string {
+  if (
+    !ref ||
+    ref.startsWith('-') ||
+    ref.includes('..') ||
+    /[\s\x00-\x1f\x7f]/.test(ref)
+  ) {
+    throw new VideoFlowError(`Invalid ref syntax: ${ref}`, EXIT_CODE.VALIDATION, 'INVALID_REQUEST');
+  }
+  return ref;
+}
+
+export function resolveCommitOrNull(
+  repoDir: string,
+  ref: string,
+  env?: NodeJS.ProcessEnv,
+): string | null {
+  assertRefSyntax(ref);
+  const res = runGit(['rev-parse', '--verify', `${ref}^{commit}`], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  if (res.status !== 0) return null;
+  const sha = res.stdout.trim();
+  return sha || null;
 }
 
 export function resolveCommit(
@@ -185,10 +214,60 @@ export function readSingleLfsAsset(
   return parseLfsPointer(contentRes.stdout);
 }
 
+export function readSnapshotPointers(
+  repoDir: string,
+  sha: string,
+  env?: NodeJS.ProcessEnv,
+  _opts?: { commonDir?: string },
+): Map<string, { oid: string; size: number }> {
+  const treeOut = runGit(['ls-tree', '-r', '-l', '-z', sha], { cwd: repoDir, env }).stdout;
+  const blobs: TreeBlob[] = [];
+  for (const entry of treeOut.split('\0')) {
+    if (!entry) continue;
+    const tabIdx = entry.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const meta = entry.slice(0, tabIdx).trim().split(/\s+/);
+    const filePath = entry.slice(tabIdx + 1);
+    const mode = meta[0] ?? '';
+    const type = meta[1] ?? '';
+    const blobSha = meta[2] ?? '';
+    const sizeRaw = meta[3] ?? '0';
+    if (type !== 'blob') continue;
+    const blobSize = sizeRaw === '-' ? 0 : Number(sizeRaw);
+    blobs.push({ path: filePath, mode, type, blobSha, blobSize });
+  }
+
+  const attrs = lfsAttr(
+    repoDir,
+    blobs.map((b) => b.path),
+    sha,
+    env,
+  );
+
+  const lfsBlobs = blobs.filter((b) => !b.path.startsWith('.videoflow/') && attrs.get(b.path) === true);
+  const pointerCandidates = lfsBlobs.filter((b) => b.blobSize > 0 && b.blobSize <= 1024);
+  const contents = readBlobsBatch(
+    repoDir,
+    pointerCandidates.map((b) => b.blobSha),
+    env,
+  );
+
+  const pointers = new Map<string, { oid: string; size: number }>();
+  for (const blob of pointerCandidates) {
+    const content = contents.get(blob.blobSha);
+    if (content === undefined) continue;
+    const pointer = parseLfsPointer(content);
+    if (!pointer) continue;
+    pointers.set(blob.path, { oid: pointer.oid, size: pointer.size });
+  }
+  return pointers;
+}
+
 export function readSnapshotAssets(
   repoDir: string,
   sha: string,
   env?: NodeJS.ProcessEnv,
+  opts?: { commonDir?: string },
 ): SnapshotAssetsResult {
   const treeOut = runGit(['ls-tree', '-r', '-l', '-z', sha], { cwd: repoDir, env }).stdout;
   const blobs: TreeBlob[] = [];
@@ -222,7 +301,7 @@ export function readSnapshotAssets(
     env,
   );
 
-  const commonDir = resolveGitCommonDir(repoDir, env);
+  const commonDir = opts?.commonDir ?? resolveGitCommonDir(repoDir, env);
   const allAssets: SnapshotAsset[] = [];
   const invalid: InvalidAsset[] = [];
 
