@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install system dependencies
+        run: sudo apt-get update && sudo apt-get install -y git-lfs ffmpeg
+
+      - name: Verify tag matches package.json version
+        run: |
+          PKG_VER=$(node -p "require('./package.json').version")
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$TAG" != "v${PKG_VER}" ]; then
+            echo "Tag $TAG does not match package.json version v${PKG_VER}" >&2
+            exit 1
+          fi
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Typecheck and test
+        run: npm run typecheck && npm test
+
+      - name: Check and build artifacts
+        run: |
+          node scripts/release/check-pack.mjs
+          mkdir -p artifacts
+          npm pack --pack-destination artifacts
+          npm run pack:skill
+          cd artifacts && sha256sum videoflow-*.tgz videoflow-skill-*.skill > SHA256SUMS
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-rc.* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/videoflow-*.tgz artifacts/videoflow-skill-*.skill artifacts/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" artifacts/videoflow-*.tgz artifacts/videoflow-skill-*.skill artifacts/SHA256SUMS --verify-tag --title "$TAG" --generate-notes $PRERELEASE_FLAG
+          fi
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" == *-rc.* ]]; then
+            npm publish --provenance --access public --tag next
+          else
+            npm publish --provenance --access public
+          fi

@@ -10,6 +10,7 @@ import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
 import { loadAccessToken, MAX_PUBLIC_ORIGINS, parsePublicOrigin } from './service/auth.js';
 import { startServer } from './service/server.js';
+import { resolveSkillPath } from './skill-path.js';
 
 function readPackageVersion(): string {
   const pkgPath = new URL('../package.json', import.meta.url);
@@ -30,6 +31,7 @@ Usage:
   vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf releases --repo <dir> [--mermaid|--json]
   vf release --repo <dir> --sha <sha> --tag <tag> [-m|--message <msg>] [--json]
+  vf skill path [--json]
   vf --help
   vf --version
 `;
@@ -405,6 +407,29 @@ async function main(): Promise<void> {
     } finally {
       process.removeListener('SIGINT', onSigint);
     }
+  }
+
+  if (cmd === 'skill') {
+    const sub = rest[0];
+    if (sub !== 'path') {
+      die(`Unknown skill subcommand: ${sub ?? '(missing)'}`, EXIT_CODE.VALIDATION);
+    }
+    const flags = rest.slice(1);
+    let json = false;
+    for (const flag of flags) {
+      if (flag === '--json') {
+        json = true;
+      } else {
+        die(`Unknown flag for skill path: ${flag}`, EXIT_CODE.VALIDATION);
+      }
+    }
+    const skillDir = resolveSkillPath();
+    if (json) {
+      process.stdout.write(`${JSON.stringify({ path: skillDir, version: VERSION })}\n`);
+    } else {
+      process.stdout.write(`${skillDir}\n`);
+    }
+    return;
   }
 
   die(`Unknown command: ${cmd}`, EXIT_CODE.VALIDATION);

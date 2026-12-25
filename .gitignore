@@ -4,3 +4,4 @@ dist-test/
 *.tsbuildinfo
 /projects/
 /docs/proposals/
+artifacts/

@@ -1,14 +1,19 @@
-# Multica Setup (v0.5.18)
+# Multica Setup (v0.5.22)
 
 在 Multica Agent 环境中启用 VideoFlow Skill 的前提条件与部署拓扑：
 
 ## 1. 环境约束
 - 仅支持 `local_directory` + `in_place` 工作区模式。
-- Skill 安装：将 `skills/videoflow/` 注册到目标 Agent。
+- Skill 安装（任选其一，始终指向具体 tag 而非 `main`）：
+  1. GitHub URL 导入：`multica skill import --url https://github.com/minosniu/VideoFlow/tree/v0.5.22/skills/videoflow --output json`
+  2. Release 归档导入：`multica skill import --file videoflow-skill-v0.5.22.skill --output json`
+  3. npm 本地安装导入：`multica skill import --dir "$(vf skill path)" --output json`
+  - 绑定到 Agent：`multica agent skills add <agent-id> --skill-ids <skill-id>`，并用 `multica agent skills list <agent-id> --output json` 核验。
+  - 升级 / 冲突处理：重新执行导入并附加 `--on-conflict overwrite`（仅创建者可执行，保留 skill ID 与已有 Agent 绑定；`skill refresh` 仅重拉原 tag URL，不会切换版本）。
 - 工具链：
   - `node` >= 22.13.0
   - `git` 与 `git-lfs`
-  - `vf` 已安装到 daemon `PATH`（执行 `npm run build` 后通过 `npm link` 安装，或临时使用 `node <abs>/dist/cli.js`）
+  - `vf` 已安装到 daemon `PATH`（推荐 `npm i -g videoflow`，或源码 `npm run build && npm link`）
   - OpenMontage（执行试剪与导出时必需）
 
 ## 2. 拓扑 A：本地 Multica Daemon（`http://localhost:$MULTICA_PORT`）
