@@ -1,4 +1,4 @@
-# VideoFlow API Walkthrough (v0.5.21)
+# VideoFlow API Walkthrough (v0.5.22)
 
 ## 1. 依赖预检（Preflight）
 

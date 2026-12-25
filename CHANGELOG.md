@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.22
+
+- **npm publish readiness (S1)**: Added `repository`, `homepage`, `bugs`, `keywords`, `publishConfig` (`access: "public"`, `provenance: true`), `prepack` clean build, negated `dist/**/*.map` and `dist/**/*.d.ts` entries in `files` (keeping literal `"skills"`), `scripts/release/check-pack.mjs`, and `test/package.test.ts`. Kept existing `license: "UNLICENSED"` pending initiator decision D2.
+- **`vf skill path [--json]` (S2)**: Added `src/skill-path.ts`, wired `vf skill path [--json]` in `src/cli.ts`, and added `test/skill-path.test.ts`.
+- **`.skill` archive builder (S3)**: Added `scripts/release/pack-skill.mjs`, `pack:skill` npm script, `artifacts/` in `.gitignore`, and `test/pack-skill.test.ts`.
+- **CI & release workflows (S4)**: Added `.github/workflows/ci.yml` (Node 22.13 & 24, `git-lfs`, `ffmpeg`, typecheck, test, `check-pack.mjs`) and `.github/workflows/release.yml` (tag/version check, artifacts + `SHA256SUMS`, GitHub Release/prerelease, `npm publish --provenance`).
+- **Docs & Multica skill import (S5)**: Updated `README.md`, `skills/videoflow/SKILL.md` (added `vf --version` preflight check, ≤ 6144 B), `skills/videoflow/references/multica-setup.md` (3 exact `multica skill import` routes, binding, upgrade/conflict handling), `skills/videoflow/references/api-walkthrough.md`, added `docs/guides/release-process.md` and `docs/specs/v0.5.22.md`, and bumped version to `0.5.22`.
+
 ## 0.5.21
 
 - **Stage 1 (Backend fixes & performance)**: Added `runGitBuffer` with `maxBuffer` (default 64 MiB); rewrote `readBlobsBatch` with Buffer cursor slicing; prefiltered LFS pointers (`0 < blobSize <= 1024`) and cached `resolveGitCommonDir()`; replaced `/api/media` full snapshot read with single-path helper `readSingleLfsAsset`; added stream `error`/`close` handlers and `createBoundedSet(max = 4096)`; fixed tag ref validation in `checkout.ts`.

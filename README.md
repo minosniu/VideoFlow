@@ -1,4 +1,4 @@
-# VideoFlow v0.5.21
+# VideoFlow v0.5.22
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 
@@ -12,7 +12,23 @@ VideoFlow lets you browse your video project's Git history as a continuous commi
 
 ## Quickstart
 
-### 1. Build and install the `vf` CLI
+### 1. Install the `vf` CLI
+
+**From npm (recommended):**
+
+```bash
+npm i -g videoflow
+vf --version
+```
+
+**From GitHub Release tarball:**
+
+```bash
+npm i -g https://github.com/minosniu/VideoFlow/releases/download/v0.5.22/videoflow-0.5.22.tgz
+vf --version
+```
+
+**From source:**
 
 ```bash
 npm install

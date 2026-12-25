@@ -1,8 +1,28 @@
 {
   "name": "videoflow",
-  "version": "0.5.21",
+  "version": "0.5.22",
   "description": "Lean Git/LFS snapshot browser and cart applicator for video projects",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/minosniu/VideoFlow.git"
+  },
+  "homepage": "https://github.com/minosniu/VideoFlow#readme",
+  "bugs": {
+    "url": "https://github.com/minosniu/VideoFlow/issues"
+  },
+  "keywords": [
+    "videoflow",
+    "git",
+    "git-lfs",
+    "video",
+    "snapshot",
+    "cli"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
   "engines": {
     "node": ">=22.13.0"
   },
@@ -11,12 +31,16 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/build-gui.mjs",
+    "prepack": "rm -rf dist && npm run build",
+    "pack:skill": "node scripts/release/pack-skill.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "pretest": "rm -rf dist-test",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test 'dist-test/test/**/*.test.js'"
   },
   "files": [
     "dist",
+    "!dist/**/*.map",
+    "!dist/**/*.d.ts",
     "skills"
   ],
   "license": "UNLICENSED",

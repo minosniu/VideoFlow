@@ -1,9 +1,9 @@
 ---
 name: videoflow
-description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.21）。
+description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.22）。
 ---
 
-# VideoFlow Skill (v0.5.21)
+# VideoFlow Skill (v0.5.22)
 
 本 Skill 使用 VideoFlow 现有命令集（`vf serve`、`vf save`、`vf releases`、`vf release`）。若 `vf release` 不可用，立即停止并汇报。
 
@@ -21,7 +21,7 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 ## 标准工作流
 
 ### 1. 环境预检（Preflight）
-确认仓库路径、当前分支、`HEAD`、`vf`、`git`、`git-lfs` 与（剪辑时需要的）OpenMontage。若已有可用的 `vf serve` URL，直接复用。每次写入前重新核对工作区、分支、预期 `HEAD` 与目标路径。
+确认仓库路径、当前分支、`HEAD`、`vf`、`git`、`git-lfs` 与（剪辑时需要的）OpenMontage。`vf --version` 必须 ≥ 当前 Skill 版本，否则立即停止并汇报。若已有可用的 `vf serve` URL，直接复用。每次写入前重新核对工作区、分支、预期 `HEAD` 与目标路径。
 
 ### 2. 只读检索（Lookup）
 1. `GET /api/snapshots` 获取提交列表与 `headSha` / `headRef` / `workspaceId`。
