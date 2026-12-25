@@ -1,9 +1,9 @@
 ---
 name: videoflow
-description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.22）。
+description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.22-rc.1）。
 ---
 
-# VideoFlow Skill (v0.5.22)
+# VideoFlow Skill (v0.5.22-rc.1)
 
 本 Skill 使用 VideoFlow 现有命令集（`vf serve`、`vf save`、`vf releases`、`vf release`）。若 `vf release` 不可用，立即停止并汇报。
 
