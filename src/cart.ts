@@ -37,7 +37,7 @@ export interface PlannedCartItem {
   oid: string;
   size: number;
   target: string;
-  action: 'new' | 'reuse';
+  action: 'new' | 'reuse' | 'replace';
   renamed: boolean;
   applied?: boolean;
   appliedStale?: boolean;
@@ -51,6 +51,7 @@ export interface CartSummary {
   newFiles: number;
   renamed: number;
   reused: number;
+  replaced?: number;
   newBytes: number;
 }
 
@@ -257,6 +258,7 @@ export interface PlanCartOptions {
   caseInsensitive?: boolean;
   appliedRecords?: AppliedRecordsMap;
   mode?: 'apply' | 'save';
+  dropPaths?: ReadonlyMap<string, { expectedOid: string; size: number }>;
 }
 
 export async function planCart(
@@ -270,7 +272,18 @@ export async function planCart(
   const basePaths = getBaseTreePaths(repoDir, baseSha, opts.env);
   const indexPaths = getIndexPaths(repoDir, opts.env);
 
-  const assignedByKey = new Map<string, { target: string; oid: string; size: number; action: 'new' | 'reuse' }>();
+  const dropByNorm = new Map<string, { path: string; expectedOid: string; size: number }>();
+  if (opts.dropPaths) {
+    for (const [dropPath, info] of opts.dropPaths.entries()) {
+      dropByNorm.set(normKey(dropPath, caseInsensitive), {
+        path: dropPath,
+        expectedOid: info.expectedOid,
+        size: info.size,
+      });
+    }
+  }
+
+  const assignedByKey = new Map<string, { target: string; oid: string; size: number; action: 'new' | 'reuse' | 'replace' }>();
   const assignedFiles = new Set<string>();
   const assignedDirs = new Set<string>();
   const planned: PlannedCartItem[] = [];
@@ -306,10 +319,37 @@ export async function planCart(
       throw new VideoFlowError(`Source pointer mismatch for ${item.sourcePath}`, EXIT_CODE.VALIDATION, 'POINTER_MISMATCH');
     }
 
-    // 2. Check pinned apply record first
+    // 2. Check for replace match before applied-record lookup (G12)
     let chosen: PlannedCartItem | null = null;
+    const srcDrop = dropByNorm.get(normKey(item.sourcePath, caseInsensitive));
+    if (srcDrop) {
+      if (item.oid === srcDrop.expectedOid) {
+        chosen = {
+          sourceSha: item.sourceSha,
+          sourcePath: item.sourcePath,
+          oid: item.oid,
+          size: pointer.size,
+          target: srcDrop.path,
+          action: 'replace',
+          renamed: false,
+          issue: 'DROP_ADD_SAME_OID',
+        };
+      } else {
+        chosen = {
+          sourceSha: item.sourceSha,
+          sourcePath: item.sourcePath,
+          oid: item.oid,
+          size: pointer.size,
+          target: srcDrop.path,
+          action: 'replace',
+          renamed: false,
+        };
+      }
+    }
+
+    // 2a. Check pinned apply record when not a replace match
     const recKey = appliedRecordKey(item);
-    const appliedRec = appliedRecords[recKey];
+    const appliedRec = chosen ? undefined : appliedRecords[recKey];
     if (appliedRec) {
       const target = assertPosixRelativePath(appliedRec.target);
       assertSafeTargetPath(repoDir, target);
@@ -422,6 +462,11 @@ export async function planCart(
         continue;
       }
 
+      // Do not pick a pure-drop path as a rename candidate (G11)
+      if (dropByNorm.has(key)) {
+        continue;
+      }
+
       // Assigned earlier in this batch
       const prev = assignedByKey.get(key);
       if (prev) {
@@ -520,13 +565,15 @@ export async function planCart(
     planned.push(chosen);
   }
 
-  // 3. Validate tracking and object integrity for every `new` target
-  const newTargets = [...new Set(planned.filter((p) => p.action === 'new' && !p.issue).map((p) => p.target))];
-  if (newTargets.length > 0) {
-    const wtAttrs = lfsAttr(repoDir, newTargets, undefined, opts.env);
-    const baseAttrs = lfsAttr(repoDir, newTargets, baseSha, opts.env);
+  // 3. Validate tracking and object integrity for every `new` or `replace` target
+  const checkTargets = [
+    ...new Set(planned.filter((p) => (p.action === 'new' || p.action === 'replace') && !p.issue).map((p) => p.target)),
+  ];
+  if (checkTargets.length > 0) {
+    const wtAttrs = lfsAttr(repoDir, checkTargets, undefined, opts.env);
+    const baseAttrs = lfsAttr(repoDir, checkTargets, baseSha, opts.env);
     for (const p of planned) {
-      if (p.action !== 'new' || p.issue) continue;
+      if ((p.action !== 'new' && p.action !== 'replace') || p.issue) continue;
       if (!wtAttrs.get(p.target) || !baseAttrs.get(p.target)) {
         p.issue = 'TRACKING_MISMATCH';
         continue;
@@ -543,9 +590,11 @@ export async function planCart(
   const distinctNew = new Map<string, number>();
   let reused = 0;
   let renamed = 0;
+  let replaced = 0;
   for (const p of planned) {
     if (p.renamed) renamed++;
     if (p.action === 'reuse') reused++;
+    if (p.action === 'replace') replaced++;
     if (p.action === 'new') distinctNew.set(normKey(p.target, caseInsensitive), p.size);
   }
   let newBytes = 0;
@@ -560,6 +609,7 @@ export async function planCart(
       newFiles: distinctNew.size,
       renamed,
       reused,
+      ...(replaced > 0 ? { replaced } : {}),
       newBytes,
     },
   };

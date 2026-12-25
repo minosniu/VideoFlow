@@ -1,4 +1,4 @@
-# VideoFlow v0.5.22
+# VideoFlow v0.5.23
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 
@@ -24,7 +24,7 @@ vf --version
 **From GitHub Release tarball:**
 
 ```bash
-npm i -g https://github.com/minosniu/VideoFlow/releases/download/v0.5.22/videoflow-0.5.22.tgz
+npm i -g https://github.com/minosniu/VideoFlow/releases/download/v0.5.23/videoflow-0.5.23.tgz
 vf --version
 ```
 

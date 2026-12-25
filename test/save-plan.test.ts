@@ -12,7 +12,7 @@ import { checkoutCommit } from '../src/git/checkout.js';
 import { lfsObjectPath } from '../src/git/lfs.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 import { getSaveRequestStatus, PlanChangedError, saveCartPlan } from '../src/save.js';
-import { buildSavePlan } from '../src/save-plan.js';
+import { buildSavePlan, computePlanHash, validateSavePlanRequest } from '../src/save-plan.js';
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, {
@@ -559,6 +559,142 @@ describe('P3: saveCartPlan, journal, and CLI --plan', () => {
       const co = await checkoutCommit(repo, { sha: saved2.parent! });
       assert.equal(co.headSha, saved2.parent);
       void v2;
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('v0.5.23: validateSavePlanRequest drops/mixed/limits/duplicate/.videoflow/unknown keys and computePlanHash golden compatibility', () => {
+    const ws = '0123456789abcdef';
+    const sha = 'a'.repeat(40);
+    const oid = '1'.repeat(64);
+    const item = { sourceSha: sha, sourcePath: 'a.bin', oid };
+    const drop = { path: 'old.bin', expectedOid: oid };
+
+    assert.ok(validateSavePlanRequest({ workspaceId: ws, items: [item] }));
+    assert.ok(validateSavePlanRequest({ workspaceId: ws, drops: [drop] }));
+    assert.ok(validateSavePlanRequest({ workspaceId: ws, items: [item], drops: [drop] }));
+    assert.throws(() => validateSavePlanRequest({ workspaceId: ws, items: [], drops: [] }));
+    assert.throws(() => validateSavePlanRequest({ workspaceId: ws, items: Array(501).fill(item) }));
+    assert.throws(() => validateSavePlanRequest({ workspaceId: ws, drops: [drop, drop] }));
+    assert.throws(() => validateSavePlanRequest({ workspaceId: ws, drops: [{ path: '.videoflow/sources.json', expectedOid: oid }] }));
+    assert.throws(() => validateSavePlanRequest({ workspaceId: ws, items: [item], extra: true }));
+    assert.throws(() => validateSavePlanRequest({ workspaceId: ws, drops: [drop] }, { allowDrops: false }));
+
+    const h1 = computePlanHash({
+      workspaceId: ws,
+      headRef: 'refs/heads/main',
+      headSha: sha,
+      items: [{ ...item, target: 'a.bin', action: 'new' }],
+    });
+    const h2 = computePlanHash({
+      workspaceId: ws,
+      headRef: 'refs/heads/main',
+      headSha: sha,
+      items: [{ ...item, target: 'a.bin', action: 'new' }],
+      drops: [],
+    });
+    assert.equal(h1, h2);
+  });
+
+  it('v0.5.23: pure drop, replace (no _2), DROP_* blocking, worktree modified, and replay after afterUpdateRef & beforeAppliedRecordCleanup', async () => {
+    const repo = makeTempRepo();
+    try {
+      const a = addLfsCommit(repo, 'clip.bin', 'v1-data', 'add clip v1');
+      const b = addLfsCommit(repo, 'other.bin', 'other-data', 'add other');
+      const v2 = addLfsCommit(repo, 'clip.bin', 'v2-data', 'update clip v2');
+      const ws = computeWorkspaceId(repo);
+
+      // Pure drop of other.bin
+      const dropPlan = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [],
+        drops: [{ path: 'other.bin', expectedOid: b.oid }],
+      });
+      assert.equal(dropPlan.blocking.length, 0);
+      assert.equal(dropPlan.drops?.length, 1);
+
+      const reqDrop = randomUUID();
+      await assert.rejects(
+        () => saveCartPlan(repo, {
+          requestId: reqDrop,
+          message: 'drop other crash afterUpdateRef',
+          plan: dropPlan,
+          planHash: dropPlan.planHash,
+          afterUpdateRef: () => { throw new Error('crash-after-ref'); },
+        }),
+        /crash-after-ref/,
+      );
+      const replayDrop = await saveCartPlan(repo, {
+        requestId: reqDrop,
+        message: 'drop other crash afterUpdateRef',
+        plan: dropPlan,
+        planHash: dropPlan.planHash,
+      });
+      assert.equal(replayDrop.replayed, true);
+      assert.equal(replayDrop.warning, undefined);
+      assert.equal(fs.existsSync(path.join(repo, 'other.bin')), false);
+      assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=no']), '');
+
+      // Replace clip.bin v2 -> v1 (no _2 rename)
+      const replacePlan = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [{ sourceSha: a.sha, sourcePath: 'clip.bin', oid: a.oid }],
+        drops: [{ path: 'clip.bin', expectedOid: v2.oid }],
+      });
+      assert.equal(replacePlan.blocking.length, 0);
+      assert.equal(replacePlan.items[0]!.action, 'replace');
+      assert.equal(replacePlan.items[0]!.target, 'clip.bin');
+      assert.equal(replacePlan.drops?.[0]?.replacedBy?.oid, a.oid);
+
+      const reqRepl = randomUUID();
+      await assert.rejects(
+        () => saveCartPlan(repo, {
+          requestId: reqRepl,
+          message: 'replace crash beforeAppliedRecordCleanup',
+          plan: replacePlan,
+          planHash: replacePlan.planHash,
+          beforeAppliedRecordCleanup: () => { throw new Error('crash-before-cleanup'); },
+        }),
+        /crash-before-cleanup/,
+      );
+      const replayRepl = await saveCartPlan(repo, {
+        requestId: reqRepl,
+        message: 'replace crash beforeAppliedRecordCleanup',
+        plan: replacePlan,
+        planHash: replacePlan.planHash,
+      });
+      assert.equal(replayRepl.replayed, true);
+      assert.equal(replayRepl.warning, undefined);
+      assert.equal(fs.readFileSync(path.join(repo, 'clip.bin'), 'utf8'), 'v1-data');
+      assert.equal(fs.existsSync(path.join(repo, 'clip_2.bin')), false);
+
+      // Same OID drop+add blocks as DROP_ADD_SAME_OID
+      const sameOidPlan = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [{ sourceSha: a.sha, sourcePath: 'clip.bin', oid: a.oid }],
+        drops: [{ path: 'clip.bin', expectedOid: a.oid }],
+      });
+      assert.equal(sameOidPlan.blocking.some((bl) => bl.code === 'DROP_ADD_SAME_OID'), true);
+
+      // Missing drop path blocks as DROP_NOT_IN_HEAD
+      const missingPlan = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [],
+        drops: [{ path: 'nonexistent.bin', expectedOid: a.oid }],
+      });
+      assert.equal(missingPlan.blocking[0]?.code, 'DROP_NOT_IN_HEAD');
+      assert.equal(missingPlan.blocking[0]?.sourceSha, missingPlan.headSha);
+
+      // Worktree modified blocks as DROP_WORKTREE_MODIFIED
+      fs.writeFileSync(path.join(repo, 'clip.bin'), 'user-edited-bytes');
+      const dirtyPlan = await buildSavePlan(repo, {
+        workspaceId: ws,
+        items: [],
+        drops: [{ path: 'clip.bin', expectedOid: a.oid }],
+      });
+      assert.equal(dirtyPlan.blocking[0]?.code, 'DROP_WORKTREE_MODIFIED');
+      assert.equal(fs.readFileSync(path.join(repo, 'clip.bin'), 'utf8'), 'user-edited-bytes');
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

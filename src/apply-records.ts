@@ -89,3 +89,23 @@ export function removeAppliedRecords(
     writeAppliedRecords(repoDir, current, env);
   }
 }
+
+export function removeAppliedRecordsByTargets(
+  repoDir: string,
+  targets: Iterable<string>,
+  env?: NodeJS.ProcessEnv,
+): void {
+  const targetSet = new Set(targets);
+  if (targetSet.size === 0) return;
+  const current = readAppliedRecords(repoDir, env);
+  let changed = false;
+  for (const [k, rec] of Object.entries(current)) {
+    if (rec && targetSet.has(rec.target)) {
+      delete current[k];
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeAppliedRecords(repoDir, current, env);
+  }
+}

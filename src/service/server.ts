@@ -32,11 +32,14 @@ import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
 import { runGit } from '../git/exec.js';
 import { isExcludedRef } from '../git/ref-scope.js';
 import {
+  assertRefSyntax,
   headRef,
   listSnapshots,
   readSingleLfsAsset,
   readSnapshotAssets,
+  readSnapshotPointers,
   resolveCommit,
+  resolveCommitOrNull,
 } from '../git/snapshots.js';
 import { assetKindFromPath, mimeFromPath, parseByteRange } from '../gui/range.js';
 import {
@@ -123,7 +126,12 @@ export function errorToStatus(err: unknown): number {
       err.code === 'RESULT_UNKNOWN' ||
       err.code === 'REQUEST_ID_USED' ||
       err.code === 'SAVE_FAILED' ||
-      err.code === 'SOURCES_PATH_CONFLICT'
+      err.code === 'SOURCES_PATH_CONFLICT' ||
+      err.code === 'DROP_NOT_IN_HEAD' ||
+      err.code === 'DROP_NOT_LFS' ||
+      err.code === 'DROP_OID_MISMATCH' ||
+      err.code === 'DROP_WORKTREE_MODIFIED' ||
+      err.code === 'DROP_ADD_SAME_OID'
     ) {
       return 409;
     }
@@ -145,7 +153,8 @@ export function errorToStatus(err: unknown): number {
     if (
       err.code === 'SOURCE_MISSING' ||
       err.code === 'OBJECT_MISSING' ||
-      err.code === 'SOURCE_SHA_MISSING'
+      err.code === 'SOURCE_SHA_MISSING' ||
+      err.code === 'COMMIT_NOT_FOUND'
     ) {
       return 404;
     }
@@ -472,9 +481,51 @@ export async function startServer(
           sendJson(res, 400, { code: 'INVALID_REQUEST', error: 'Missing sha parameter.', items: [] });
           return;
         }
-        const sha = resolveCommit(repoDir, shaParam, options.env);
-        const assets = readSnapshotAssets(repoDir, sha, options.env);
-        sendJson(res, 200, assets);
+        assertRefSyntax(shaParam);
+        const sha = resolveCommitOrNull(repoDir, shaParam, options.env);
+        if (!sha) {
+          sendJson(res, 404, { code: 'COMMIT_NOT_FOUND', error: `Commit not found: ${shaParam}`, items: [] });
+          return;
+        }
+        const compareToParam = url.searchParams.get('compareTo');
+        let baseSha: string | null = null;
+        if (compareToParam !== null) {
+          if (compareToParam === '') {
+            sendJson(res, 400, { code: 'INVALID_REQUEST', error: 'compareTo must not be empty.', items: [] });
+            return;
+          }
+          assertRefSyntax(compareToParam);
+          baseSha = resolveCommitOrNull(repoDir, compareToParam, options.env);
+          if (!baseSha) {
+            sendJson(res, 404, { code: 'COMMIT_NOT_FOUND', error: `Commit not found: ${compareToParam}`, items: [] });
+            return;
+          }
+        }
+        const commonDir = getCommonDir();
+        const assets = readSnapshotAssets(repoDir, sha, options.env, { commonDir });
+        if (baseSha === null) {
+          sendJson(res, 200, assets);
+          return;
+        }
+        if (baseSha === sha) {
+          sendJson(res, 200, {
+            ...assets,
+            allAssets: assets.allAssets.map((a) => ({ ...a, diffStatus: 'same' as const })),
+          });
+          return;
+        }
+        const basePointers = readSnapshotPointers(repoDir, baseSha, options.env, { commonDir });
+        const diffAssets = assets.allAssets.map((a) => {
+          const base = basePointers.get(a.path);
+          if (!base) {
+            return { ...a, diffStatus: 'only_in_target' as const };
+          }
+          if (base.oid === a.oid) {
+            return { ...a, diffStatus: 'same' as const };
+          }
+          return { ...a, diffStatus: 'modified' as const, baseOid: base.oid };
+        });
+        sendJson(res, 200, { ...assets, allAssets: diffAssets });
         return;
       }
 
@@ -618,7 +669,7 @@ export async function startServer(
           sendJson(res, e.statusCode ?? 400, { code: e.code ?? 'INVALID_REQUEST', error: e.message ?? 'Bad request', items: [] });
           return;
         }
-        const releaseReq = validateSavePlanRequest(body);
+        const releaseReq = validateSavePlanRequest(body, { allowDrops: false });
         const result = await releaseStaleAppliedRecords(repoDir, releaseReq, { env: options.env });
         sendJson(res, 200, result);
         return;

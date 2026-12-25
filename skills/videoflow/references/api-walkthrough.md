@@ -1,4 +1,4 @@
-# VideoFlow API Walkthrough (v0.5.22)
+# VideoFlow API Walkthrough (v0.5.23)
 
 ## 1. 依赖预检（Preflight）
 
@@ -26,8 +26,8 @@ git status -sb && git rev-parse HEAD
 
 ## 4. 计划、应用与防漂移保存
 
-- `POST /api/save/plan` — 同源请求（`Content-Type: application/json`），请求体仅包含 `workspaceId` 与 `items`。
-- `POST /api/cart/preview` / `POST /api/cart/apply` / `POST /api/cart/release-applied` — 购物车预览、应用与解除旧锁定。
+- `POST /api/save/plan` — 同源请求（`Content-Type: application/json`），请求体包含 `workspaceId`（必选）以及可选的 `items` 与 `drops`（两者之和须在 `1..500`；示例见 `../examples/save-plan-request-drops.json`）。`drops` 相关阻断错误码（HTTP `409`）：`DROP_NOT_IN_HEAD`、`DROP_NOT_LFS`、`DROP_OID_MISMATCH`、`DROP_WORKTREE_MODIFIED`、`DROP_ADD_SAME_OID`、`TARGET_STAGED`、`SECRET_PATH`；提交后工作区同步失败仅返回 `warning: "WORKTREE_SYNC_FAILED"` 与手动修复 `hint`。
+- `POST /api/cart/preview` / `POST /api/cart/apply` / `POST /api/cart/release-applied` — 购物车预览、应用与解除旧锁定（`/api/cart/release-applied` 不接受 `drops`）。
 - `GET /api/save/status?requestId=<uuid>` — 对账未决保存请求。
 - `vf save --repo <dir> --plan <file.json> --json` — 按保存计划提交快照。
 - `vf save --repo <dir> --paths <paths...> --expect-head <sha> --expect-ref <HEAD|refs/heads/...> --message <msg> --json` — 防止并发下 `HEAD` 漂移（不匹配返回退出码 `30` / `BASE_CHANGED`）。

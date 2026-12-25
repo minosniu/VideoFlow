@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.23
+
+- **Cart drops & atomic replace (S1)**: Extended `save-plan.ts`, `cart.ts`, `apply-records.ts`, `save.ts`, and `server.ts` to support optional `drops`, mixed add+drop transactional commits, same-path atomic replace (`action: 'replace'`), `skipWorktreeHash` verification, safe `lstat`+`realpath` worktree sync, target-based `applied.json` cleanup, and idempotent replay (including legacy journal compatibility). Pure-drop commits intentionally do not rewrite `.videoflow/sources.json`, so the manifest in `HEAD` may still list a previously added path that was later dropped.
+- **Relative HEAD diff API (S2)**: Added `readSnapshotPointers()`, `assertRefSyntax()`, `resolveCommitOrNull()`, and `GET /api/show?sha=&compareTo=` returning `diffStatus` (`same` / `modified` / `only_in_target`) with 400/404 handling and single `ls-tree` / `git-common-dir` budgets.
+- **GUI & i18n (S3)**: Extended `cart-state.js` and `readonly-view.js` with drop entries, legacy hydrate compatibility, `reconcileDropsWithHead()`, and `cartButtonState` disable reasons (`READ_ONLY` / `INVALID_DROP` / `EMPTY` / `MISSING`). Added `−` drop toggles on `HEAD`, diff badges and filters on historical commits, auto-refresh on `HEAD` changes, clickable source SHA links, and migrated hard-coded UI strings to `i18n.js`.
+- **Release wrap-up (S4)**: Bumped version to `0.5.23`, updated docs/skill references, and added `examples/save-plan-request-drops.json`.
+
 ## 0.5.22
 
 - **npm publish readiness (S1)**: Added `repository`, `homepage`, `bugs`, `keywords`, `publishConfig` (`access: "public"`, `provenance: true`), `prepack` clean build, negated `dist/**/*.map` and `dist/**/*.d.ts` entries in `files` (keeping literal `"skills"`), `scripts/release/check-pack.mjs`, and `test/package.test.ts`. Kept existing `license: "UNLICENSED"` pending initiator decision D2.

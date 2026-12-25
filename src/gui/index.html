@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.22</title>
+  <title>VideoFlow v0.5.23</title>
   <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
     <div>
-      <strong>VideoFlow v0.5.22</strong>
+      <strong>VideoFlow v0.5.23</strong>
       <span id="header-ref" class="muted mono"></span>
       <span id="readonly-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="readonly.badge">只读审片</span>
     </div>
@@ -55,41 +55,41 @@
       <h2><span data-i18n="col.cart">购物车</span> (<span id="cart-count">0</span>) <span id="cart-base-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="cart.baseChanged">来源版本已切换</span></h2>
       <div id="cart-list"></div>
       <div class="actions">
-        <button id="btn-apply">Apply</button>
+        <button id="btn-apply" data-i18n="cart.apply">Apply</button>
         <button id="btn-save" class="primary" disabled>Save (0)</button>
-        <button id="btn-clear">Clear</button>
+        <button id="btn-clear" data-i18n="cart.clear">Clear</button>
       </div>
       <div id="cart-feedback"></div>
     </section>
   </main>
 
-  <div id="popover" role="dialog" aria-label="Asset preview">
+  <div id="popover" role="dialog" data-i18n-aria-label="preview.ariaLabel" aria-label="Asset preview">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
       <span id="pop-title" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-      <button id="pop-close" aria-label="Close preview">✕</button>
+      <button id="pop-close" data-i18n-aria-label="preview.closeAria" aria-label="Close preview">✕</button>
     </div>
     <div id="pop-body"></div>
   </div>
 
-  <div id="reuse-popover" role="dialog" aria-label="Reuse edge details">
+  <div id="reuse-popover" role="dialog" data-i18n-aria-label="reuse.ariaLabel" aria-label="Reuse edge details">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-      <strong id="reuse-pop-title">复用明细</strong>
-      <button id="reuse-pop-close" aria-label="Close">✕</button>
+      <strong id="reuse-pop-title" data-i18n="graph.reuseTitle">复用明细</strong>
+      <button id="reuse-pop-close" data-i18n-aria-label="artifacts.close" aria-label="Close">✕</button>
     </div>
     <div id="reuse-pop-body" class="mono"></div>
   </div>
 
   <dialog id="save-dialog">
-    <h3 style="margin:0 0 8px;">确认保存</h3>
+    <h3 style="margin:0 0 8px;" data-i18n="save.title">确认保存</h3>
     <div id="save-meta" class="muted mono" style="font-size:11px;margin-bottom:8px;"></div>
     <div id="save-items" style="max-height:240px;overflow:auto;font-size:12px;"></div>
     <label style="display:block;margin-top:10px;font-size:12px;">
-      Commit message
-      <input id="save-message" type="text" placeholder="Save selected assets" value="Save selected assets" />
+      <span data-i18n="save.messageLabel">Commit message</span>
+      <input id="save-message" type="text" data-i18n-placeholder="save.messagePlaceholder" placeholder="Save selected assets" />
     </label>
     <div class="actions" style="justify-content:flex-end;margin-top:12px;">
-      <button id="save-cancel">取消</button>
-      <button id="save-confirm" class="primary">确认并提交</button>
+      <button id="save-cancel" data-i18n="save.cancel">取消</button>
+      <button id="save-confirm" class="primary" data-i18n="save.confirm">确认并提交</button>
     </div>
   </dialog>
 
@@ -249,7 +249,24 @@
       graphFilter: 'all',
       releaseStatus: 'idle',
       releaseData: null,
+      diffFilter: 'all',
+      kindFilter: 'all',
+      currentAssetsData: null,
     };
+    const dropBtnByKey = new Map();
+
+    function buildPlanBody() {
+      const checkedAdds = cart.checkedItems();
+      const checkedDrops = cart.checkedDrops();
+      const body = {
+        workspaceId: state.workspaceId,
+        items: checkedAdds.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
+      };
+      if (checkedDrops.length > 0) {
+        body.drops = checkedDrops.map((d) => ({ path: d.path, expectedOid: d.expectedOid }));
+      }
+      return body;
+    }
 
     let openTimer = null;
     let closeTimer = null;
@@ -816,50 +833,66 @@
       }
     }
 
-    async function selectCommit(sha, { user = false } = {}) {
-      closePopover(false);
-      const seq = ++assetSeq;
-      state.selectedSha = sha;
-      applyReleaseButton();
-      if (user) {
-        window.history.replaceState(null, '', `${window.location.pathname}${buildDeepLinkSearch({ sha, filter: state.graphFilter })}`);
+    function refreshDropButtons() {
+      for (const [k, btn] of dropBtnByKey.entries()) {
+        const sep = k.indexOf('\0');
+        const p = k.slice(0, sep);
+        const oid = k.slice(sep + 1);
+        const dropped = cart.hasDrop(p, oid);
+        btn.textContent = dropped ? '✓' : t('cart.dropBtn');
+        btn.classList.toggle('in-cart-drop', dropped);
       }
-      $('selected-sha').textContent = sha.slice(0, 7);
-      updateSelection(sha);
+    }
+
+    function renderAssetsView(sha, data) {
       const wrap = $('assets-wrap');
       wrap.innerHTML = '';
-      wrap.append(el('div', { class: 'muted' }, t('loading.assets')));
-      let res;
-      let data;
-      try {
-        res = await api.getShow(sha);
-        data = await res.json();
-      } catch (err) {
-        if (seq !== assetSeq) return;
-        wrap.innerHTML = '';
-        wrap.append(el('div', { class: 'banner error' }, String(err)));
-        return;
-      }
-      if (seq !== assetSeq) return;
-      wrap.innerHTML = '';
       addBtnByKey.clear();
-      if (!res.ok) {
-        wrap.append(el('div', { class: 'banner error' }, (data && data.error) || 'Failed to load assets'));
-        return;
+      dropBtnByKey.clear();
+      const isHead = Boolean(state.headSha && sha === state.headSha);
+      const showDiff = !isHead && Boolean(state.headSha);
+
+      if (showDiff) {
+        const filterBar = el('div', { class: 'asset-filters', id: 'asset-filters' });
+        const diffGroup = el('div', { class: 'asset-filter-group' });
+        for (const [val, labelKey] of [['all', 'diff.filterAll'], ['changed', 'diff.filterChanged']]) {
+          diffGroup.append(el('button', {
+            type: 'button',
+            'aria-pressed': String(state.diffFilter === val),
+            onclick: () => { state.diffFilter = val; renderAssetsView(sha, data); },
+          }, t(labelKey)));
+        }
+        const kindGroup = el('div', { class: 'asset-filter-group' });
+        for (const val of ['all', 'video', 'audio', 'image']) {
+          kindGroup.append(el('button', {
+            type: 'button',
+            'aria-pressed': String(state.kindFilter === val),
+            onclick: () => { state.kindFilter = val; renderAssetsView(sha, data); },
+          }, val === 'all' ? t('diff.kindAll') : val));
+        }
+        filterBar.append(diffGroup, kindGroup);
+        wrap.append(filterBar);
       }
+
+      const headers = [
+        el('th', {}, t('assets.colPath')),
+        el('th', {}, t('assets.colKind')),
+        el('th', {}, t('assets.colSize')),
+        el('th', {}, t('assets.colOid')),
+      ];
+      if (showDiff) headers.push(el('th', {}, t('assets.colDiff')));
+      headers.push(el('th', {}, t('assets.colStatus')));
+      headers.push(el('th', {}, ''));
+
       const table = el('table');
-      table.append(
-        el('thead', {}, el('tr', {},
-          el('th', {}, 'Path'),
-          el('th', {}, 'Kind'),
-          el('th', {}, 'Size'),
-          el('th', {}, 'OID'),
-          el('th', {}, 'Status'),
-          el('th', {}, ''),
-        )),
-      );
+      table.append(el('thead', {}, el('tr', {}, ...headers)));
       const tbody = el('tbody');
-      for (const a of data.allAssets) {
+      const filteredAssets = (data.allAssets || []).filter((a) => {
+        if (showDiff && state.diffFilter === 'changed' && a.diffStatus === 'same') return false;
+        if (showDiff && state.kindFilter !== 'all' && a.kind !== state.kindFilter) return false;
+        return true;
+      });
+      for (const a of filteredAssets) {
         const assetKey = `${sha}\0${a.path}\0${a.oid}`;
         const link = el('a', {
           href: '#',
@@ -889,24 +922,52 @@
           },
         }, '+');
         addBtnByKey.set(assetKey, addBtn);
-        tbody.append(el('tr', {},
+        const actions = el('div', { class: 'asset-actions' }, addBtn);
+        if (isHead) {
+          const dropKey = `${a.path}\0${a.oid}`;
+          const dropBtn = el('button', {
+            type: 'button',
+            'data-drop-key': dropKey,
+            'aria-label': t('cart.dropAria'),
+            title: t('cart.dropAria'),
+            onclick: () => {
+              if (cart.hasDrop(a.path, a.oid)) {
+                cart.removeDrop({ path: a.path, expectedOid: a.oid });
+              } else {
+                cart.addDrop({ path: a.path, expectedOid: a.oid, size: a.size, kind: a.kind });
+              }
+              renderCart();
+            },
+          }, t('cart.dropBtn'));
+          dropBtnByKey.set(dropKey, dropBtn);
+          actions.append(dropBtn);
+        }
+        const cells = [
           el('td', {}, link),
           el('td', {}, a.kind),
           el('td', {}, fmtSize(a.size)),
           el('td', { class: 'mono', title: a.oid }, a.oid.slice(0, 12)),
-          el('td', {}, a.localAvailable ? el('span', { class: 'badge head' }, 'local') : el('span', { class: 'badge danger' }, 'missing')),
-          el('td', {}, addBtn),
-        ));
+        ];
+        if (showDiff) {
+          const ds = a.diffStatus || 'same';
+          const diffKey = ds === 'modified' ? 'diff.modified' : ds === 'only_in_target' ? 'diff.onlyInTarget' : 'diff.same';
+          cells.push(el('td', {}, el('span', { class: `badge diff-${ds}` }, t(diffKey))));
+        }
+        cells.push(el('td', {}, a.localAvailable ? el('span', { class: 'badge head' }, t('assets.local')) : el('span', { class: 'badge danger' }, t('assets.missing'))));
+        cells.push(el('td', {}, actions));
+        tbody.append(el('tr', {}, ...cells));
       }
       for (const inv of data.invalid || []) {
-        tbody.append(el('tr', {},
+        const invCells = [
           el('td', { class: 'mono' }, inv.path),
           el('td', {}, '-'),
           el('td', {}, '-'),
           el('td', {}, '-'),
-          el('td', {}, el('span', { class: 'badge danger' }, inv.reason)),
-          el('td', {}, ''),
-        ));
+        ];
+        if (showDiff) invCells.push(el('td', {}, '-'));
+        invCells.push(el('td', {}, el('span', { class: 'badge danger' }, inv.reason)));
+        invCells.push(el('td', {}, ''));
+        tbody.append(el('tr', {}, ...invCells));
       }
       table.append(tbody);
       wrap.append(table);
@@ -917,9 +978,9 @@
         const aTable = el('table');
         aTable.append(
           el('thead', {}, el('tr', {},
-            el('th', {}, 'Path'),
-            el('th', {}, 'Size'),
-            el('th', {}, 'Status'),
+            el('th', {}, t('assets.colPath')),
+            el('th', {}, t('assets.colSize')),
+            el('th', {}, t('assets.colStatus')),
           )),
         );
         const aBody = el('tbody');
@@ -948,6 +1009,48 @@
         wrap.append(details);
       }
       refreshAddButtons();
+      refreshDropButtons();
+    }
+
+    async function selectCommit(sha, { user = false } = {}) {
+      closePopover(false);
+      const seq = ++assetSeq;
+      state.selectedSha = sha;
+      applyReleaseButton();
+      if (user) {
+        window.history.replaceState(null, '', `${window.location.pathname}${buildDeepLinkSearch({ sha, filter: state.graphFilter })}`);
+      }
+      $('selected-sha').textContent = sha.slice(0, 7);
+      updateSelection(sha);
+      const wrap = $('assets-wrap');
+      wrap.innerHTML = '';
+      wrap.append(el('div', { class: 'muted' }, t('loading.assets')));
+      let res;
+      let data;
+      try {
+        const compareTo = state.headSha && sha !== state.headSha ? state.headSha : undefined;
+        res = await api.getShow(sha, compareTo);
+        data = await res.json();
+      } catch (err) {
+        if (seq !== assetSeq) return;
+        wrap.innerHTML = '';
+        wrap.append(el('div', { class: 'banner error' }, String(err)));
+        return;
+      }
+      if (seq !== assetSeq) return;
+      if (!res.ok) {
+        wrap.innerHTML = '';
+        addBtnByKey.clear();
+        dropBtnByKey.clear();
+        wrap.append(el('div', { class: 'banner error' }, (data && data.error) || t('assets.loadFailed')));
+        return;
+      }
+      state.currentAssetsData = data;
+      if (state.headSha && sha === state.headSha) {
+        cart.reconcileDropsWithHead(sha, data.allAssets || []);
+        renderCart();
+      }
+      renderAssetsView(sha, data);
     }
 
     function renderArtifactText() {
@@ -1030,28 +1133,43 @@
     function renderCart() {
       const items = cart.items();
       const checked = cart.checkedItems();
+      const drops = cart.drops();
+      const checkedDrops = cart.checkedDrops();
+      const invalidDrops = drops.filter((d) => d.invalid);
       const hasMissing = checked.some((i) => i.localAvailable === false);
       const pendingCount = cart.pendingCount();
-      const btns = cartButtonState({ checkedCount: checked.length, hasMissing, readOnly: state.readOnly });
-      $('cart-count').textContent = String(items.length);
+      const btns = cartButtonState({
+        checkedCount: checked.length,
+        checkedDropCount: checkedDrops.length,
+        hasMissing,
+        invalidDropCount: invalidDrops.length,
+        readOnly: state.readOnly,
+      });
+      const totalChecked = checked.length + checkedDrops.length;
+      $('cart-count').textContent = String(cart.totalCount());
       const saveBtn = $('btn-save');
       const applyBtn = $('btn-apply');
-      saveBtn.textContent = state.planInFlight ? t('loading.planning') : `Save (${checked.length})`;
+      saveBtn.textContent = state.planInFlight ? t('loading.planning') : t('cart.save', { count: totalChecked });
       applyBtn.textContent = state.applyInFlight ? t('loading.applying') : t('cart.apply');
-      saveBtn.disabled = btns.saveDisabled || hasMissing || pendingCount > 0 || state.saveBlockedUnknown || state.planInFlight;
+      saveBtn.disabled = btns.saveDisabled || pendingCount > 0 || state.saveBlockedUnknown || state.planInFlight;
       saveBtn.title = state.readOnly
         ? t('readonly.blocked')
         : state.saveBlockedUnknown
           ? t('save.resultUnknown')
           : pendingCount > 0
             ? t('cart.availabilityPending')
-            : (hasMissing ? 'Checked item is missing its local LFS object' : '');
+            : invalidDrops.length > 0
+              ? t('cart.invalidDrop')
+              : (hasMissing ? t('cart.missingLocalObj') : '');
       applyBtn.disabled = btns.applyDisabled || pendingCount > 0 || state.applyInFlight;
 
       const list = $('cart-list');
       list.innerHTML = '';
       if (pendingCount > 0) {
         list.append(el('div', { class: 'banner warn' }, t('cart.availabilityPending')));
+      }
+      if (items.length > 0) {
+        list.append(el('div', { class: 'cart-section-title' }, t('cart.addSection', { count: items.length })));
       }
       for (const item of items) {
         const missing = item.checked && item.localAvailable === false;
@@ -1061,16 +1179,60 @@
           onchange: () => { cart.setChecked(item, cb.checked); renderCart(); },
         });
         if (item.checked) cb.checked = true;
+        const shortSha = item.sourceSha.slice(0, 7);
+        const shaLink = el('a', {
+          href: '#',
+          class: 'cart-source-link mono',
+          title: t('cart.jumpToSource', { sha: shortSha }),
+          onclick: (e) => { e.preventDefault(); selectCommit(item.sourceSha, { user: true }); },
+        }, shortSha);
         list.append(el('div', { class: `cart-item${missing ? ' missing' : ''}` },
           cb,
           el('div', { style: 'min-width:0;' },
             el('div', { class: 'mono', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, item.sourcePath),
-            el('div', { class: 'muted mono', style: 'font-size:10px;' }, `${item.sourceSha.slice(0, 7)} · ${item.oid.slice(0, 8)}`),
+            el('div', { class: 'muted mono', style: 'font-size:10px;' }, shaLink, ` · ${item.oid.slice(0, 8)}`),
           ),
           el('button', { onclick: () => { cart.remove(item); renderCart(); } }, '×'),
         ));
       }
+      if (drops.length > 0) {
+        const header = el('div', { class: 'cart-section-title' },
+          el('span', {}, t('cart.dropSection', { count: drops.length })),
+        );
+        if (invalidDrops.length > 0) {
+          header.append(el('button', {
+            type: 'button',
+            style: 'font-size:10px;padding:1px 6px;',
+            onclick: () => { cart.clearInvalidDrops(); renderCart(); },
+          }, t('cart.clearInvalid')));
+        }
+        list.append(header);
+      }
+      for (const d of drops) {
+        const cb = el('input', {
+          type: 'checkbox',
+          checked: d.checked ? '' : undefined,
+          onchange: () => { cart.setDropChecked(d, cb.checked); renderCart(); },
+        });
+        if (d.checked) cb.checked = true;
+        const meta = el('div', { class: 'muted mono', style: 'font-size:10px;display:flex;gap:4px;align-items:center;flex-wrap:wrap;' },
+          d.expectedOid.slice(0, 8),
+        );
+        if (d.invalid) {
+          const reasonKey = d.invalidReason === 'PATH_MISSING' ? 'cart.invalidDropPathMissing' : 'cart.invalidDropOidMismatch';
+          meta.append(el('span', { class: 'badge danger' }, `${t('cart.invalidDrop')}: ${t(reasonKey)}`));
+        }
+        list.append(el('div', { class: `cart-item${d.invalid ? ' invalid' : ''}` },
+          cb,
+          el('div', { style: 'min-width:0;' },
+            el('div', { class: 'mono', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, d.path),
+            meta,
+          ),
+          el('button', { onclick: () => { cart.removeDrop(d); renderCart(); } }, '×'),
+        ));
+      }
       refreshAddButtons();
+      refreshDropButtons();
     }
 
     function renderStaleAppliedNotice(items, container, onDone) {
@@ -1114,8 +1276,8 @@
       const shortHead = plan.headSha.slice(0, 7);
       const metaLine = plan.detached && plan.newBranch
         ? t('save.metaNewBranch', { branch: plan.newBranch, sha: shortHead })
-        : `branch: ${plan.headRef}`;
-      $('save-meta').textContent = `repo: ${plan.repo}\n${metaLine}\nHEAD: ${plan.headSha.slice(0, 12)}`;
+        : t('save.metaBranch', { branch: plan.headRef });
+      $('save-meta').textContent = `${t('save.metaRepo', { repo: plan.repo })}\n${metaLine}\n${t('save.metaHead', { sha: plan.headSha.slice(0, 12) })}`;
       $('save-confirm').textContent = plan.detached && plan.newBranch
         ? t('save.confirmNewBranch')
         : t('save.confirm');
@@ -1132,11 +1294,7 @@
         }
       }
       renderStaleAppliedNotice(plan.items, wrap, async (releaseData) => {
-        const checked = cart.checkedItems();
-        const planRes = await api.postSavePlan({
-          workspaceId: state.workspaceId,
-          items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
-        });
+        const planRes = await api.postSavePlan(buildPlanBody());
         const newPlan = await planRes.json();
         if (!planRes.ok) {
           wrap.prepend(el('div', { class: 'banner error' }, `${newPlan.code}: ${newPlan.error}`));
@@ -1150,6 +1308,7 @@
       });
       for (const it of plan.items) {
         const badges = [];
+        if (it.action === 'replace') badges.push(el('span', { class: 'badge replace' }, t('save.replace')));
         if (it.renamed) badges.push(el('span', { class: 'badge warn' }, t('save.renamed')));
         if (it.action === 'reuse') badges.push(el('span', { class: 'badge accent' }, t('save.reuse')));
         if (it.applied) badges.push(el('span', { class: 'badge head' }, t('save.applied')));
@@ -1164,6 +1323,19 @@
           row.append(el('div', { class: 'muted', style: 'font-size:11px;margin-top:3px;' }, t('applied.changedHint')));
         }
         wrap.append(row);
+      }
+      const planDrops = Array.isArray(plan.drops) ? plan.drops : [];
+      if (planDrops.length > 0) {
+        wrap.append(el('div', { class: 'cart-section-title' }, t('save.dropSection', { count: planDrops.length })));
+        for (const d of planDrops) {
+          const badges = [el('span', { class: 'badge drop' }, t('cart.dropBtn'))];
+          if (d.replacedBy) badges.push(el('span', { class: 'badge replace' }, t('save.replace')));
+          const row = el('div', { style: 'padding:5px 0;border-bottom:1px solid var(--border);' },
+            el('div', { class: 'mono' }, d.path),
+            el('div', { style: 'display:flex;gap:4px;margin-top:3px;' }, ...badges),
+          );
+          wrap.append(row);
+        }
       }
       $('save-confirm').disabled = (plan.blocking || []).length > 0;
     }
@@ -1234,6 +1406,9 @@
       if (state.applyInFlight) return;
       const checked = cart.checkedItems();
       if (checked.length === 0) return;
+      if (cart.drops().length > 0) {
+        showToast(t('cart.dropsSaveOnly'), 'warn');
+      }
       state.applyInFlight = true;
       renderCart();
       try {
@@ -1290,14 +1465,12 @@
     $('btn-save').addEventListener('click', async () => {
       if (state.planInFlight || state.saveBlockedUnknown) return;
       const checked = cart.checkedItems();
-      if (checked.length === 0) return;
+      const checkedDrops = cart.checkedDrops();
+      if (checked.length + checkedDrops.length === 0) return;
       state.planInFlight = true;
       renderCart();
       try {
-        const res = await api.postSavePlan({
-          workspaceId: state.workspaceId,
-          items: checked.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
-        });
+        const res = await api.postSavePlan(buildPlanBody());
         const data = await res.json();
         if (!res.ok) {
           $('cart-feedback').innerHTML = '';
@@ -1328,7 +1501,7 @@
       try {
         const res = await api.postSaveCommit({
           requestId: reqId,
-          message: $('save-message').value.trim() || 'Save selected assets',
+          message: $('save-message').value.trim() || t('save.messagePlaceholder'),
           planHash: state.currentPlan.planHash,
           plan: state.currentPlan,
         });
@@ -1522,6 +1695,7 @@
     });
 
     async function refreshGraph({ selectSha, strict } = {}) {
+      const prevHead = state.headSha;
       state.releaseStatus = 'loading';
       lastRefreshFlags = { snapshotsOk: false, releasesOk: false };
       const result = await graphRefresher.refresh({ strict });
@@ -1536,6 +1710,8 @@
       hasInitialLoad = true;
       renderGraph();
       drawGraphSvg();
+
+      const headChanged = Boolean(!isInitial && prevHead && state.headSha && prevHead !== state.headSha);
 
       let target = selectSha || '';
       if (!target && isInitial) {
@@ -1553,8 +1729,26 @@
       if (!target && autoHead) {
         target = state.headSha;
       }
-      if (target && (selectSha || isInitial || autoHead)) {
+      const willSelect = Boolean(target && (selectSha || isInitial || autoHead));
+      if (willSelect) {
         await selectCommit(target);
+      }
+      if (headChanged) {
+        if (!willSelect && state.selectedSha && state.selectedSha !== state.headSha) {
+          await selectCommit(state.selectedSha);
+        }
+        if (!(willSelect && target === state.headSha)) {
+          try {
+            const headRes = await api.getShow(state.headSha);
+            if (headRes.ok) {
+              const headData = await headRes.json();
+              cart.reconcileDropsWithHead(state.headSha, headData.allAssets || []);
+              renderCart();
+            }
+          } catch {
+            // ignore reconcile fetch failure
+          }
+        }
       }
       return { snapshotsOk: lastRefreshFlags.snapshotsOk, releasesOk: lastRefreshFlags.releasesOk };
     }

@@ -2,12 +2,12 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appliedRecordKey, removeAppliedRecords } from './apply-records.js';
+import { appliedRecordKey, removeAppliedRecords, removeAppliedRecordsByTargets } from './apply-records.js';
 import { applyCartLocked, CartRollbackError } from './cart.js';
 import { BlockedError, EXIT_CODE, SaveFailedError, VideoFlowError } from './errors.js';
 import { proposeDraftBranch, ZERO_OID } from './git/draft-branch.js';
 import { gitStdout, runGit } from './git/exec.js';
-import { checkObject, hashFile, isSecretPath, lfsAttr, parseLfsPointer } from './git/lfs.js';
+import { checkObject, hashFile, isSecretPath, lfsAttr, lfsObjectPath, parseLfsPointer } from './git/lfs.js';
 import { withWriteLock } from './git/lock.js';
 import { assetKindFromPath, headRef, headSha } from './git/snapshots.js';
 import { assertPosixRelativePath } from './paths.js';
@@ -46,6 +46,12 @@ export interface SaveCartPlanOptions extends SaveCheckOptions {
   beforeUpdateRef?: () => void | Promise<void>;
   beforeAttachHead?: () => void | Promise<void>;
   afterUpdateRef?: () => void | Promise<void>;
+  beforeAppliedRecordCleanup?: () => void | Promise<void>;
+}
+
+interface SaveJournalDrop {
+  path: string;
+  expectedOid: string;
 }
 
 interface SaveJournal {
@@ -57,6 +63,9 @@ interface SaveJournal {
   targets: string[];
   state: 'pending' | 'committed';
   createdBranch?: string;
+  drops?: SaveJournalDrop[];
+  changedPaths?: string[];
+  manifestUpdated?: boolean;
 }
 
 export interface SaveRequestStatus {
@@ -170,15 +179,12 @@ async function verifyLfsFilesInTree(
   newTree: string,
   relPaths: string[],
   env?: NodeJS.ProcessEnv,
+  opts: { skipWorktreeHash?: ReadonlySet<string> } = {},
 ): Promise<string[]> {
   const attrs = lfsAttr(repoDir, relPaths, newTree, env);
   const badLfs: string[] = [];
   for (const relPath of relPaths) {
     if (!attrs.get(relPath)) continue;
-    const absPath = path.join(repoDir, relPath);
-    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
-      continue;
-    }
     const blobRes = runGit(['cat-file', '-p', `${newTree}:${relPath}`], {
       cwd: repoDir,
       env,
@@ -190,10 +196,17 @@ async function verifyLfsFilesInTree(
       badLfs.push(`${relPath}:invalid-pointer`);
       continue;
     }
-    const wtHash = await hashFile(absPath);
-    if (pointer.oid !== wtHash.oid || pointer.size !== wtHash.size) {
-      badLfs.push(`${relPath}:pointer-mismatch`);
-      continue;
+    const skipHash = opts.skipWorktreeHash?.has(relPath) ?? false;
+    if (!skipHash) {
+      const absPath = path.join(repoDir, relPath);
+      if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+        continue;
+      }
+      const wtHash = await hashFile(absPath);
+      if (pointer.oid !== wtHash.oid || pointer.size !== wtHash.size) {
+        badLfs.push(`${relPath}:pointer-mismatch`);
+        continue;
+      }
     }
     const objStatus = await checkObject(repoDir, pointer.oid, pointer.size, env);
     if (objStatus !== 'ok') {
@@ -500,6 +513,201 @@ function pinUntaggedSourceShas(
   return failed;
 }
 
+function formatLfsPointer(oid: string, size: number): string {
+  return `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${size}\n`;
+}
+
+function isParentInsideRepo(repoReal: string, absPath: string): boolean {
+  const parent = path.dirname(absPath);
+  let parentReal: string;
+  try {
+    parentReal = fs.realpathSync(parent);
+  } catch {
+    return false;
+  }
+  if (parentReal === repoReal) return true;
+  const rel = path.relative(repoReal, parentReal);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+async function copyStreamVerifiedToTmp(srcPath: string, dstPath: string): Promise<{ oid: string; size: number }> {
+  const { createHash } = await import('node:crypto');
+  const hash = createHash('sha256');
+  let size = 0;
+  const fd = fs.openSync(dstPath, 'wx', 0o644);
+  try {
+    const stream = fs.createReadStream(srcPath);
+    for await (const chunk of stream) {
+      const buf = chunk as Buffer;
+      hash.update(buf);
+      size += buf.length;
+      let offset = 0;
+      while (offset < buf.length) {
+        offset += fs.writeSync(fd, buf, offset, buf.length - offset);
+      }
+    }
+    fs.fsyncSync(fd);
+    return { oid: hash.digest('hex'), size };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function syncWorktree(
+  repoDir: string,
+  params: {
+    replaceItems: Array<{ target: string; oldOid: string; newOid: string; newSize: number }>;
+    pureDrops: SaveJournalDrop[];
+    manifestJson?: string;
+    env?: NodeJS.ProcessEnv;
+  },
+): Promise<{ warning?: SaveResult['warning']; hint?: string }> {
+  const repoReal = fs.realpathSync(repoDir);
+  let warning: SaveResult['warning'];
+  const failedPaths: string[] = [];
+
+  const setSyncWarning = (rel: string): void => {
+    warning = 'WORKTREE_SYNC_FAILED';
+    if (!failedPaths.includes(rel)) failedPaths.push(rel);
+  };
+
+  for (const r of params.replaceItems) {
+    const absPath = path.join(repoDir, r.target);
+    let tmpAbs: string | null = null;
+    try {
+      if (!isParentInsideRepo(repoReal, absPath)) {
+        setSyncWarning(r.target);
+        continue;
+      }
+      let st: fs.Stats | null = null;
+      try {
+        st = fs.lstatSync(absPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      if (st !== null) {
+        if (st.isSymbolicLink() || !st.isFile()) {
+          setSyncWarning(r.target);
+          continue;
+        }
+        const h = await hashFile(absPath);
+        if (h.oid === r.newOid && h.size === r.newSize) {
+          // Already synced (idempotent no-op)
+          continue;
+        }
+        if (h.oid !== r.oldOid) {
+          // Might be an old LFS pointer
+          let isOldPtr = false;
+          if (st.size < 1024) {
+            const ptr = parseLfsPointer(fs.readFileSync(absPath, 'utf8'));
+            if (ptr && ptr.oid === r.oldOid) isOldPtr = true;
+          }
+          if (!isOldPtr) {
+            setSyncWarning(r.target);
+            continue;
+          }
+        }
+      }
+      const objPath = lfsObjectPath(repoDir, r.newOid, params.env);
+      tmpAbs = path.join(path.dirname(absPath), `.${path.basename(absPath)}.vf-${randomBytes(6).toString('hex')}.tmp`);
+      const copied = await copyStreamVerifiedToTmp(objPath, tmpAbs);
+      if (copied.oid !== r.newOid || copied.size !== r.newSize) {
+        fs.rmSync(tmpAbs, { force: true });
+        setSyncWarning(r.target);
+        continue;
+      }
+      if (!isParentInsideRepo(repoReal, absPath)) {
+        fs.rmSync(tmpAbs, { force: true });
+        setSyncWarning(r.target);
+        continue;
+      }
+      fs.renameSync(tmpAbs, absPath);
+      tmpAbs = null;
+    } catch {
+      if (tmpAbs) fs.rmSync(tmpAbs, { force: true });
+      setSyncWarning(r.target);
+    }
+  }
+
+  for (const d of params.pureDrops) {
+    const absPath = path.join(repoDir, d.path);
+    try {
+      if (!isParentInsideRepo(repoReal, absPath)) {
+        setSyncWarning(d.path);
+        continue;
+      }
+      let st: fs.Stats | null = null;
+      try {
+        st = fs.lstatSync(absPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+      if (st === null) {
+        // Already removed (idempotent no-op)
+        continue;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) {
+        setSyncWarning(d.path);
+        continue;
+      }
+      let matchesOld = false;
+      if (st.size < 1024) {
+        const ptr = parseLfsPointer(fs.readFileSync(absPath, 'utf8'));
+        if (ptr && ptr.oid === d.expectedOid) {
+          matchesOld = true;
+        }
+      }
+      if (!matchesOld) {
+        const h = await hashFile(absPath);
+        if (h.oid === d.expectedOid) {
+          matchesOld = true;
+        }
+      }
+      if (!matchesOld) {
+        setSyncWarning(d.path);
+        continue;
+      }
+      fs.unlinkSync(absPath);
+    } catch {
+      setSyncWarning(d.path);
+    }
+  }
+
+  if (params.manifestJson !== undefined) {
+    const manifestAbs = path.join(repoDir, SOURCES_MANIFEST_PATH);
+    const manifestTmp = `${manifestAbs}.vf-${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      let alreadyEqual = false;
+      try {
+        const existingContent = fs.readFileSync(manifestAbs, 'utf8');
+        if (existingContent === params.manifestJson) alreadyEqual = true;
+      } catch {
+        // missing or unreadable
+      }
+      if (!alreadyEqual) {
+        fs.mkdirSync(path.dirname(manifestAbs), { recursive: true });
+        const fd = fs.openSync(manifestTmp, 'wx', 0o644);
+        try {
+          fs.writeFileSync(fd, params.manifestJson, 'utf8');
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.renameSync(manifestTmp, manifestAbs);
+      }
+    } catch {
+      fs.rmSync(manifestTmp, { force: true });
+      setSyncWarning(SOURCES_MANIFEST_PATH);
+    }
+  }
+
+  const hint =
+    failedPaths.length > 0
+      ? `Run: git checkout HEAD -- ${failedPaths.join(' ')}`
+      : undefined;
+  return { ...(warning ? { warning, hint } : {}) };
+}
+
 export async function saveCartPlan(
   repoDir: string,
   opts: SaveCartPlanOptions,
@@ -516,6 +724,93 @@ export async function saveCartPlan(
         existing.state === 'committed' ||
         isAncestorOrEqual(repoDir, existing.candidateSha, existing.ref, opts.env)
       ) {
+        // G3: legacy journals without new fields keep early-return replay
+        const hasNewFields =
+          existing.drops !== undefined ||
+          existing.changedPaths !== undefined ||
+          existing.manifestUpdated !== undefined;
+        if (!hasNewFields) {
+          return {
+            status: 'saved',
+            sha: existing.candidateSha,
+            parent: existing.oldSha,
+            ref: existing.ref,
+            ...(existing.createdBranch ? { createdBranch: existing.createdBranch, detachedFrom: existing.oldSha } : {}),
+            targets: existing.targets,
+            replayed: true,
+          };
+        }
+
+        const jDrops = existing.drops ?? [];
+        const jTargetSet = new Set(existing.targets);
+        const dropByPath = new Map(jDrops.map((d) => [d.path, d.expectedOid]));
+        const pureDrops = jDrops.filter((d) => !jTargetSet.has(d.path));
+        const replaceTargets = existing.targets.filter((t) => dropByPath.has(t));
+
+        const replaceItems: Array<{ target: string; oldOid: string; newOid: string; newSize: number }> = [];
+        for (const t of replaceTargets) {
+          const blobRes = runGit(['cat-file', '-p', `${existing.candidateSha}:${t}`], {
+            cwd: repoDir,
+            env: opts.env,
+            allowFail: true,
+          });
+          const ptr = blobRes.status === 0 ? parseLfsPointer(blobRes.stdout) : null;
+          const oldOid = dropByPath.get(t);
+          if (ptr && oldOid) {
+            replaceItems.push({ target: t, oldOid, newOid: ptr.oid, newSize: ptr.size });
+          }
+        }
+
+        let manifestJson: string | undefined;
+        if (existing.manifestUpdated) {
+          const manRes = runGit(['cat-file', '-p', `${existing.candidateSha}:${SOURCES_MANIFEST_PATH}`], {
+            cwd: repoDir,
+            env: opts.env,
+            allowFail: true,
+          });
+          if (manRes.status === 0) {
+            manifestJson = manRes.stdout;
+          }
+        }
+
+        const syncRes = await syncWorktree(repoDir, {
+          replaceItems,
+          pureDrops,
+          manifestJson,
+          env: opts.env,
+        });
+        let warning = syncRes.warning;
+        let hint = syncRes.hint;
+
+        const syncPaths = [
+          ...new Set([
+            ...(existing.changedPaths ?? existing.targets),
+            ...(existing.manifestUpdated ? [SOURCES_MANIFEST_PATH] : []),
+          ]),
+        ];
+        if (syncPaths.length > 0) {
+          const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...syncPaths], {
+            cwd: repoDir,
+            env: opts.env,
+            allowFail: true,
+          });
+          if (resetRes.status !== 0 && !warning) {
+            warning = 'INDEX_SYNC_FAILED';
+            hint = `Run: git reset -q HEAD -- ${syncPaths.join(' ')}`;
+          }
+        }
+
+        // G4: Replay cleans applied.json by target
+        removeAppliedRecordsByTargets(
+          repoDir,
+          [...existing.targets, ...pureDrops.map((d) => d.path)],
+          opts.env,
+        );
+
+        if (existing.state === 'pending') {
+          writeJournal(repoDir, { ...existing, state: 'committed' }, opts.env);
+        }
+
         return {
           status: 'saved',
           sha: existing.candidateSha,
@@ -524,6 +819,7 @@ export async function saveCartPlan(
           ...(existing.createdBranch ? { createdBranch: existing.createdBranch, detachedFrom: existing.oldSha } : {}),
           targets: existing.targets,
           replayed: true,
+          ...(warning ? { warning, hint } : {}),
         };
       }
       const refRes = runGit(['rev-parse', '--verify', existing.ref], {
@@ -590,6 +886,11 @@ export async function saveCartPlan(
       }
     }
 
+    const planDrops = (opts.plan.drops ?? []).map((d) => ({
+      path: d.path,
+      expectedOid: d.expectedOid,
+    }));
+
     const freshPlan = await buildSavePlan(
       repoDir,
       {
@@ -599,6 +900,7 @@ export async function saveCartPlan(
           sourcePath: i.sourcePath,
           oid: i.oid,
         })),
+        ...(planDrops.length > 0 ? { drops: planDrops } : {}),
       },
       {
         env: opts.env,
@@ -625,28 +927,62 @@ export async function saveCartPlan(
     }
 
     checkReceiptsAndBudget(repoDir, opts);
-    checkSourcesPathConflict(repoDir, currentHead, opts.env);
 
     const targets = [...new Set(freshPlan.items.map((i) => i.target))];
-
-    // 2 & 3. Write phase (persists apply records on success)
-    const itemsToApply = freshPlan.items.map((i) => ({
-      sourceSha: i.sourceSha,
-      sourcePath: i.sourcePath,
-      oid: i.oid,
+    const targetSet = new Set(targets);
+    const freshDrops = freshPlan.drops ?? [];
+    const pureDrops: SaveJournalDrop[] = freshDrops
+      .filter((d) => !targetSet.has(d.path))
+      .map((d) => ({ path: d.path, expectedOid: d.expectedOid }));
+    const pureDropPaths = pureDrops.map((d) => d.path);
+    const pureDropSet = new Set(pureDropPaths);
+    const replaceTargets = new Set(
+      freshPlan.items.filter((i) => i.action === 'replace').map((i) => i.target),
+    );
+    const nonReplaceItems = freshPlan.items.filter((i) => i.action !== 'replace');
+    const nonReplaceTargets = [...new Set(nonReplaceItems.map((i) => i.target))];
+    const journalDrops: SaveJournalDrop[] = freshDrops.map((d) => ({
+      path: d.path,
+      expectedOid: d.expectedOid,
     }));
-    const hasNew = freshPlan.items.some((i) => i.action === 'new');
+
+    if (targets.length > 0) {
+      checkSourcesPathConflict(repoDir, currentHead, opts.env);
+    }
+
+    // 2 & 3. Write phase (G1: only pass non-replace items to applyCartLocked)
+    const hasNew = nonReplaceItems.some((i) => i.action === 'new');
     if (hasNew) {
+      const dropPathsMap = new Map<string, { expectedOid: string; size: number }>();
+      for (const d of freshDrops) {
+        dropPathsMap.set(d.path, { expectedOid: d.expectedOid, size: d.size });
+      }
       try {
-        await applyCartLocked(
+        const applied = await applyCartLocked(
           repoDir,
           {
             workspaceId: freshPlan.workspaceId,
             baseSha: currentHead,
-            items: itemsToApply,
+            items: nonReplaceItems.map((i) => ({
+              sourceSha: i.sourceSha,
+              sourcePath: i.sourcePath,
+              oid: i.oid,
+            })),
           },
-          { env: opts.env, beforePublish: opts.beforePublish },
+          {
+            env: opts.env,
+            beforePublish: opts.beforePublish,
+            ...(dropPathsMap.size > 0 ? { dropPaths: dropPathsMap } : {}),
+          },
         );
+        const appliedTargets = [...new Set(applied.items.map((i) => i.target))].sort();
+        const expectedTargets = [...nonReplaceTargets].sort();
+        if (
+          appliedTargets.length !== expectedTargets.length ||
+          appliedTargets.some((t, idx) => t !== expectedTargets[idx])
+        ) {
+          throw new PlanChangedError('PLAN_CHANGED: apply targets diverged from plan.', freshPlan);
+        }
       } catch (err) {
         if (err instanceof CartRollbackError) {
           throw new SaveFailedError(err.message, {
@@ -661,7 +997,7 @@ export async function saveCartPlan(
       }
     }
 
-    // 4. Candidate tree in temp index
+    // 4. Candidate tree in temp index (G2)
     const headTree = gitStdout(['rev-parse', `${currentHead}^{tree}`], { cwd: repoDir, env: opts.env });
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-save-plan-idx-'));
     const tmpIndex = path.join(tmpDir, 'index');
@@ -673,7 +1009,29 @@ export async function saveCartPlan(
 
     try {
       runGit(['read-tree', currentHead], { cwd: repoDir, env: idxEnv });
-      runGit(['add', '--', ...targets], { cwd: repoDir, env: idxEnv });
+      if (pureDropPaths.length > 0) {
+        runGit(['rm', '--cached', '--', ...pureDropPaths], { cwd: repoDir, env: idxEnv });
+      }
+      if (nonReplaceTargets.length > 0) {
+        runGit(['add', '--', ...nonReplaceTargets], { cwd: repoDir, env: idxEnv });
+      }
+      const planByTarget = new Map<string, { oid: string; size: number }>();
+      for (const item of freshPlan.items) {
+        planByTarget.set(item.target, { oid: item.oid, size: item.size });
+      }
+      for (const rel of replaceTargets) {
+        const expected = planByTarget.get(rel)!;
+        const ptrText = formatLfsPointer(expected.oid, expected.size);
+        const blobSha = runGit(['hash-object', '-w', '--no-filters', '--stdin'], {
+          cwd: repoDir,
+          env: opts.env,
+          input: ptrText,
+        }).stdout.trim();
+        runGit(['update-index', '--add', '--cacheinfo', `100644,${blobSha},${rel}`], {
+          cwd: repoDir,
+          env: idxEnv,
+        });
+      }
       const newTree = gitStdout(['write-tree'], { cwd: repoDir, env: idxEnv });
 
       if (newTree === headTree) {
@@ -682,6 +1040,9 @@ export async function saveCartPlan(
           freshPlan.items.map((i) => appliedRecordKey(i)),
           opts.env,
         );
+        if (pureDropPaths.length > 0) {
+          removeAppliedRecordsByTargets(repoDir, pureDropPaths, opts.env);
+        }
         return { status: 'no_change' };
       }
 
@@ -691,11 +1052,22 @@ export async function saveCartPlan(
         env: opts.env,
       }).stdout;
       const tokens = diffRaw.split('\0').filter(Boolean);
-      const targetSet = new Set(targets);
       const changedTargets: string[] = [];
+      const changedPaths: string[] = [];
       for (let i = 0; i < tokens.length; i += 2) {
         const status = tokens[i] ?? '';
         const p = tokens[i + 1] ?? '';
+        if (status === 'D') {
+          if (!pureDropSet.has(p)) {
+            throw new VideoFlowError(
+              `TREE_VERIFY_FAILED: unexpected deletion ${p}`,
+              EXIT_CODE.CONFLICT,
+              'TREE_VERIFY_FAILED',
+            );
+          }
+          changedPaths.push(p);
+          continue;
+        }
         if ((status !== 'A' && status !== 'M') || !targetSet.has(p)) {
           throw new VideoFlowError(
             `TREE_VERIFY_FAILED: unexpected change ${status} ${p}`,
@@ -704,12 +1076,9 @@ export async function saveCartPlan(
           );
         }
         changedTargets.push(p);
+        changedPaths.push(p);
       }
 
-      const planByTarget = new Map<string, { oid: string; size: number }>();
-      for (const item of freshPlan.items) {
-        planByTarget.set(item.target, { oid: item.oid, size: item.size });
-      }
       const treeAttrs = lfsAttr(repoDir, changedTargets, newTree, opts.env);
       for (const rel of changedTargets) {
         const lsLine = gitStdout(['ls-tree', '-z', newTree, '--', rel], { cwd: repoDir, env: opts.env });
@@ -728,14 +1097,17 @@ export async function saveCartPlan(
             'TREE_VERIFY_FAILED',
           );
         }
-        const absPath = path.join(repoDir, rel);
-        const st = fs.lstatSync(absPath);
-        if (st.isSymbolicLink() || !st.isFile()) {
-          throw new VideoFlowError(
-            `TREE_VERIFY_FAILED: ${rel} is not a regular file`,
-            EXIT_CODE.CONFLICT,
-            'TREE_VERIFY_FAILED',
-          );
+        // G2: skip worktree lstat check for replace targets
+        if (!replaceTargets.has(rel)) {
+          const absPath = path.join(repoDir, rel);
+          const st = fs.lstatSync(absPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            throw new VideoFlowError(
+              `TREE_VERIFY_FAILED: ${rel} is not a regular file`,
+              EXIT_CODE.CONFLICT,
+              'TREE_VERIFY_FAILED',
+            );
+          }
         }
         const blob = gitStdout(['cat-file', '-p', `${newTree}:${rel}`], { cwd: repoDir, env: opts.env });
         const pointer = parseLfsPointer(blob);
@@ -748,22 +1120,31 @@ export async function saveCartPlan(
           );
         }
       }
-      const badLfs = await verifyLfsFilesInTree(repoDir, newTree, changedTargets, opts.env);
+      const badLfs = await verifyLfsFilesInTree(repoDir, newTree, changedTargets, opts.env, {
+        skipWorktreeHash: replaceTargets,
+      });
       if (badLfs.length > 0) {
         throw new BlockedError('LFS_INTEGRITY_FAILED', badLfs);
       }
 
-      // 5b. Build and write .videoflow/sources.json into a second tree (after verification)
-      const { manifest, json: manifestJson } = buildSourcesManifest(freshPlan.items, changedTargets);
-      const manifestBlob = runGit(['hash-object', '-w', '--no-filters', '--stdin'], {
-        cwd: repoDir,
-        env: opts.env,
-        input: manifestJson,
-      }).stdout.trim();
-      runGit(['update-index', '--add', '--cacheinfo', `100644,${manifestBlob},${SOURCES_MANIFEST_PATH}`], {
-        cwd: repoDir,
-        env: idxEnv,
-      });
+      // 5b. Build and write .videoflow/sources.json only when changedTargets.length > 0
+      const manifestUpdated = changedTargets.length > 0;
+      let manifestItems: SourcesManifestItem[] = [];
+      let manifestJson: string | undefined;
+      if (manifestUpdated) {
+        const built = buildSourcesManifest(freshPlan.items, changedTargets);
+        manifestItems = built.manifest.items;
+        manifestJson = built.json;
+        const manifestBlob = runGit(['hash-object', '-w', '--no-filters', '--stdin'], {
+          cwd: repoDir,
+          env: opts.env,
+          input: manifestJson,
+        }).stdout.trim();
+        runGit(['update-index', '--add', '--cacheinfo', `100644,${manifestBlob},${SOURCES_MANIFEST_PATH}`], {
+          cwd: repoDir,
+          env: idxEnv,
+        });
+      }
       const finalTree = gitStdout(['write-tree'], { cwd: repoDir, env: idxEnv });
 
       // 6. Commit
@@ -772,7 +1153,7 @@ export async function saveCartPlan(
         env: opts.env,
       });
 
-      // 7. Journal pending
+      // 7. Journal pending (G3: include drops, changedPaths, manifestUpdated when first written)
       const createdBranch = detached ? freshPlan.newBranch! : undefined;
       const targetRef = createdBranch ? `refs/heads/${createdBranch}` : effectiveCurrentRef;
       const journal: SaveJournal = {
@@ -784,6 +1165,9 @@ export async function saveCartPlan(
         targets,
         state: 'pending',
         ...(createdBranch ? { createdBranch } : {}),
+        drops: journalDrops,
+        changedPaths,
+        manifestUpdated,
       };
       writeJournal(repoDir, journal, opts.env);
 
@@ -847,61 +1231,78 @@ export async function saveCartPlan(
 
       writeJournal(repoDir, { ...journal, state: 'committed' }, opts.env);
 
-      // 8d. Pin untagged source SHAs
-      const failedPins = pinUntaggedSourceShas(
-        repoDir,
-        manifest.items.map((i) => i.sourceSha),
-        opts.env,
-      );
-      if (failedPins.length > 0) {
-        const pinCmd = `Run: ${failedPins.map((s) => `git update-ref refs/videoflow/sources/${s} ${s}`).join(' && ')}`;
-        if (!warning) {
-          warning = 'SOURCE_PIN_FAILED';
-          hint = pinCmd;
-        } else {
-          hint = hint ? `${hint}; ${pinCmd}` : pinCmd;
+      // 8d. Pin untagged source SHAs (only when manifest exists)
+      if (manifestUpdated) {
+        const failedPins = pinUntaggedSourceShas(
+          repoDir,
+          manifestItems.map((i) => i.sourceSha),
+          opts.env,
+        );
+        if (failedPins.length > 0) {
+          const pinCmd = `Run: ${failedPins.map((s) => `git update-ref refs/videoflow/sources/${s} ${s}`).join(' && ')}`;
+          if (!warning) {
+            warning = 'SOURCE_PIN_FAILED';
+            hint = pinCmd;
+          } else {
+            hint = hint ? `${hint}; ${pinCmd}` : pinCmd;
+          }
         }
       }
 
-      // 8e. Sync .videoflow/sources.json into the working tree so checkout sees a clean tree
-      const manifestAbs = path.join(repoDir, SOURCES_MANIFEST_PATH);
-      const manifestTmp = `${manifestAbs}.vf-${randomBytes(6).toString('hex')}.tmp`;
-      try {
-        fs.mkdirSync(path.dirname(manifestAbs), { recursive: true });
-        const fd = fs.openSync(manifestTmp, 'wx', 0o644);
-        try {
-          fs.writeFileSync(fd, manifestJson, 'utf8');
-          fs.fsyncSync(fd);
-        } finally {
-          fs.closeSync(fd);
-        }
-        fs.renameSync(manifestTmp, manifestAbs);
-      } catch {
-        fs.rmSync(manifestTmp, { force: true });
-        if (!warning) {
-          warning = 'WORKTREE_SYNC_FAILED';
-          hint = `Run: git checkout HEAD -- ${SOURCES_MANIFEST_PATH}`;
-        }
+      // 8e. Sync worktree (replace files, pure drops, and manifest if updated)
+      const dropByPath = new Map(freshDrops.map((d) => [d.path, d.expectedOid]));
+      const replaceSyncItems = [...replaceTargets].map((t) => {
+        const expected = planByTarget.get(t)!;
+        return {
+          target: t,
+          oldOid: dropByPath.get(t)!,
+          newOid: expected.oid,
+          newSize: expected.size,
+        };
+      });
+      const syncRes = await syncWorktree(repoDir, {
+        replaceItems: replaceSyncItems,
+        pureDrops,
+        manifestJson,
+        env: opts.env,
+      });
+      if (syncRes.warning && !warning) {
+        warning = syncRes.warning;
+        hint = syncRes.hint;
       }
 
       // 9. Index sync
-      const syncPaths = [...changedTargets, SOURCES_MANIFEST_PATH];
-      const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...syncPaths], {
-        cwd: repoDir,
-        env: opts.env,
-        allowFail: true,
-      });
-      if (resetRes.status !== 0 && !warning) {
-        warning = 'INDEX_SYNC_FAILED';
-        hint = `Run: git reset -q HEAD -- ${syncPaths.join(' ')}`;
+      const syncPaths = [
+        ...changedPaths,
+        ...(manifestUpdated ? [SOURCES_MANIFEST_PATH] : []),
+      ];
+      if (syncPaths.length > 0) {
+        const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...syncPaths], {
+          cwd: repoDir,
+          env: opts.env,
+          allowFail: true,
+        });
+        if (resetRes.status !== 0 && !warning) {
+          warning = 'INDEX_SYNC_FAILED';
+          hint = `Run: git reset -q HEAD -- ${syncPaths.join(' ')}`;
+        }
       }
 
-      // 10. Clean up consumed apply records
+      // G5: hook before applied record cleanup
+      if (opts.beforeAppliedRecordCleanup) {
+        await opts.beforeAppliedRecordCleanup();
+      }
+
+      // 10. Clean up consumed apply records (G4)
       removeAppliedRecords(
         repoDir,
         freshPlan.items.map((i) => appliedRecordKey(i)),
         opts.env,
       );
+      const cleanupTargets = [...targets, ...pureDropPaths];
+      if (cleanupTargets.length > 0) {
+        removeAppliedRecordsByTargets(repoDir, cleanupTargets, opts.env);
+      }
 
       return {
         status: 'saved',

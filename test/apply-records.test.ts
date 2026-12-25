@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { appliedRecordKey, readAppliedRecords } from '../src/apply-records.js';
+import { appliedRecordKey, readAppliedRecords, removeAppliedRecordsByTargets, upsertAppliedRecords } from '../src/apply-records.js';
 import { applyCart, computeWorkspaceId, planCart } from '../src/cart.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 
@@ -68,6 +68,24 @@ describe('P2: apply records and pinned planning', () => {
       assert.equal(conflictPlan.items[0]!.renamed, false);
       assert.equal(conflictPlan.items[0]!.issue, 'APPLIED_FILE_CHANGED');
       assert.ok(!conflictPlan.items[0]!.appliedStale);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('v0.5.23: removeAppliedRecordsByTargets removes matching targets only and leaves others intact', () => {
+    const repo = makeTempRepo();
+    try {
+      const k1 = appliedRecordKey({ sourceSha: 'a'.repeat(40), sourcePath: 'clips/a.mp4', oid: '1'.repeat(64) });
+      const k2 = appliedRecordKey({ sourceSha: 'b'.repeat(40), sourcePath: 'clips/b.mp4', oid: '2'.repeat(64) });
+      upsertAppliedRecords(repo, [
+        { key: k1, record: { target: 'clips/a.mp4', oid: '1'.repeat(64), size: 10, appliedAt: '2026-01-01T00:00:00.000Z' } },
+        { key: k2, record: { target: 'clips/b.mp4', oid: '2'.repeat(64), size: 20, appliedAt: '2026-01-01T00:00:00.000Z' } },
+      ]);
+      removeAppliedRecordsByTargets(repo, ['clips/a.mp4']);
+      const records = readAppliedRecords(repo);
+      assert.equal(records[k1], undefined);
+      assert.ok(records[k2]);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

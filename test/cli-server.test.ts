@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { lfsObjectPath } from '../src/git/lfs.js';
+import { computeWorkspaceId } from '../src/cart.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 import { createBoundedSet, startServer } from '../src/service/server.js';
 
@@ -768,6 +769,75 @@ describe('P4: CLI and server', () => {
       assert.equal(missingRes.status, 404);
       assert.equal(((await missingRes.json()) as { code: string }).code, 'OBJECT_MISSING');
       fs.writeFileSync(objPath, origContent);
+    } finally {
+      await srv.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(traceFile, { force: true });
+    }
+  });
+
+  it('v0.5.23: /api/show compareTo diff, 400/404 validation, GIT_TRACE budgets, and release-applied rejects drops', async () => {
+    const repo = makeTempRepo();
+    const traceFile = path.join(os.tmpdir(), `vf-cmp-trace-${Date.now()}.log`);
+    fs.writeFileSync(traceFile, '');
+    const env = { ...process.env, GIT_TRACE: traceFile };
+    const s1 = resolveCommit(repo, 'HEAD');
+    fs.writeFileSync(path.join(repo, 'extra.bin'), Buffer.from('extra-bytes'));
+    git(repo, ['add', 'extra.bin']);
+    git(repo, ['commit', '-m', 'add extra']);
+    const s2 = resolveCommit(repo, 'HEAD');
+    const ws = computeWorkspaceId(repo);
+
+    const srv = await startServer(repo, { port: 0, env });
+    try {
+      // Empty compareTo= -> 400
+      const emptyCmp = await fetch(`${srv.url}/api/show?sha=${s2}&compareTo=`);
+      assert.equal(emptyCmp.status, 400);
+
+      // Invalid syntax compareTo -> 400
+      const badCmp = await fetch(`${srv.url}/api/show?sha=${s2}&compareTo=bad..ref`);
+      assert.equal(badCmp.status, 400);
+
+      // Missing commit -> 404 COMMIT_NOT_FOUND
+      const missingCmp = await fetch(`${srv.url}/api/show?sha=${s2}&compareTo=${'f'.repeat(40)}`);
+      assert.equal(missingCmp.status, 404);
+      assert.equal(((await missingCmp.json()) as { code: string }).code, 'COMMIT_NOT_FOUND');
+
+      // compareTo === sha -> 1 ls-tree, all same
+      fs.writeFileSync(traceFile, '');
+      const sameRes = await fetch(`${srv.url}/api/show?sha=${s2}&compareTo=${s2}`);
+      assert.equal(sameRes.status, 200);
+      const sameBody = (await sameRes.json()) as { allAssets: Array<{ diffStatus: string }> };
+      assert.ok(sameBody.allAssets.every((a) => a.diffStatus === 'same'));
+      const sameTrace = fs.readFileSync(traceFile, 'utf8');
+      assert.equal((sameTrace.match(/git ls-tree/g) ?? []).length, 1);
+
+      // compareTo different commit -> <=2 ls-tree, <=1 git-common-dir
+      fs.writeFileSync(traceFile, '');
+      const diffRes = await fetch(`${srv.url}/api/show?sha=${s2}&compareTo=${s1}`);
+      assert.equal(diffRes.status, 200);
+      const diffBody = (await diffRes.json()) as { allAssets: Array<{ path: string; diffStatus: string }> };
+      const byPath = new Map(diffBody.allAssets.map((a) => [a.path, a.diffStatus]));
+      assert.equal(byPath.get('clip.bin'), 'same');
+      assert.equal(byPath.get('extra.bin'), 'only_in_target');
+      const diffTrace = fs.readFileSync(traceFile, 'utf8');
+      assert.ok((diffTrace.match(/git ls-tree/g) ?? []).length <= 2);
+      assert.ok((diffTrace.match(/git rev-parse --git-common-dir/g) ?? []).length <= 1);
+
+      // release-applied rejects drops (G6)
+      const relRes = await fetch(`${srv.url}/api/cart/release-applied`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: srv.url,
+        },
+        body: JSON.stringify({
+          workspaceId: ws,
+          items: [],
+          drops: [{ path: 'extra.bin', expectedOid: '1'.repeat(64) }],
+        }),
+      });
+      assert.equal(relRes.status, 400);
     } finally {
       await srv.close();
       fs.rmSync(repo, { recursive: true, force: true });
