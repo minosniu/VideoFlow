@@ -193,4 +193,30 @@ describe('Stage 2 GUI modules and i18n', () => {
       assert.ok(k in MESSAGES['en-US'], `missing en-US key: ${k}`);
     }
   });
+
+  it('v0.5.23: cartButtonState covers all 4 disable reasons and precedence', async () => {
+    const { cartButtonState } = await import(path.resolve('dist/gui/readonly-view.js'));
+    assert.deepEqual(
+      cartButtonState({ checkedCount: 1, checkedDropCount: 0, hasMissing: true, invalidDropCount: 1, readOnly: true }),
+      { applyDisabled: true, saveDisabled: true, saveDisabledReason: 'READ_ONLY' },
+    );
+    assert.deepEqual(
+      cartButtonState({ checkedCount: 1, checkedDropCount: 0, hasMissing: true, invalidDropCount: 1, readOnly: false }),
+      { applyDisabled: true, saveDisabled: true, saveDisabledReason: 'INVALID_DROP' },
+    );
+    assert.deepEqual(
+      cartButtonState({ checkedCount: 0, checkedDropCount: 0, hasMissing: false, invalidDropCount: 0, readOnly: false }),
+      { applyDisabled: true, saveDisabled: true, saveDisabledReason: 'EMPTY' },
+    );
+    assert.deepEqual(
+      cartButtonState({ checkedCount: 1, checkedDropCount: 0, hasMissing: true, invalidDropCount: 0, readOnly: false }),
+      { applyDisabled: true, saveDisabled: true, saveDisabledReason: 'MISSING' },
+    );
+    assert.deepEqual(
+      cartButtonState({ checkedCount: 0, checkedDropCount: 1, hasMissing: false, invalidDropCount: 0, readOnly: false }),
+      { applyDisabled: true, saveDisabled: false },
+    );
+    const html = fs.readFileSync(path.resolve('src/gui/index.html'), 'utf8');
+    assert.equal(/id="[^"]*checkout[^"]*"/i.test(html), false);
+  });
 });

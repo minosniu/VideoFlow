@@ -55,41 +55,41 @@
       <h2><span data-i18n="col.cart">购物车</span> (<span id="cart-count">0</span>) <span id="cart-base-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="cart.baseChanged">来源版本已切换</span></h2>
       <div id="cart-list"></div>
       <div class="actions">
-        <button id="btn-apply">Apply</button>
+        <button id="btn-apply" data-i18n="cart.apply">Apply</button>
         <button id="btn-save" class="primary" disabled>Save (0)</button>
-        <button id="btn-clear">Clear</button>
+        <button id="btn-clear" data-i18n="cart.clear">Clear</button>
       </div>
       <div id="cart-feedback"></div>
     </section>
   </main>
 
-  <div id="popover" role="dialog" aria-label="Asset preview">
+  <div id="popover" role="dialog" data-i18n-aria-label="preview.ariaLabel" aria-label="Asset preview">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
       <span id="pop-title" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-      <button id="pop-close" aria-label="Close preview">✕</button>
+      <button id="pop-close" data-i18n-aria-label="preview.closeAria" aria-label="Close preview">✕</button>
     </div>
     <div id="pop-body"></div>
   </div>
 
-  <div id="reuse-popover" role="dialog" aria-label="Reuse edge details">
+  <div id="reuse-popover" role="dialog" data-i18n-aria-label="reuse.ariaLabel" aria-label="Reuse edge details">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-      <strong id="reuse-pop-title">复用明细</strong>
-      <button id="reuse-pop-close" aria-label="Close">✕</button>
+      <strong id="reuse-pop-title" data-i18n="graph.reuseTitle">复用明细</strong>
+      <button id="reuse-pop-close" data-i18n-aria-label="artifacts.close" aria-label="Close">✕</button>
     </div>
     <div id="reuse-pop-body" class="mono"></div>
   </div>
 
   <dialog id="save-dialog">
-    <h3 style="margin:0 0 8px;">确认保存</h3>
+    <h3 style="margin:0 0 8px;" data-i18n="save.title">确认保存</h3>
     <div id="save-meta" class="muted mono" style="font-size:11px;margin-bottom:8px;"></div>
     <div id="save-items" style="max-height:240px;overflow:auto;font-size:12px;"></div>
     <label style="display:block;margin-top:10px;font-size:12px;">
-      Commit message
-      <input id="save-message" type="text" placeholder="Save selected assets" value="Save selected assets" />
+      <span data-i18n="save.messageLabel">Commit message</span>
+      <input id="save-message" type="text" data-i18n-placeholder="save.messagePlaceholder" placeholder="Save selected assets" value="Save selected assets" />
     </label>
     <div class="actions" style="justify-content:flex-end;margin-top:12px;">
-      <button id="save-cancel">取消</button>
-      <button id="save-confirm" class="primary">确认并提交</button>
+      <button id="save-cancel" data-i18n="save.cancel">取消</button>
+      <button id="save-confirm" class="primary" data-i18n="save.confirm">确认并提交</button>
     </div>
   </dialog>
 
@@ -1501,7 +1501,7 @@
       try {
         const res = await api.postSaveCommit({
           requestId: reqId,
-          message: $('save-message').value.trim() || 'Save selected assets',
+          message: $('save-message').value.trim() || t('save.messagePlaceholder'),
           planHash: state.currentPlan.planHash,
           plan: state.currentPlan,
         });

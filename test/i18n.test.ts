@@ -154,4 +154,69 @@ describe('i18n module', () => {
     assert.equal(t('graph.unbornHead', {}, 'zh-CN'), '未提交');
     assert.equal(t('graph.unbornHead', {}, 'en-US'), 'unborn');
   });
+
+  it('v0.5.23: includes all required new/migrated keys and index.html carries data-i18n attributes', async () => {
+    const fs = await import('node:fs');
+    const { MESSAGES } = await loadI18n();
+    const required = [
+      'cart.addSection',
+      'cart.dropSection',
+      'cart.dropBtn',
+      'cart.dropAria',
+      'cart.dropsSaveOnly',
+      'cart.invalidDrop',
+      'cart.invalidDropPathMissing',
+      'cart.invalidDropOidMismatch',
+      'cart.clearInvalid',
+      'cart.missingLocalObj',
+      'cart.jumpToSource',
+      'assets.colPath',
+      'assets.colKind',
+      'assets.colSize',
+      'assets.colOid',
+      'assets.colDiff',
+      'assets.colStatus',
+      'assets.local',
+      'assets.missing',
+      'assets.loadFailed',
+      'diff.same',
+      'diff.modified',
+      'diff.onlyInTarget',
+      'diff.filterAll',
+      'diff.filterChanged',
+      'diff.kindAll',
+      'save.replace',
+      'save.dropSection',
+      'save.metaRepo',
+      'save.metaBranch',
+      'save.metaHead',
+      'error.DROP_NOT_IN_HEAD',
+      'error.DROP_NOT_LFS',
+      'error.DROP_OID_MISMATCH',
+      'error.DROP_WORKTREE_MODIFIED',
+      'error.DROP_ADD_SAME_OID',
+      'error.WORKTREE_SYNC_FAILED',
+      'error.COMMIT_NOT_FOUND',
+    ];
+    for (const k of required) {
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['zh-CN'], k), `missing zh-CN: ${k}`);
+      assert.ok(Object.prototype.hasOwnProperty.call(MESSAGES['en-US'], k), `missing en-US: ${k}`);
+    }
+    const html = fs.readFileSync(path.resolve('src/gui/index.html'), 'utf8');
+    for (const attr of [
+      'id="btn-apply" data-i18n="cart.apply"',
+      'id="btn-clear" data-i18n="cart.clear"',
+      'data-i18n="save.title"',
+      'data-i18n="save.messageLabel"',
+      'data-i18n-placeholder="save.messagePlaceholder"',
+      'id="save-cancel" data-i18n="save.cancel"',
+      'id="save-confirm" class="primary" data-i18n="save.confirm"',
+      'id="reuse-pop-title" data-i18n="graph.reuseTitle"',
+      'data-i18n-aria-label="preview.ariaLabel"',
+      'data-i18n-aria-label="preview.closeAria"',
+      'data-i18n-aria-label="reuse.ariaLabel"',
+    ]) {
+      assert.ok(html.includes(attr), `index.html missing ${attr}`);
+    }
+  });
 });

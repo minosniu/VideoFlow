@@ -564,13 +564,11 @@ async function syncWorktree(
 ): Promise<{ warning?: SaveResult['warning']; hint?: string }> {
   const repoReal = fs.realpathSync(repoDir);
   let warning: SaveResult['warning'];
-  let hint: string | undefined;
+  const failedPaths: string[] = [];
 
   const setSyncWarning = (rel: string): void => {
-    if (!warning) {
-      warning = 'WORKTREE_SYNC_FAILED';
-      hint = `Run: git checkout HEAD -- ${rel}`;
-    }
+    warning = 'WORKTREE_SYNC_FAILED';
+    if (!failedPaths.includes(rel)) failedPaths.push(rel);
   };
 
   for (const r of params.replaceItems) {
@@ -703,6 +701,10 @@ async function syncWorktree(
     }
   }
 
+  const hint =
+    failedPaths.length > 0
+      ? `Run: git checkout HEAD -- ${failedPaths.join(' ')}`
+      : undefined;
   return { ...(warning ? { warning, hint } : {}) };
 }
 
@@ -804,6 +806,10 @@ export async function saveCartPlan(
           [...existing.targets, ...pureDrops.map((d) => d.path)],
           opts.env,
         );
+
+        if (existing.state === 'pending') {
+          writeJournal(repoDir, { ...existing, state: 'committed' }, opts.env);
+        }
 
         return {
           status: 'saved',

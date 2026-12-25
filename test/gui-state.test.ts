@@ -342,4 +342,44 @@ describe('P1: pure UI state modules and asset kind', () => {
     assert.equal(formatCompactTime('not-a-date'), '');
     assert.equal(formatCompactTime(''), '');
   });
+
+  it('v0.5.23: cart-state add/drop management, legacy hydrate, and reconcileDropsWithHead', async () => {
+    const { createCartState } = await loadGui('cart-state.js');
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+    };
+    const sha1 = 'a'.repeat(40);
+    const oid1 = '1'.repeat(64);
+    const oid2 = '2'.repeat(64);
+
+    // Legacy v0.5.22 payload without `op` hydrates as add
+    store.set('vf_cart_v1:legacy', JSON.stringify([
+      { sourceSha: sha1, sourcePath: 'clips/a.mp4', oid: oid1, size: 10, kind: 'video', checked: true },
+    ]));
+    const legacyCart = createCartState({ storage });
+    assert.equal(legacyCart.hydrate('vf_cart_v1:legacy'), 1);
+    assert.equal(legacyCart.count(), 1);
+    assert.equal(legacyCart.drops().length, 0);
+
+    const cart = createCartState({ storage });
+    cart.hydrate('vf_cart_v1:ws');
+    assert.equal(cart.addDrop({ path: 'clips/old.mp4', expectedOid: oid1, size: 50, kind: 'video' }), true);
+    assert.equal(cart.addDrop({ path: 'clips/old.mp4', expectedOid: oid1, size: 50, kind: 'video' }), false);
+    assert.equal(cart.addDrop({ path: 'clips/other.mp4', expectedOid: oid2, size: 60, kind: 'video' }), true);
+    assert.equal(cart.hasDrop('clips/old.mp4', oid1), true);
+    assert.equal(cart.count(), 0);
+    assert.equal(cart.totalCount(), 2);
+    assert.equal(cart.checkedDropCount(), 2);
+
+    const rec = cart.reconcileDropsWithHead(sha1, [
+      { path: 'clips/old.mp4', oid: oid1 },
+      { path: 'clips/other.mp4', oid: '3'.repeat(64) },
+    ]);
+    assert.deepEqual(rec, { total: 2, valid: 1, invalid: 1 });
+    assert.equal(cart.checkedDropCount(), 1);
+    assert.equal(cart.clearInvalidDrops(), 1);
+    assert.equal(cart.drops().length, 1);
+  });
 });

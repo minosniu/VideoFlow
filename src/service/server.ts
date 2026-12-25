@@ -488,16 +488,23 @@ export async function startServer(
           return;
         }
         const compareToParam = url.searchParams.get('compareTo');
+        let baseSha: string | null = null;
+        if (compareToParam !== null) {
+          if (compareToParam === '') {
+            sendJson(res, 400, { code: 'INVALID_REQUEST', error: 'compareTo must not be empty.', items: [] });
+            return;
+          }
+          assertRefSyntax(compareToParam);
+          baseSha = resolveCommitOrNull(repoDir, compareToParam, options.env);
+          if (!baseSha) {
+            sendJson(res, 404, { code: 'COMMIT_NOT_FOUND', error: `Commit not found: ${compareToParam}`, items: [] });
+            return;
+          }
+        }
         const commonDir = getCommonDir();
         const assets = readSnapshotAssets(repoDir, sha, options.env, { commonDir });
-        if (compareToParam === null || compareToParam === '') {
+        if (baseSha === null) {
           sendJson(res, 200, assets);
-          return;
-        }
-        assertRefSyntax(compareToParam);
-        const baseSha = resolveCommitOrNull(repoDir, compareToParam, options.env);
-        if (!baseSha) {
-          sendJson(res, 404, { code: 'COMMIT_NOT_FOUND', error: `Commit not found: ${compareToParam}`, items: [] });
           return;
         }
         if (baseSha === sha) {

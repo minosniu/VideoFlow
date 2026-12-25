@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { GitError } from '../src/errors.js';
 import { lfsObjectPath } from '../src/git/lfs.js';
 import { lockFilePath, withWriteLock } from '../src/git/lock.js';
-import { listSnapshots, readBlobsBatch, readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
+import { listSnapshots, readBlobsBatch, readSnapshotAssets, readSnapshotPointers, resolveCommit } from '../src/git/snapshots.js';
 
 function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
   return execFileSync('git', args, {
@@ -224,6 +224,35 @@ describe('P1: git/lfs core and snapshots', () => {
       assert.equal(invalidMap.get('big.bin'), 'INVALID_POINTER');
       assert.equal((trace.match(/git ls-tree/g) ?? []).length, 1);
       assert.equal((trace.match(/git rev-parse --git-common-dir/g) ?? []).length, 1);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(traceFile, { force: true });
+    }
+  });
+
+  it('v0.5.23: readSnapshotPointers filters invalid pointers and runs exactly 1 ls-tree', () => {
+    const repo = makeTempRepo();
+    const traceFile = path.join(os.tmpdir(), `vf-ptrs-trace-${Date.now()}.log`);
+    try {
+      fs.writeFileSync(path.join(repo, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+      fs.writeFileSync(path.join(repo, 'ok.bin'), Buffer.from('pointer-ok'));
+      git(repo, ['add', '.']);
+      const badPath = path.join(repo, 'bad.bin');
+      fs.writeFileSync(badPath, 'not a valid lfs pointer\n');
+      const badSha = git(repo, ['hash-object', '-w', '--no-filters', badPath]);
+      git(repo, ['update-index', '--add', '--cacheinfo', `100644,${badSha},bad.bin`]);
+      git(repo, ['commit', '-m', 'ptrs']);
+      const sha = resolveCommit(repo, 'HEAD');
+
+      fs.writeFileSync(traceFile, '');
+      const env = { ...process.env, GIT_TRACE: traceFile };
+      const ptrs = readSnapshotPointers(repo, sha, env);
+      const trace = fs.readFileSync(traceFile, 'utf8');
+
+      assert.equal(ptrs.has('ok.bin'), true);
+      assert.equal(ptrs.has('bad.bin'), false);
+      assert.equal((trace.match(/git ls-tree/g) ?? []).length, 1);
+      assert.equal((trace.match(/git rev-parse --git-common-dir/g) ?? []).length, 0);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
       fs.rmSync(traceFile, { force: true });
