@@ -304,3 +304,11 @@ button.in-cart-drop { background: #2a1618; border-color: var(--danger); color: v
 .grid-transport input[type="range"] {
   flex: 1;
 }
+
+.compare-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}

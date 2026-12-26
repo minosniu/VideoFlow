@@ -50,6 +50,13 @@
     </section>
     <section id="col-assets">
       <h2><span data-i18n="col.assets">素材</span> <span id="selected-sha" class="muted mono"></span></h2>
+      <div id="compare-bar" class="compare-bar">
+        <button id="btn-compare-set-a" type="button" data-i18n="compare.setBase">设为 A (基准)</button>
+        <button id="btn-compare-set-b" type="button" data-i18n="compare.setTarget">设为 B (目标)</button>
+        <button id="btn-compare-swap" type="button" data-i18n="compare.swap">交换 A↔B</button>
+        <button id="btn-compare-clear" type="button" data-i18n="compare.clear">清除对比</button>
+        <span id="compare-direction" class="mono muted"></span>
+      </div>
       <div id="assets-wrap"></div>
     </section>
     <section id="col-cart">
@@ -278,6 +285,7 @@
       searchQuery: '',
       collapsedDirs: new Set(),
       currentAssetsData: null,
+      compare: { pinnedBase: null, pinnedTarget: null },
     };
     const dropBtnByKey = new Map();
 
@@ -1389,32 +1397,53 @@
       refreshDropButtons();
     }
 
-    async function selectCommit(sha, { user = false } = {}) {
-      closePopover(false);
-      const seq = ++assetSeq;
-      state.selectedSha = sha;
-      applyReleaseButton();
-      if (user) {
-        window.history.replaceState(null, '', `${window.location.pathname}${buildDeepLinkSearch({ sha, filter: state.graphFilter })}`);
+    function effectiveCompare() {
+      const aSha = state.compare.pinnedBase || state.headSha || '';
+      const bSha = state.compare.pinnedTarget || state.selectedSha || '';
+      return { aSha, bSha };
+    }
+
+    function updateCompareBar() {
+      const { aSha, bSha } = effectiveCompare();
+      const dirEl = $('compare-direction');
+      if (dirEl) {
+        dirEl.textContent = aSha && bSha
+          ? t('compare.direction', { a: aSha.slice(0, 7), b: bSha.slice(0, 7) })
+          : '';
       }
-      $('selected-sha').textContent = sha.slice(0, 7);
-      updateSelection(sha);
+      const hasPins = Boolean(state.compare.pinnedBase || state.compare.pinnedTarget);
+      const clearBtn = $('btn-compare-clear');
+      if (clearBtn) clearBtn.disabled = !hasPins;
+      const swapBtn = $('btn-compare-swap');
+      if (swapBtn) swapBtn.disabled = !(aSha && bSha);
+      const setABtn = $('btn-compare-set-a');
+      if (setABtn) setABtn.disabled = !state.selectedSha;
+      const setBBtn = $('btn-compare-set-b');
+      if (setBBtn) setBBtn.disabled = !state.selectedSha;
+    }
+
+    async function reloadCompare() {
+      const { aSha, bSha } = effectiveCompare();
+      updateCompareBar();
+      if (!bSha) return;
+      const token = compareGate.next();
       const wrap = $('assets-wrap');
       wrap.innerHTML = '';
       wrap.append(el('div', { class: 'muted' }, t('loading.assets')));
       let res;
       let data;
       try {
-        const compareTo = state.headSha && sha !== state.headSha ? state.headSha : undefined;
-        res = await api.getShow(sha, compareTo);
+        const hasPins = Boolean(state.compare.pinnedBase || state.compare.pinnedTarget);
+        const compareTo = aSha && (hasPins || bSha !== aSha) ? aSha : undefined;
+        res = await api.getShow(bSha, compareTo);
         data = await res.json();
       } catch (err) {
-        if (seq !== assetSeq) return;
+        if (!compareGate.isCurrent(token)) return;
         wrap.innerHTML = '';
         wrap.append(el('div', { class: 'banner error' }, String(err)));
         return;
       }
-      if (seq !== assetSeq) return;
+      if (!compareGate.isCurrent(token)) return;
       if (!res.ok) {
         wrap.innerHTML = '';
         addBtnByKey.clear();
@@ -1423,11 +1452,47 @@
         return;
       }
       state.currentAssetsData = data;
-      if (state.headSha && sha === state.headSha) {
-        cart.reconcileDropsWithHead(sha, data.allAssets || []);
+      if (state.headSha && bSha === state.headSha) {
+        cart.reconcileDropsWithHead(bSha, data.allAssets || []);
         renderCart();
       }
-      renderAssetsView(sha, data);
+      renderAssetsView(bSha, data);
+    }
+
+    $('btn-compare-set-a')?.addEventListener('click', () => {
+      if (!state.selectedSha) return;
+      state.compare.pinnedBase = state.selectedSha;
+      void reloadCompare();
+    });
+    $('btn-compare-set-b')?.addEventListener('click', () => {
+      if (!state.selectedSha) return;
+      state.compare.pinnedTarget = state.selectedSha;
+      void reloadCompare();
+    });
+    $('btn-compare-swap')?.addEventListener('click', () => {
+      const { aSha, bSha } = effectiveCompare();
+      if (!aSha || !bSha) return;
+      state.compare.pinnedBase = bSha;
+      state.compare.pinnedTarget = aSha;
+      void reloadCompare();
+    });
+    $('btn-compare-clear')?.addEventListener('click', () => {
+      state.compare.pinnedBase = null;
+      state.compare.pinnedTarget = null;
+      void reloadCompare();
+    });
+
+    async function selectCommit(sha, { user = false } = {}) {
+      closePopover(false);
+      ++assetSeq;
+      state.selectedSha = sha;
+      applyReleaseButton();
+      if (user) {
+        window.history.replaceState(null, '', `${window.location.pathname}${buildDeepLinkSearch({ sha, filter: state.graphFilter })}`);
+      }
+      $('selected-sha').textContent = sha.slice(0, 7);
+      updateSelection(sha);
+      await reloadCompare();
     }
 
     function renderArtifactText() {

@@ -51,6 +51,32 @@ describe('v0.5.25 T6: GUI static checks & allowlist', () => {
     }
   });
 
+  it('index.html has compare bar buttons and direction label', () => {
+    const html = fs.readFileSync(path.join(root, 'src/gui/index.html'), 'utf8');
+    for (const id of [
+      'compare-bar',
+      'btn-compare-set-a',
+      'btn-compare-set-b',
+      'btn-compare-swap',
+      'btn-compare-clear',
+      'compare-direction',
+    ]) {
+      assert.ok(html.includes(`id="${id}"`), `missing element id: ${id}`);
+    }
+    assert.ok(html.includes('compareGate.next()'));
+    assert.ok(html.includes('compareGate.isCurrent('));
+    for (const key of [
+      'compare.setBase',
+      'compare.setTarget',
+      'compare.swap',
+      'compare.clear',
+      'compare.direction',
+    ]) {
+      assert.notEqual(t(key, {}, 'zh-CN'), key, `missing zh-CN key: ${key}`);
+      assert.notEqual(t(key, {}, 'en-US'), key, `missing en-US key: ${key}`);
+    }
+  });
+
   it('i18n has grid.* and playback.* keys in both zh-CN and en-US', () => {
     for (const key of [
       'grid.button',
