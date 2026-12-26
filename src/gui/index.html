@@ -1631,7 +1631,8 @@
           $('save-dialog').close();
           state.saveBlockedUnknown = true;
           $('cart-feedback').innerHTML = '';
-          $('cart-feedback').append(el('div', { class: 'banner error' }, t('save.resultUnknown')));
+          const detail = [data.code, data.error].filter(Boolean).join(': ');
+          $('cart-feedback').append(el('div', { class: 'banner error' }, detail ? `${t('save.resultUnknown')} (${detail})` : t('save.resultUnknown')));
           renderCart();
           return;
         }
@@ -1673,12 +1674,13 @@
         }
         state.cartBaseSha = data.sha;
         await refreshGraph({ selectSha: data.sha });
-      } catch {
+      } catch (err) {
         // Keep PENDING_KEY on network error or JSON parse failure.
         $('save-dialog').close();
         state.saveBlockedUnknown = true;
         $('cart-feedback').innerHTML = '';
-        $('cart-feedback').append(el('div', { class: 'banner error' }, t('save.resultUnknown')));
+        const errMsg = err && err.message ? String(err.message) : '';
+        $('cart-feedback').append(el('div', { class: 'banner error' }, errMsg ? `${t('save.resultUnknown')} (${errMsg})` : t('save.resultUnknown')));
         renderCart();
       } finally {
         state.saveInFlight = false;
