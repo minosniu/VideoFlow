@@ -12,7 +12,7 @@ describe('version consistency', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
-    assert.equal(pkg.version, '0.5.24');
+    assert.equal(pkg.version, '0.5.25');
 
     const verRes = spawnSync(process.execPath, [CLI, '--version'], { encoding: 'utf8' });
     assert.equal(verRes.status, 0, verRes.stderr);

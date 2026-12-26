@@ -1,0 +1,48 @@
+{
+  "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "allAssets": [
+    {
+      "path": "cmp/same.mp4",
+      "oid": "1111111111111111111111111111111111111111111111111111111111111111",
+      "size": 100,
+      "kind": "video",
+      "localAvailable": true,
+      "diffStatus": "same"
+    },
+    {
+      "path": "cmp/added.mp4",
+      "oid": "2222222222222222222222222222222222222222222222222222222222222222",
+      "size": 200,
+      "kind": "video",
+      "localAvailable": true,
+      "diffStatus": "only_in_target"
+    },
+    {
+      "path": "cmp/modified.mp4",
+      "oid": "3333333333333333333333333333333333333333333333333333333333333333",
+      "size": 300,
+      "kind": "video",
+      "localAvailable": true,
+      "diffStatus": "modified",
+      "baseOid": "4444444444444444444444444444444444444444444444444444444444444444",
+      "baseSize": 250,
+      "baseLocalAvailable": false
+    }
+  ],
+  "onlyInBase": [
+    {
+      "path": "cmp/deleted.mp4",
+      "oid": "5555555555555555555555555555555555555555555555555555555555555555",
+      "size": 180,
+      "kind": "video",
+      "localAvailable": false
+    }
+  ],
+  "invalid": [
+    { "path": "bad/b-side.mp4", "reason": "INVALID_POINTER" }
+  ],
+  "baseInvalid": [
+    { "path": "bad/a-side.mp4", "reason": "INVALID_POINTER" }
+  ],
+  "textArtifacts": []
+}
