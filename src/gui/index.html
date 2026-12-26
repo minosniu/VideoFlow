@@ -1544,14 +1544,16 @@
         renderCart();
         const shortSha = data.sha.slice(0, 7);
         let bannerMsg;
-        if (data.warning === 'HEAD_ATTACH_FAILED' && data.createdBranch) {
+        if (data.syncStatus === 'needs_review') {
+          bannerMsg = t('save.needsReview', { sha: shortSha });
+        } else if (data.warning === 'HEAD_ATTACH_FAILED' && data.createdBranch) {
           bannerMsg = t('save.warn.HEAD_ATTACH_FAILED', { branch: data.createdBranch, hint: data.hint || `git switch ${data.createdBranch}` });
         } else if (data.createdBranch) {
           bannerMsg = t('cart.savedNewBranch', { sha: shortSha, branch: data.createdBranch });
         } else {
           bannerMsg = t('cart.saved', { sha: shortSha, warning: data.warning ? ` (${data.warning})` : '' });
         }
-        $('cart-feedback').append(el('div', { class: 'banner ok' }, bannerMsg));
+        $('cart-feedback').append(el('div', { class: data.syncStatus === 'needs_review' ? 'banner warn' : 'banner ok' }, bannerMsg));
         if (data.createdBranch && typeof showToast === 'function') {
           showToast(bannerMsg, data.warning ? 'warn' : 'ok');
         }
@@ -1783,7 +1785,9 @@
         if (st.status === 'committed') {
           if (storage) storage.removeItem(PENDING_KEY);
           state.saveBlockedUnknown = false;
-          wrap.append(el('div', { class: 'banner ok' }, t('reconcile.committed', { sha: (st.sha || '').slice(0, 7) })));
+          const isReview = st.syncStatus === 'needs_review';
+          const msgKey = isReview ? 'reconcile.needsReview' : 'reconcile.committed';
+          wrap.append(el('div', { class: isReview ? 'banner warn' : 'banner ok' }, t(msgKey, { sha: (st.sha || '').slice(0, 7) })));
         } else if (st.status === 'not_committed') {
           if (storage) storage.removeItem(PENDING_KEY);
           state.saveBlockedUnknown = false;
