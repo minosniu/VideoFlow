@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   appliedRecordKey,
   ensureAppliedRecordInstances,
+  readAppliedRecords,
   removeAppliedRecordInstances,
 } from './apply-records.js';
 import { applyCartLocked, CartRollbackError } from './cart.js';
@@ -941,6 +942,344 @@ async function syncWorktree(
   return { ...(warning ? { warning, hint } : {}) };
 }
 
+async function snapFile(absPath: string): Promise<Snap | 'unsupported'> {
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(absPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { t: 'absent' };
+    }
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return 'unsupported';
+  }
+  const h = await hashFile(absPath);
+  return { t: 'file', oid: h.oid, size: h.size };
+}
+
+async function matchesFileSnap(absPath: string, snap: Snap): Promise<boolean> {
+  if (snap.t === 'absent') {
+    try {
+      fs.lstatSync(absPath);
+      return false;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+  }
+  if (snap.t !== 'file') return false;
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(absPath);
+  } catch {
+    return false;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) return false;
+  const h = await hashFile(absPath);
+  if (h.oid === snap.oid && h.size === snap.size) return true;
+  if (st.size <= 1024) {
+    const raw = fs.readFileSync(absPath, 'utf8');
+    const ptr = parseLfsPointer(raw);
+    if (ptr && ptr.oid === snap.oid && ptr.size === snap.size) return true;
+  }
+  return false;
+}
+
+function snapIndex(repoDir: string, relPath: string, env?: NodeJS.ProcessEnv): Snap {
+  const res = runGit(['ls-files', '-s', '-z', '--', relPath], { cwd: repoDir, env, allowFail: true });
+  if (res.status !== 0 || !res.stdout) return { t: 'absent' };
+  const entry = res.stdout.split('\0').filter(Boolean)[0];
+  if (!entry) return { t: 'absent' };
+  const tabIdx = entry.indexOf('\t');
+  if (tabIdx === -1) return { t: 'absent' };
+  const parts = entry.slice(0, tabIdx).trim().split(/\s+/);
+  if (parts.length < 2) return { t: 'absent' };
+  return { t: 'index', mode: parts[0]!, blob: parts[1]! };
+}
+
+function snapTreeEntry(repoDir: string, tree: string, relPath: string, env?: NodeJS.ProcessEnv): Snap {
+  const res = runGit(['ls-tree', '-z', tree, '--', relPath], { cwd: repoDir, env, allowFail: true });
+  if (res.status !== 0 || !res.stdout) return { t: 'absent' };
+  const entry = res.stdout.split('\0').filter(Boolean)[0];
+  if (!entry) return { t: 'absent' };
+  const tabIdx = entry.indexOf('\t');
+  if (tabIdx === -1) return { t: 'absent' };
+  const parts = entry.slice(0, tabIdx).trim().split(/\s+/);
+  if (parts.length < 3) return { t: 'absent' };
+  return { t: 'index', mode: parts[0]!, blob: parts[2]! };
+}
+
+function snapsEqual(a: Snap, b: Snap): boolean {
+  if (a.t !== b.t) return false;
+  if (a.t === 'absent') return true;
+  if (a.t === 'file' && b.t === 'file') return a.oid === b.oid && a.size === b.size;
+  if (a.t === 'index' && b.t === 'index') return a.mode === b.mode && a.blob === b.blob;
+  if (a.t === 'record' && b.t === 'record') return a.instanceId === b.instanceId;
+  return false;
+}
+
+async function matchesStepSnap(
+  repoDir: string,
+  step: SyncStep,
+  snap: Snap,
+  env?: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  if (step.kind === 'file' || step.kind === 'manifest') {
+    if (!step.path) return false;
+    return matchesFileSnap(path.join(repoDir, step.path), snap);
+  }
+  if (step.kind === 'index') {
+    if (!step.path) return false;
+    return snapsEqual(snapIndex(repoDir, step.path, env), snap);
+  }
+  if (step.kind === 'applied_record') {
+    if (!step.key) return false;
+    const rec = readAppliedRecords(repoDir, env)[step.key];
+    const current: Snap = rec?.instanceId ? { t: 'record', instanceId: rec.instanceId } : { t: 'absent' };
+    return snapsEqual(current, snap);
+  }
+  return false;
+}
+
+function checkSyncGuard(
+  repoDir: string,
+  journal: SaveJournalV2,
+  env?: NodeJS.ProcessEnv,
+): boolean {
+  const curRef = headRef(repoDir, env);
+  if (curRef !== journal.ref) return false;
+  const curHead = getHeadShaNullable(repoDir, env);
+  return curHead === journal.candidateSha;
+}
+
+function stepOrder(kind: SyncStep['kind']): number {
+  if (kind === 'file') return 0;
+  if (kind === 'manifest') return 1;
+  if (kind === 'index') return 2;
+  return 3;
+}
+
+async function runSyncSteps(
+  repoDir: string,
+  journal: SaveJournalV2,
+  opts: SaveCartPlanOptions,
+  baseWarning?: SaveResult['warning'],
+  baseHint?: string,
+  replayed = false,
+): Promise<SaveResult> {
+  const steps = journal.steps;
+  const buildReceipt = (
+    syncStatus: SyncStatus,
+    pendingSteps?: PendingSyncStep[],
+    warning?: SaveResult['warning'],
+    hint?: string,
+  ): SaveResult => ({
+    status: 'saved',
+    sha: journal.candidateSha,
+    parent: journal.oldSha,
+    ref: journal.ref,
+    ...(journal.createdBranch ? { createdBranch: journal.createdBranch, detachedFrom: journal.oldSha } : {}),
+    targets: journal.receipt?.targets ?? [],
+    ...(replayed ? { replayed: true } : {}),
+    syncStatus,
+    ...(pendingSteps && pendingSteps.length > 0 ? { pendingSteps } : {}),
+    ...(warning ? { warning } : {}),
+    ...(hint ? { hint } : {}),
+  });
+
+  let firedCleanupHook = false;
+  if (steps.length === 0) {
+    if (!firedCleanupHook && opts.beforeAppliedRecordCleanup && !replayed) {
+    firedCleanupHook = true;
+    await opts.beforeAppliedRecordCleanup();
+  }
+
+  const receipt = buildReceipt(baseWarning ? 'needs_review' : 'completed', undefined, baseWarning, baseHint);
+    if (!baseWarning) {
+      writeJournal(repoDir, { ...journal, state: 'completed', receipt }, opts.env);
+    } else {
+      writeJournal(repoDir, { ...journal, syncReason: baseWarning, receipt }, opts.env);
+    }
+    return receipt;
+  }
+
+  // Guard check: never touch worktree/index/applied.json if HEAD moved or switched branch
+  if (!checkSyncGuard(repoDir, journal, opts.env)) {
+    const reason = baseWarning === 'HEAD_ATTACH_FAILED' ? 'HEAD_ATTACH_FAILED' : 'HEAD_MISMATCH';
+    const pendingSteps = steps
+      .filter((s) => s.status !== 'done')
+      .map((s) => ({
+        ...(s.path ? { path: s.path } : {}),
+        ...(s.key ? { key: s.key } : {}),
+        reason: s.reason ?? reason,
+      }));
+    const warning = baseWarning ?? 'WORKTREE_SYNC_FAILED';
+    const hint = baseHint ?? `Run: git status`;
+    const receipt = buildReceipt('needs_review', pendingSteps, warning, hint);
+    writeJournal(repoDir, { ...journal, syncReason: reason, receipt }, opts.env);
+    return receipt;
+  }
+
+  // Precheck ALL steps first before performing any write
+  const runnable: SyncStep[] = [];
+  let stopReason: string | undefined;
+  for (const step of steps) {
+    if (await matchesStepSnap(repoDir, step, step.post, opts.env)) {
+      step.status = 'done';
+      step.reason = undefined;
+      continue;
+    }
+    if (!step.status && (await matchesStepSnap(repoDir, step, step.pre, opts.env))) {
+      runnable.push(step);
+      continue;
+    }
+    const reason = step.status ? 'POST_STATE_MISMATCH' : 'PRE_STATE_MISMATCH';
+    step.reason = reason;
+    stopReason = stopReason ?? reason;
+  }
+
+  if (stopReason) {
+    const pendingSteps = steps
+      .filter((s) => s.status !== 'done')
+      .map((s) => ({
+        ...(s.path ? { path: s.path } : {}),
+        ...(s.key ? { key: s.key } : {}),
+        reason: s.reason ?? stopReason!,
+      }));
+    const warning = baseWarning ?? 'WORKTREE_SYNC_FAILED';
+    const hint = baseHint ?? `Run: git status`;
+    const receipt = buildReceipt('needs_review', pendingSteps, warning, hint);
+    writeJournal(repoDir, { ...journal, steps, syncReason: stopReason, receipt }, opts.env);
+    return receipt;
+  }
+
+  // Execute runnable steps in order: file -> manifest -> index -> applied_record
+  runnable.sort((a, b) => stepOrder(a.kind) - stepOrder(b.kind));
+  for (const step of runnable) {
+    if (step.kind === 'applied_record' && !firedCleanupHook && opts.beforeAppliedRecordCleanup) {
+      firedCleanupHook = true;
+      await opts.beforeAppliedRecordCleanup();
+    }
+    if (opts.beforeSyncStep) {
+      await opts.beforeSyncStep(step);
+    }
+    step.status = 'started';
+    writeJournal(repoDir, { ...journal, steps }, opts.env);
+    if (opts.afterSyncStepStarted) {
+      await opts.afterSyncStepStarted(step);
+    }
+
+    // Re-check guard and pre-state right before writing
+    if (!checkSyncGuard(repoDir, journal, opts.env)) {
+      step.reason = 'HEAD_MISMATCH';
+      stopReason = 'HEAD_MISMATCH';
+      break;
+    }
+    if (!(await matchesStepSnap(repoDir, step, step.pre, opts.env))) {
+      step.reason = 'PRE_STATE_MISMATCH';
+      stopReason = 'PRE_STATE_MISMATCH';
+      break;
+    }
+
+    opts.onSyncWrite?.(step);
+
+    try {
+      if (step.kind === 'file' && step.path) {
+        const absPath = path.join(repoDir, step.path);
+        if (step.post.t === 'absent') {
+          fs.unlinkSync(absPath);
+        } else if (step.post.t === 'file') {
+          const objPath = lfsObjectPath(repoDir, step.post.oid, opts.env);
+          const dir = path.dirname(absPath);
+          fs.mkdirSync(dir, { recursive: true });
+          const tmpPath = path.join(dir, `.vf-sync-${randomBytes(6).toString('hex')}.tmp`);
+          fs.copyFileSync(objPath, tmpPath);
+          fs.renameSync(tmpPath, absPath);
+        }
+      } else if (step.kind === 'manifest' && step.path) {
+        const manRes = runGit(['cat-file', '-p', `${journal.candidateSha}:${step.path}`], {
+          cwd: repoDir,
+          env: opts.env,
+          allowFail: true,
+        });
+        if (manRes.status !== 0) {
+          throw new Error('Failed to read manifest from commit');
+        }
+        const absPath = path.join(repoDir, step.path);
+        const dir = path.dirname(absPath);
+        fs.mkdirSync(dir, { recursive: true });
+        const tmpPath = path.join(dir, `.vf-sync-${randomBytes(6).toString('hex')}.tmp`);
+        fs.writeFileSync(tmpPath, manRes.stdout, 'utf8');
+        fs.renameSync(tmpPath, absPath);
+      } else if (step.kind === 'index' && step.path) {
+        if (step.post.t === 'absent') {
+          const res = runGit(['update-index', '--force-remove', '--', step.path], {
+            cwd: repoDir,
+            env: opts.env,
+            allowFail: true,
+          });
+          if (res.status !== 0) throw new Error(res.stderr.trim() || 'update-index remove failed');
+        } else if (step.post.t === 'index') {
+          const res = runGit(
+            ['update-index', '--add', '--cacheinfo', `${step.post.mode},${step.post.blob},${step.path}`],
+            { cwd: repoDir, env: opts.env, allowFail: true },
+          );
+          if (res.status !== 0) throw new Error(res.stderr.trim() || 'update-index cacheinfo failed');
+        }
+      } else if (step.kind === 'applied_record' && step.key && step.pre.t === 'record') {
+        removeAppliedRecordInstances(repoDir, [{ key: step.key, instanceId: step.pre.instanceId }], opts.env);
+      }
+    } catch (err) {
+      step.reason = err instanceof Error ? err.message : 'SYNC_WRITE_FAILED';
+      stopReason = step.reason;
+      break;
+    }
+
+    if (opts.afterSyncStepWritten) {
+      await opts.afterSyncStepWritten(step);
+    }
+
+    if (!(await matchesStepSnap(repoDir, step, step.post, opts.env))) {
+      step.reason = 'POST_STATE_MISMATCH';
+      stopReason = 'POST_STATE_MISMATCH';
+      break;
+    }
+    step.status = 'done';
+    step.reason = undefined;
+    writeJournal(repoDir, { ...journal, steps }, opts.env);
+  }
+
+  if (stopReason || steps.some((s) => s.status !== 'done')) {
+    const reason = stopReason ?? 'SYNC_INCOMPLETE';
+    const pendingSteps = steps
+      .filter((s) => s.status !== 'done')
+      .map((s) => ({
+        ...(s.path ? { path: s.path } : {}),
+        ...(s.key ? { key: s.key } : {}),
+        reason: s.reason ?? reason,
+      }));
+    const warning = baseWarning ?? 'WORKTREE_SYNC_FAILED';
+    const hint = baseHint ?? `Run: git status`;
+    const receipt = buildReceipt('needs_review', pendingSteps, warning, hint);
+    writeJournal(repoDir, { ...journal, steps, syncReason: reason, receipt }, opts.env);
+    return receipt;
+  }
+
+  if (!firedCleanupHook && opts.beforeAppliedRecordCleanup && !replayed) {
+    firedCleanupHook = true;
+    await opts.beforeAppliedRecordCleanup();
+  }
+
+  const receipt = buildReceipt(baseWarning ? 'needs_review' : 'completed', undefined, baseWarning, baseHint);
+  if (!baseWarning) {
+    writeJournal(repoDir, { ...journal, state: 'completed', steps, receipt }, opts.env);
+  } else {
+    writeJournal(repoDir, { ...journal, steps, syncReason: baseWarning, receipt }, opts.env);
+  }
+  return receipt;
+}
+
 function deleteMarkerRef(
   repoDir: string,
   markerRef: string,
@@ -964,10 +1303,10 @@ function commitRefAndMarkerTx(
   env?: NodeJS.ProcessEnv,
 ): { status: number; stderr: string } {
   const op = isCreate
-    ? `create ${targetRef} ${candidateSha}\0`
-    : `update ${targetRef} ${candidateSha} ${oldSha}\0`;
-  const markerOp = `create ${markerRef} ${candidateSha}\0`;
-  const res = runGit(['update-ref', '--stdin', '-z'], {
+    ? `create ${targetRef} ${candidateSha}\n`
+    : `update ${targetRef} ${candidateSha} ${oldSha}\n`;
+  const markerOp = `create ${markerRef} ${candidateSha}\n`;
+  const res = runGit(['update-ref', '--stdin'], {
     cwd: repoDir,
     env,
     input: op + markerOp,
@@ -1018,29 +1357,24 @@ export async function saveCartPlan(
             syncStatus: 'completed',
           };
         }
+        let activeJournal: SaveJournalV2 = existing;
         if (assessed.promoteMarker) {
-          const promoted: SaveJournalV2 = {
+          activeJournal = {
             ...existing,
             state: 'committed',
             committedAt: existing.committedAt ?? new Date().toISOString(),
           };
-          writeJournal(repoDir, promoted, opts.env);
-          deleteMarkerRef(repoDir, promoted.markerRef, promoted.candidateSha, opts.env);
+          writeJournal(repoDir, activeJournal, opts.env);
+          deleteMarkerRef(repoDir, activeJournal.markerRef, activeJournal.candidateSha, opts.env);
         }
-        const pendingSteps = assessed.pendingSteps ?? [];
-        return {
-          status: 'saved',
-          sha: existing.candidateSha,
-          parent: existing.oldSha,
-          ref: existing.ref,
-          ...(existing.createdBranch ? { createdBranch: existing.createdBranch, detachedFrom: existing.oldSha } : {}),
-          targets: existing.receipt?.targets ?? [],
-          replayed: true,
-          syncStatus: 'needs_review',
-          ...(pendingSteps.length > 0 ? { pendingSteps } : {}),
-          warning: existing.receipt?.warning ?? 'WORKTREE_SYNC_FAILED',
-          hint: existing.receipt?.hint ?? `Run: git status`,
-        };
+        return runSyncSteps(
+          repoDir,
+          activeJournal,
+          opts,
+          existing.receipt?.warning,
+          existing.receipt?.hint,
+          true,
+        );
       }
       // Legacy journal: read-only, never re-sync worktree or delete apply records
       if (existing.planHash !== opts.planHash) {
@@ -1365,7 +1699,97 @@ export async function saveCartPlan(
         env: opts.env,
       });
 
-      // 7. Journal v2 pending
+      // 7. Build sync steps (before writing pending) and persist journal v2 pending
+      const syncSteps: SyncStep[] = [];
+      let stepIdx = 0;
+      const nextId = () => `s${++stepIdx}`;
+
+      // File steps for replace targets
+      for (const t of replaceTargets) {
+        const expected = planByTarget.get(t)!;
+        const absPath = path.join(repoDir, t);
+        const pre = await snapFile(absPath);
+        if (pre === 'unsupported') {
+          throw new BlockedError('WORKTREE_SYNC_UNSUPPORTED', [t]);
+        }
+        syncSteps.push({
+          id: nextId(),
+          kind: 'file',
+          path: t,
+          pre,
+          post: { t: 'file', oid: expected.oid, size: expected.size },
+        });
+      }
+
+      // File steps for pure drops
+      for (const d of pureDrops) {
+        const absPath = path.join(repoDir, d.path);
+        const pre = await snapFile(absPath);
+        if (pre === 'unsupported') {
+          throw new BlockedError('WORKTREE_SYNC_UNSUPPORTED', [d.path]);
+        }
+        syncSteps.push({
+          id: nextId(),
+          kind: 'file',
+          path: d.path,
+          pre,
+          post: { t: 'absent' },
+        });
+      }
+
+      // Manifest step
+      if (manifestUpdated && manifestJson !== undefined) {
+        const absPath = path.join(repoDir, SOURCES_MANIFEST_PATH);
+        const pre = await snapFile(absPath);
+        if (pre === 'unsupported') {
+          throw new BlockedError('WORKTREE_SYNC_UNSUPPORTED', [SOURCES_MANIFEST_PATH]);
+        }
+        const manBuf = Buffer.from(manifestJson, 'utf8');
+        const manOid = createHash('sha256').update(manBuf).digest('hex');
+        syncSteps.push({
+          id: nextId(),
+          kind: 'manifest',
+          path: SOURCES_MANIFEST_PATH,
+          pre,
+          post: { t: 'file', oid: manOid, size: manBuf.length },
+        });
+      }
+
+      // Index steps
+      const syncPaths = [
+        ...new Set([
+          ...changedPaths,
+          ...(manifestUpdated ? [SOURCES_MANIFEST_PATH] : []),
+        ]),
+      ];
+      for (const p of syncPaths) {
+        syncSteps.push({
+          id: nextId(),
+          kind: 'index',
+          path: p,
+          pre: snapIndex(repoDir, p, opts.env),
+          post: snapTreeEntry(repoDir, finalTree, p, opts.env),
+        });
+      }
+
+      // Applied record steps (capture instanceIds under the save lock before pending)
+      const cleanupTargets = [...targets, ...pureDropPaths];
+      const capturedInstances = ensureAppliedRecordInstances(
+        repoDir,
+        freshPlan.items.map((i) => appliedRecordKey(i)),
+        cleanupTargets,
+        opts.env,
+      );
+      for (const inst of capturedInstances) {
+        syncSteps.push({
+          id: nextId(),
+          kind: 'applied_record',
+          key: inst.key,
+          pre: { t: 'record', instanceId: inst.instanceId },
+          post: { t: 'absent' },
+        });
+      }
+
       const createdBranch = detached ? freshPlan.newBranch! : undefined;
       const targetRef = createdBranch ? `refs/heads/${createdBranch}` : effectiveCurrentRef;
       const journal: SaveJournalV2 = {
@@ -1380,7 +1804,15 @@ export async function saveCartPlan(
         ...(createdBranch ? { createdBranch } : {}),
         markerRef,
         state: 'pending',
-        steps: [],
+        steps: syncSteps,
+        receipt: {
+          status: 'saved',
+          sha: candidateSha,
+          parent: currentHead,
+          ref: targetRef,
+          ...(createdBranch ? { createdBranch, detachedFrom: currentHead } : {}),
+          targets,
+        },
       };
       writeJournal(repoDir, journal, opts.env);
 
@@ -1477,84 +1909,8 @@ export async function saveCartPlan(
         }
       }
 
-      // 8e. Sync worktree (replace files, pure drops, and manifest if updated)
-      const dropByPath = new Map(freshDrops.map((d) => [d.path, d.expectedOid]));
-      const replaceSyncItems = [...replaceTargets].map((t) => {
-        const expected = planByTarget.get(t)!;
-        return {
-          target: t,
-          oldOid: dropByPath.get(t)!,
-          newOid: expected.oid,
-          newSize: expected.size,
-        };
-      });
-      const syncRes = await syncWorktree(repoDir, {
-        replaceItems: replaceSyncItems,
-        pureDrops,
-        manifestJson,
-        env: opts.env,
-      });
-      if (syncRes.warning && !warning) {
-        warning = syncRes.warning;
-        hint = syncRes.hint;
-      }
-
-      // 9. Index sync
-      const syncPaths = [
-        ...changedPaths,
-        ...(manifestUpdated ? [SOURCES_MANIFEST_PATH] : []),
-      ];
-      if (syncPaths.length > 0) {
-        const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...syncPaths], {
-          cwd: repoDir,
-          env: opts.env,
-          allowFail: true,
-        });
-        if (resetRes.status !== 0 && !warning) {
-          warning = 'INDEX_SYNC_FAILED';
-          hint = `Run: git reset -q HEAD -- ${syncPaths.join(' ')}`;
-        }
-      }
-
-      // G5: hook before applied record cleanup
-      if (opts.beforeAppliedRecordCleanup) {
-        await opts.beforeAppliedRecordCleanup();
-      }
-
-      // 10. Clean up consumed apply records by instanceId
-      const cleanupTargets = [...targets, ...pureDropPaths];
-      const capturedInstances = ensureAppliedRecordInstances(
-        repoDir,
-        freshPlan.items.map((i) => appliedRecordKey(i)),
-        cleanupTargets,
-        opts.env,
-      );
-      removeAppliedRecordInstances(repoDir, capturedInstances, opts.env);
-
-      const receipt: SaveResult = {
-        status: 'saved',
-        sha: candidateSha,
-        parent: currentHead,
-        ref: targetRef,
-        ...(createdBranch ? { createdBranch, detachedFrom: currentHead } : {}),
-        targets,
-        syncStatus: warning ? 'needs_review' : 'completed',
-        ...(warning ? { warning, hint } : {}),
-      };
-      if (!warning) {
-        writeJournal(
-          repoDir,
-          { ...committedJournal, state: 'completed', receipt },
-          opts.env,
-        );
-      } else {
-        writeJournal(
-          repoDir,
-          { ...committedJournal, syncReason: warning, receipt },
-          opts.env,
-        );
-      }
-      return receipt;
+      // 8e. Run sync steps with guard, precheck, started/done persistence, and receipt
+      return runSyncSteps(repoDir, committedJournal, opts, warning, hint, false);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
