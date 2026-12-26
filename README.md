@@ -174,3 +174,9 @@ On an empty repo, `/api/snapshots` returns `200` with `headSha: null`; the GUI s
 
 This project is developed with [Multica](https://github.com/multica-ai/multica).
 本项目使用 [Multica](https://github.com/multica-ai/multica) 开发。
+
+## v0.5.24 Notes
+
+- **Three distinct actions**: *Add to cart* stages a selection in the browser/plan without modifying the repo; *Apply to worktree* writes selected new assets to disk (disabled with `HAS_REPLACE_OR_DROP` when any replace or drop is checked); *Save as new version* atomically commits the plan to Git.
+- **Safe retry (`syncStatus`)**: Journal v2 records `requestKey`, `fingerprint`, and per-step pre/post snapshots. Retrying a request with a different plan or message returns `REQUEST_MISMATCH` (HTTP 409 / CLI exit 30). Completed saves never re-sync worktree files, index, or `applied.json`; incomplete syncs return `syncStatus: "needs_review"`.
+- **One-click replace**: Historical modified assets expose "Replace current" (atomic same-path replace without `_2`) and "Save copy" (existing add flow).

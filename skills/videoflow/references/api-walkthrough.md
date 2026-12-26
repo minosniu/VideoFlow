@@ -37,3 +37,10 @@ git status -sb && git rev-parse HEAD
 - `POST /api/release` 或 `vf release --repo <dir> --sha <fullSha> --tag <tag> [-m <msg>] --json` 创建本地附注标签。
 - 深链接格式：`<preview-url>/?sha=<fullSha>&filter=all`（`filter` 仅支持 `all` 或 `releases`）。
 - 审片交付必须同时附带 **720p proxy MP4 附件** 与无令牌深链接。
+
+## v0.5.24 API Updates
+
+- `GET /api/show?sha=&compareTo=HEAD` now includes `baseSize` alongside `baseOid` for `diffStatus: "modified"`.
+- `POST /api/save` and `GET /api/save/status` include `syncStatus` (`completed` | `needs_review`) and optional `pendingSteps`.
+- New 409 error codes: `REQUEST_MISMATCH` (CLI exit 30) and `REPLACE_PAIR_INVALID`.
+- See `examples/save-plan-replace-v0524.json` for a replace-pair payload, `syncStatus` response, and `REQUEST_MISMATCH` example.

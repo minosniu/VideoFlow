@@ -1,0 +1,44 @@
+{
+  "requestId": "00000000-0000-4000-8000-000000000524",
+  "message": "replace clips/a.mp4 with historical version",
+  "planHash": "0000000000000000000000000000000000000000000000000000000000000000",
+  "plan": {
+    "workspaceId": "ws-example",
+    "headRef": "refs/heads/main",
+    "headSha": "1111111111111111111111111111111111111111",
+    "items": [
+      {
+        "sourceSha": "2222222222222222222222222222222222222222",
+        "sourcePath": "clips/a.mp4",
+        "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 100,
+        "target": "clips/a.mp4",
+        "action": "replace"
+      }
+    ],
+    "drops": [
+      {
+        "path": "clips/a.mp4",
+        "expectedOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "size": 200,
+        "action": "drop",
+        "worktreeExists": true,
+        "replacedBy": {
+          "sourceSha": "2222222222222222222222222222222222222222",
+          "sourcePath": "clips/a.mp4",
+          "oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    ]
+  },
+  "responseExample": {
+    "status": "saved",
+    "sha": "3333333333333333333333333333333333333333",
+    "syncStatus": "completed"
+  },
+  "mismatchErrorExample": {
+    "code": "REQUEST_MISMATCH",
+    "httpStatus": 409,
+    "exitCode": 30
+  }
+}
