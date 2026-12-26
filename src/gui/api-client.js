@@ -75,6 +75,13 @@ export function createLatestGate() {
   };
 }
 
+export function probeMedia(url, opts = {}) {
+  return fetch(url, {
+    headers: { Range: 'bytes=0-0' },
+    signal: opts.signal,
+  });
+}
+
 export function getArtifact(sha, relPath, opts = {}) {
   return fetch(
     `/api/artifact?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(relPath)}`,

@@ -524,7 +524,7 @@
       const ctrl = new AbortController();
       gridProbeControllers.set(item.id, ctrl);
       try {
-        const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: ctrl.signal });
+        const res = await api.probeMedia(url, { signal: ctrl.signal });
         if (!res.ok) {
           let code = 'OBJECT_MISSING';
           try {
