@@ -168,6 +168,61 @@ export function releaseModalView(readOnly) {
   };
 }
 
+export function headTargetActions({ source, head, readOnly = false } = {}) {
+  const noWrite = { canDrop: false, canAdd: false, canReplace: false, canCopy: false };
+  if (readOnly) {
+    return { ...noWrite, label: null, disabledReason: 'READ_ONLY' };
+  }
+  if (!head || !head.sha || head.status !== 'ok') {
+    return { ...noWrite, label: null, disabledReason: 'HEAD_UNKNOWN' };
+  }
+  if (!source || source.localAvailable === false) {
+    return { ...noWrite, label: 'missingLocal', disabledReason: 'MISSING_LOCAL' };
+  }
+  if (head.invalid && head.invalid.has(source.path)) {
+    return { ...noWrite, label: null, disabledReason: 'TARGET_INVALID' };
+  }
+  if (source.sha === head.sha) {
+    return { canDrop: true, canAdd: false, canReplace: false, canCopy: false, label: null, disabledReason: null };
+  }
+  const hAsset = head.assets ? head.assets.get(source.path) : undefined;
+  if (!hAsset) {
+    return { canDrop: false, canAdd: true, canReplace: false, canCopy: false, label: null, disabledReason: null };
+  }
+  if (hAsset.oid !== source.oid) {
+    return {
+      canDrop: false,
+      canAdd: false,
+      canReplace: true,
+      canCopy: true,
+      label: null,
+      disabledReason: null,
+      target: {
+        headSha: head.sha,
+        expectedOid: hAsset.oid,
+        oldSize: hAsset.size ?? 0,
+      },
+    };
+  }
+  return { ...noWrite, label: 'inUse', disabledReason: 'IN_USE' };
+}
+
+export async function ensureHeadUnchanged(getRevision, expectedHeadSha) {
+  if (!expectedHeadSha) return { ok: false, reason: 'HEAD_EMPTY' };
+  try {
+    const rev = await getRevision();
+    if (!rev || typeof rev.headSha !== 'string' || !rev.headSha) {
+      return { ok: false, reason: 'REVISION_FAILED' };
+    }
+    if (rev.headSha !== expectedHeadSha) {
+      return { ok: false, reason: 'HEAD_CHANGED', headSha: rev.headSha };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, reason: 'REVISION_FAILED' };
+  }
+}
+
 export function canCheckout(readOnly) {
   return !Boolean(readOnly);
 }

@@ -280,7 +280,7 @@ export function createCartState({ storage, storageKey } = {}) {
       if (removed > 0) persist();
       return removed;
     },
-    reconcileDropsWithHead(_headSha, headAssets) {
+    reconcileDropsWithHead(headSha, headAssets) {
       const byPath = new Map();
       if (Array.isArray(headAssets)) {
         for (const a of headAssets) {
@@ -311,6 +311,12 @@ export function createCartState({ storage, storageKey } = {}) {
       }
       for (const r of replacesByKey.values()) {
         total += 1;
+        if (r.headSha && headSha && r.headSha !== headSha) {
+          r.invalid = true;
+          r.invalidReason = 'HEAD_CHANGED';
+          invalid += 1;
+          continue;
+        }
         const oid = byPath.get(r.path);
         if (oid === undefined) {
           r.invalid = true;
