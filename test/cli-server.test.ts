@@ -844,4 +844,137 @@ describe('P4: CLI and server', () => {
       fs.rmSync(traceFile, { force: true });
     }
   });
+
+  it('v0.5.25 G1: /api/show compareTo returns onlyInBase, baseInvalid, baseLocalAvailable, swap symmetry, and GIT_TRACE budget', async () => {
+    const repo = makeTempRepo();
+    const traceFile = path.join(os.tmpdir(), `vf-v0525-cmp-trace-${Date.now()}.log`);
+    fs.writeFileSync(traceFile, '');
+    const env = { ...process.env, GIT_TRACE: traceFile };
+
+    const writeInvalidPointer = (relPath: string) => {
+      const tmp = path.join(repo, '.tmp-invalid-ptr');
+      fs.writeFileSync(tmp, 'not-a-valid-lfs-pointer\n');
+      const hash = git(repo, ['hash-object', '-w', tmp]).trim();
+      fs.rmSync(tmp, { force: true });
+      git(repo, ['update-index', '--add', '--cacheinfo', `100644,${hash},${relPath}`]);
+    };
+
+    // Build commit A
+    fs.appendFileSync(path.join(repo, '.gitattributes'), '\n*.mp4 filter=lfs diff=lfs merge=lfs -text\n');
+    fs.writeFileSync(path.join(repo, 'cmp-same.mp4'), Buffer.from('same-bytes'));
+    fs.writeFileSync(path.join(repo, 'cmp-mod.mp4'), Buffer.from('mod-v1'));
+    fs.writeFileSync(path.join(repo, 'cmp-del.mp4'), Buffer.from('del-bytes'));
+    fs.writeFileSync(path.join(repo, 'bad-b.mp4'), Buffer.from('bad-b-valid-in-a'));
+    git(repo, ['add', '.']);
+    writeInvalidPointer('bad-a.mp4');
+    git(repo, ['commit', '-m', 'commit A']);
+    const shaA = resolveCommit(repo, 'HEAD');
+
+    // Capture A's OIDs for mod and del so we can remove their local LFS objects
+    const aModPointer = git(repo, ['show', `${shaA}:cmp-mod.mp4`]);
+    const aDelPointer = git(repo, ['show', `${shaA}:cmp-del.mp4`]);
+    const parseOid = (ptr: string): string => /oid sha256:([0-9a-f]{64})/.exec(ptr)![1]!;
+    const aModOid = parseOid(aModPointer);
+    const aDelOid = parseOid(aDelPointer);
+
+    // Build commit B
+    fs.rmSync(path.join(repo, 'cmp-del.mp4'));
+    fs.writeFileSync(path.join(repo, 'cmp-mod.mp4'), Buffer.from('mod-v2'));
+    fs.writeFileSync(path.join(repo, 'cmp-add.mp4'), Buffer.from('add-bytes'));
+    fs.writeFileSync(path.join(repo, 'bad-a.mp4'), Buffer.from('bad-a-valid-in-b'));
+    git(repo, ['add', '-A']);
+    writeInvalidPointer('bad-b.mp4');
+    git(repo, ['commit', '-m', 'commit B']);
+    const shaB = resolveCommit(repo, 'HEAD');
+
+    // Remove A's local LFS objects for modified and deleted items
+    fs.unlinkSync(lfsObjectPath(repo, aModOid));
+    fs.unlinkSync(lfsObjectPath(repo, aDelOid));
+
+    const srv = await startServer(repo, { port: 0, env });
+    try {
+      // Without compareTo: old shape (no onlyInBase, no baseInvalid)
+      const plainRes = await fetch(`${srv.url}/api/show?sha=${shaB}`);
+      assert.equal(plainRes.status, 200);
+      const plainBody = (await plainRes.json()) as Record<string, unknown>;
+      assert.equal('onlyInBase' in plainBody, false);
+      assert.equal('baseInvalid' in plainBody, false);
+
+      // Same SHA: all same, onlyInBase=[], baseInvalid copies invalid, 1 each git command
+      fs.writeFileSync(traceFile, '');
+      const sameRes = await fetch(`${srv.url}/api/show?sha=${shaB}&compareTo=${shaB}`);
+      assert.equal(sameRes.status, 200);
+      const sameBody = (await sameRes.json()) as {
+        allAssets: Array<{ diffStatus: string }>;
+        onlyInBase: unknown[];
+        invalid: Array<{ path: string; reason: string }>;
+        baseInvalid: Array<{ path: string; reason: string }>;
+      };
+      assert.ok(sameBody.allAssets.every((a) => a.diffStatus === 'same'));
+      assert.deepEqual(sameBody.onlyInBase, []);
+      assert.deepEqual(sameBody.baseInvalid, sameBody.invalid);
+      const sameTrace = fs.readFileSync(traceFile, 'utf8');
+      assert.equal((sameTrace.match(/git ls-tree/g) ?? []).length, 1);
+      assert.equal((sameTrace.match(/git check-attr/g) ?? []).length, 1);
+      assert.equal((sameTrace.match(/git cat-file --batch/g) ?? []).length, 1);
+
+      // A -> B (sha=B, compareTo=A)
+      fs.writeFileSync(traceFile, '');
+      const abRes = await fetch(`${srv.url}/api/show?sha=${shaB}&compareTo=${shaA}`);
+      assert.equal(abRes.status, 200);
+      const abBody = (await abRes.json()) as {
+        allAssets: Array<{
+          path: string;
+          diffStatus: string;
+          localAvailable: boolean;
+          baseOid?: string;
+          baseSize?: number;
+          baseLocalAvailable?: boolean;
+        }>;
+        onlyInBase: Array<{ path: string; localAvailable: boolean }>;
+        invalid: Array<{ path: string; reason: string }>;
+        baseInvalid: Array<{ path: string; reason: string }>;
+      };
+      const abMap = new Map(abBody.allAssets.map((a) => [a.path, a]));
+      assert.equal(abMap.get('cmp-same.mp4')?.diffStatus, 'same');
+      assert.equal(abMap.get('cmp-add.mp4')?.diffStatus, 'only_in_target');
+      const abMod = abMap.get('cmp-mod.mp4');
+      assert.equal(abMod?.diffStatus, 'modified');
+      assert.equal(abMod?.localAvailable, true);
+      assert.equal(abMod?.baseOid, aModOid);
+      assert.equal(abMod?.baseLocalAvailable, false);
+      // onlyInBase includes cmp-del.mp4 (localAvailable: false) and excludes bad-b.mp4 (invalid in B)
+      const onlyPaths = abBody.onlyInBase.map((a) => a.path);
+      assert.ok(onlyPaths.includes('cmp-del.mp4'));
+      assert.equal(abBody.onlyInBase.find((a) => a.path === 'cmp-del.mp4')?.localAvailable, false);
+      assert.equal(onlyPaths.includes('bad-b.mp4'), false);
+      assert.deepEqual(
+        abBody.baseInvalid.map((i) => i.path),
+        ['bad-a.mp4'],
+      );
+      assert.deepEqual(
+        abBody.invalid.map((i) => i.path),
+        ['bad-b.mp4'],
+      );
+      const diffTrace = fs.readFileSync(traceFile, 'utf8');
+      assert.ok((diffTrace.match(/git ls-tree/g) ?? []).length <= 2);
+      assert.ok((diffTrace.match(/git check-attr/g) ?? []).length <= 2);
+      assert.ok((diffTrace.match(/git cat-file --batch/g) ?? []).length <= 2);
+
+      // Swap symmetry: B -> A (sha=A, compareTo=B)
+      const baRes = await fetch(`${srv.url}/api/show?sha=${shaA}&compareTo=${shaB}`);
+      assert.equal(baRes.status, 200);
+      const baBody = (await baRes.json()) as {
+        allAssets: Array<{ path: string; diffStatus: string }>;
+        onlyInBase: Array<{ path: string }>;
+      };
+      const baMap = new Map(baBody.allAssets.map((a) => [a.path, a.diffStatus]));
+      assert.equal(baMap.get('cmp-del.mp4'), 'only_in_target');
+      assert.ok(baBody.onlyInBase.map((a) => a.path).includes('cmp-add.mp4'));
+    } finally {
+      await srv.close();
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(traceFile, { force: true });
+    }
+  });
 });

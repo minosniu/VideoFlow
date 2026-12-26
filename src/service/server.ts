@@ -37,7 +37,6 @@ import {
   listSnapshots,
   readSingleLfsAsset,
   readSnapshotAssets,
-  readSnapshotPointers,
   resolveCommit,
   resolveCommitOrNull,
 } from '../git/snapshots.js';
@@ -513,21 +512,48 @@ export async function startServer(
           sendJson(res, 200, {
             ...assets,
             allAssets: assets.allAssets.map((a) => ({ ...a, diffStatus: 'same' as const })),
+            onlyInBase: [],
+            baseInvalid: assets.invalid.map((inv) => ({ ...inv })),
           });
           return;
         }
-        const basePointers = readSnapshotPointers(repoDir, baseSha, options.env, { commonDir });
+        const baseAssets = readSnapshotAssets(repoDir, baseSha, options.env, { commonDir });
+        const baseByPath = new Map(baseAssets.allAssets.map((a) => [a.path, a]));
+        const targetPaths = new Set([
+          ...assets.allAssets.map((a) => a.path),
+          ...assets.invalid.map((inv) => inv.path),
+        ]);
         const diffAssets = assets.allAssets.map((a) => {
-          const base = basePointers.get(a.path);
+          const base = baseByPath.get(a.path);
           if (!base) {
             return { ...a, diffStatus: 'only_in_target' as const };
           }
           if (base.oid === a.oid) {
             return { ...a, diffStatus: 'same' as const };
           }
-          return { ...a, diffStatus: 'modified' as const, baseOid: base.oid, baseSize: base.size };
+          return {
+            ...a,
+            diffStatus: 'modified' as const,
+            baseOid: base.oid,
+            baseSize: base.size,
+            baseLocalAvailable: base.localAvailable,
+          };
         });
-        sendJson(res, 200, { ...assets, allAssets: diffAssets });
+        const onlyInBase = baseAssets.allAssets
+          .filter((a) => !targetPaths.has(a.path))
+          .map(({ path: p, oid, size, kind, localAvailable }) => ({
+            path: p,
+            oid,
+            size,
+            kind,
+            localAvailable,
+          }));
+        sendJson(res, 200, {
+          ...assets,
+          allAssets: diffAssets,
+          onlyInBase,
+          baseInvalid: baseAssets.invalid.map((inv) => ({ ...inv })),
+        });
         return;
       }
 
