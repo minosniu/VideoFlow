@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -164,6 +166,30 @@ describe('v0.5.25 inline grid playback', () => {
     for (const k of gridKeys) {
       assert.ok(MESSAGES['zh-CN'][k], `missing zh-CN key ${k}`);
       assert.ok(MESSAGES['en-US'][k], `missing en-US key ${k}`);
+    }
+  });
+
+  it('U8: HTTP server serves GET /gui/grid-state.js with 200', async () => {
+    const { startServer } = (await import(
+      pathToFileURL(path.resolve('dist/service/server.js')).href
+    )) as {
+      startServer: (
+        repo: string,
+        opts: { port: number },
+      ) => Promise<{ url: string; close: () => Promise<void> }>;
+    };
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-grid-srv-'));
+    execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
+    const srv = await startServer(tmpRepo, { port: 0 });
+    try {
+      const res = await fetch(`${srv.url}/gui/grid-state.js`);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type') ?? '', /javascript/);
+      const body = await res.text();
+      assert.ok(body.includes('createGridState'));
+    } finally {
+      await srv.close();
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
   });
 });
