@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.25
+
+- **Inline grid playback (T1–T5)**: Added pure state/geometry module `src/gui/grid-state.js` (`createGridState`, `gridLayout`, `shouldAutoplayNew`, `toggleLabelKey`, `placePopover`, `isInHoverBridge`), single `mediaUrl()` helper, measured popover placement with flip-above near viewport bottom, hover bridge protection, `#pop-grid-add` button bound to `(sha, path, oid)` (disabled when local object missing), bottom `#grid-panel` with up to 4 independent muted/playsinline `<video>` players (1×1 / 2×1 / 2×2), toolbar play/pause-all toggle, per-cell error overlay and clean media release on remove/close, zh-CN/en-US i18n keys, and unit/static tests in `test/v0525-grid.test.ts`.
+- **Release wrap-up (T6)**: Bumped version to `0.5.25`.
+
 ## 0.5.24
 
 - **Safe retry & journal v2 (Phase 1, R1–R10)**: Replaced legacy ancestry-based replay and `syncWorktree` with journal v2, request key/fingerprint validation (`REQUEST_MISMATCH` 409 / exit 30), atomic `git update-ref --stdin` ref+marker transaction, shared read-only `assessRequest()`, HEAD/branch-guarded sync step runner with pre/post state verification and `started`/`done` persistence, `syncStatus` (`completed` / `needs_review`), and `instanceId`-scoped `applied.json` cleanup. Journal pruning is out of scope.
