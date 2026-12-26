@@ -15,6 +15,7 @@
     </div>
     <div style="display:flex;align-items:center;gap:10px;">
       <div id="status-msg" class="muted"></div>
+      <button id="btn-grid-review" type="button">Grid review 0/4</button>
       <button id="btn-copy-link" type="button" data-i18n="link.copy">复制链接</button>
       <button id="btn-refresh" type="button" data-i18n="toolbar.refresh">刷新</button>
       <button id="btn-lang" type="button">EN</button>
@@ -127,6 +128,18 @@
     <pre id="artifact-content" class="mono"></pre>
   </dialog>
 
+  <div id="grid-overlay" class="grid-overlay" role="dialog" aria-modal="true" style="display:none;">
+    <div class="grid-header">
+      <strong data-i18n="grid.title">网格审阅</strong>
+      <div id="grid-layouts" class="grid-layouts"></div>
+      <button id="btn-grid-sync-sample" type="button" style="display:none;" data-i18n="grid.syncSample">同步采样</button>
+      <span id="grid-sync-result" class="mono muted" style="font-size:12px;"></span>
+      <button id="btn-grid-close" type="button" data-i18n="grid.close">退出网格</button>
+    </div>
+    <div id="grid-stage" class="grid-stage layout-single"></div>
+    <div id="grid-transport" class="grid-transport"></div>
+  </div>
+
   <div id="toast" role="status" aria-live="polite"></div>
 
   <script type="module">
@@ -141,7 +154,18 @@
       tagClickKey,
     } from '/gui/checkout-state.js';
     import { buildDeepLinkSearch, parseDeepLink, resolveInitialSelection } from '/gui/deep-link.js';
-    import { assetRowActions, canCheckout, cartButtonState, filterAssets, releaseModalView } from '/gui/readonly-view.js';
+    import {
+      assetRowActions,
+      buildCompareView,
+      canCheckout,
+      cartButtonState,
+      ensureHeadUnchanged,
+      filterAssets,
+      headTargetActions,
+      releaseModalView,
+    } from '/gui/readonly-view.js';
+    import { createReviewGrid } from '/gui/review-grid.js';
+    import { createReviewPlayback, createSyncSampler } from '/gui/review-playback.js';
     import { createGraphRefresher, createRevisionPoller } from '/gui/revision-sync.js';
     import {
       buildUnifiedGraph,
@@ -347,7 +371,8 @@
         return;
       }
       if (!preview.isCurrent(req.token)) return;
-      const src = `/api/media?sha=${encodeURIComponent(state.selectedSha)}&path=${encodeURIComponent(asset.path)}&oid=${encodeURIComponent(asset.oid)}`;
+      const mediaSha = asset.sha || state.selectedSha;
+      const src = `/api/media?sha=${encodeURIComponent(mediaSha)}&path=${encodeURIComponent(asset.path)}&oid=${encodeURIComponent(asset.oid)}`;
       if (asset.kind === 'image') {
         body.append(el('img', { src, alt: asset.path }));
       } else if (asset.kind === 'video') {
@@ -363,7 +388,8 @@
       clearTimeout(openTimer);
       clearTimeout(closeTimer);
       lastTriggerEl = anchorEl;
-      const key = `${state.selectedSha}\0${asset.path}\0${asset.oid}`;
+      const mediaSha = asset.sha || state.selectedSha;
+      const key = `${mediaSha}\0${asset.path}\0${asset.oid}`;
       if (mode === 'pinned') {
         if (preview.currentKey() === key && preview.mode() === 'hover') {
           preview.pin();
@@ -383,8 +409,276 @@
     $('popover').addEventListener('mouseenter', () => clearTimeout(closeTimer));
     $('popover').addEventListener('mouseleave', scheduleClose);
     $('pop-close').addEventListener('click', () => closePopover(true));
+    const compareGate = api.createLatestGate();
+    const reviewGrid = createReviewGrid({ capacity: 4 });
+    const reviewPlayback = createReviewPlayback({
+      onChange: () => {
+        if (gridOpen) renderGridTransport();
+      },
+    });
+    const gridCellEls = new Map();
+    const gridMediaEls = new Map();
+    const gridProbeControllers = new Map();
+    let gridOpen = false;
+    let gridSyncSampler = null;
+
+    function updateGridButton() {
+      const btn = $('btn-grid-review');
+      if (btn) btn.textContent = t('grid.button', { count: reviewGrid.view().count });
+    }
+
+    function releaseGridMedia(id) {
+      const ctrl = gridProbeControllers.get(id);
+      if (ctrl) {
+        ctrl.abort();
+        gridProbeControllers.delete(id);
+      }
+      const mediaEl = gridMediaEls.get(id);
+      if (mediaEl && (mediaEl.tagName === 'VIDEO' || mediaEl.tagName === 'AUDIO')) {
+        mediaEl.pause();
+        mediaEl.removeAttribute('src');
+        mediaEl.load();
+      }
+      reviewPlayback.unregister(id);
+      gridMediaEls.delete(id);
+      const cell = gridCellEls.get(id);
+      if (cell) {
+        cell.remove();
+        gridCellEls.delete(id);
+      }
+    }
+
+    function closeGridOverlay() {
+      if (!gridOpen) return;
+      gridOpen = false;
+      if (gridSyncSampler) {
+        gridSyncSampler.cancel();
+        gridSyncSampler = null;
+      }
+      reviewPlayback.pauseAll();
+      for (const ctrl of gridProbeControllers.values()) ctrl.abort();
+      gridProbeControllers.clear();
+      $('grid-overlay').style.display = 'none';
+      const btn = $('btn-grid-review');
+      if (btn) btn.focus();
+    }
+
+    function renderGridTransport() {
+      const bar = $('grid-transport');
+      if (!bar) return;
+      const pv = reviewPlayback.view();
+      bar.innerHTML = '';
+      if (!pv.showTransport) {
+        bar.style.display = 'none';
+        return;
+      }
+      bar.style.display = 'flex';
+      const linkedBtn = el('button', {
+        type: 'button',
+        'aria-pressed': String(pv.linked),
+        onclick: () => reviewPlayback.setLinked(!pv.linked),
+      }, t('playback.linked'));
+      const playBtn = el('button', {
+        type: 'button',
+        disabled: pv.intent !== 'playing' && Boolean(pv.playDisabledReason),
+        onclick: () => {
+          if (pv.intent === 'playing') reviewPlayback.pauseAll();
+          else reviewPlayback.playAll();
+        },
+      }, pv.intent === 'playing' ? t('playback.pauseAll') : t('playback.playAll'));
+      const scrub = el('input', {
+        type: 'range',
+        min: '0',
+        max: String(pv.total || 0),
+        step: '0.05',
+        value: String(pv.t || 0),
+        disabled: pv.total <= 0,
+        oninput: (e) => reviewPlayback.seek(Number(e.target.value)),
+      });
+      const muteBtn = el('button', {
+        type: 'button',
+        onclick: () => reviewPlayback.setAudible(null),
+      }, t('playback.muteAll'));
+      const startBtn = el('button', {
+        type: 'button',
+        onclick: () => reviewPlayback.setLoop({ start: pv.t, end: pv.loop.end ?? pv.total }),
+      }, t('playback.setStart'));
+      const endBtn = el('button', {
+        type: 'button',
+        onclick: () => reviewPlayback.setLoop({ start: pv.loop.start ?? 0, end: pv.t }),
+      }, t('playback.setEnd'));
+      const loopBtn = el('button', {
+        type: 'button',
+        'aria-pressed': String(pv.loop.enabled),
+        onclick: () => reviewPlayback.setLoopEnabled(!pv.loop.enabled),
+      }, t('playback.loop'));
+      const clearLoopBtn = el('button', {
+        type: 'button',
+        onclick: () => reviewPlayback.clearLoop(),
+      }, t('playback.clearLoop'));
+      bar.append(linkedBtn, playBtn, scrub, muteBtn, startBtn, endBtn, loopBtn, clearLoopBtn);
+    }
+
+    async function mountGridMedia(item, mediaWrap) {
+      const url = `/api/media?sha=${encodeURIComponent(item.sha)}&path=${encodeURIComponent(item.path)}&oid=${encodeURIComponent(item.oid)}`;
+      const ctrl = new AbortController();
+      gridProbeControllers.set(item.id, ctrl);
+      try {
+        const res = await fetch(url, { headers: { Range: 'bytes=0-0' }, signal: ctrl.signal });
+        if (!res.ok) {
+          let code = 'OBJECT_MISSING';
+          try {
+            const j = await res.json();
+            if (j && j.code) code = j.code;
+          } catch {}
+          reviewPlayback.fault(item.id, code);
+          return;
+        }
+      } catch (err) {
+        if (ctrl.signal.aborted) return;
+        reviewPlayback.fault(item.id, 'OBJECT_MISSING');
+        return;
+      } finally {
+        if (gridProbeControllers.get(item.id) === ctrl) gridProbeControllers.delete(item.id);
+      }
+      if (item.kind === 'image') {
+        const img = el('img', { src: url, alt: item.path, class: 'grid-media' });
+        mediaWrap.append(img);
+        gridMediaEls.set(item.id, img);
+        reviewPlayback.register(item.id, img, 'image');
+        return;
+      }
+      const tag = item.kind === 'audio' ? 'audio' : 'video';
+      const media = el(tag, { src: url, class: 'grid-media', preload: 'metadata' });
+      media.muted = true;
+      mediaWrap.append(media);
+      gridMediaEls.set(item.id, media);
+      const adapter = {
+        get currentTime() { return media.currentTime; },
+        set currentTime(v) { media.currentTime = v; },
+        get duration() { return media.duration; },
+        get paused() { return media.paused; },
+        get readyState() { return media.readyState; },
+        get muted() { return media.muted; },
+        set muted(v) { media.muted = v; },
+        get playbackRate() { return media.playbackRate; },
+        set playbackRate(v) { media.playbackRate = v; },
+        play() { return media.play(); },
+        pause() { media.pause(); },
+        on(evt, fn) {
+          media.addEventListener(evt, fn);
+          return () => media.removeEventListener(evt, fn);
+        },
+      };
+      reviewPlayback.register(item.id, adapter, item.kind);
+    }
+
+    function renderGridOverlay() {
+      const overlay = $('grid-overlay');
+      const stage = $('grid-stage');
+      const layouts = $('grid-layouts');
+      if (!overlay || !stage || !layouts) return;
+      const gv = reviewGrid.view();
+      updateGridButton();
+      stage.className = `grid-stage layout-${gv.effective}`;
+      layouts.innerHTML = '';
+      for (const name of ['auto', 'cols', 'rows', 'quad']) {
+        const btn = el('button', {
+          type: 'button',
+          disabled: gv.disabledLayouts.includes(name),
+          'aria-pressed': String(gv.layout === name),
+          onclick: () => {
+            reviewGrid.setLayout(name);
+            renderGridOverlay();
+          },
+        }, t(`grid.layout.${name}`));
+        layouts.append(btn);
+      }
+      const liveIds = new Set(gv.slots.map((s) => s.item.id));
+      for (const id of [...gridCellEls.keys()]) {
+        if (!liveIds.has(id)) releaseGridMedia(id);
+      }
+      for (const { slot, item } of gv.slots) {
+        let cell = gridCellEls.get(item.id);
+        if (!cell) {
+          const mediaWrap = el('div', { class: 'grid-media-wrap' });
+          const header = el('div', { class: 'grid-cell-header' });
+          const meta = el('span', { class: 'mono grid-cell-label' }, `#${slot + 1} ${item.sha.slice(0, 7)} ${item.path}`);
+          const listenBtn = el('button', {
+            type: 'button',
+            onclick: () => reviewPlayback.setAudible(item.id),
+          }, t('grid.listen'));
+          const zoomBtn = el('button', {
+            type: 'button',
+            onclick: () => {
+              if (reviewGrid.view().zoomedId === item.id) reviewGrid.unzoom();
+              else reviewGrid.zoom(item.id);
+              renderGridOverlay();
+            },
+          }, t('grid.zoom'));
+          const removeBtn = el('button', {
+            type: 'button',
+            onclick: () => {
+              reviewGrid.remove(item.id);
+              renderGridOverlay();
+            },
+          }, t('grid.remove'));
+          header.append(meta, listenBtn, zoomBtn, removeBtn);
+          cell = el('div', {
+            class: 'grid-cell',
+            tabindex: '0',
+            ondblclick: () => {
+              if (reviewGrid.view().zoomedId === item.id) reviewGrid.unzoom();
+              else reviewGrid.zoom(item.id);
+              renderGridOverlay();
+            },
+          }, header, mediaWrap);
+          gridCellEls.set(item.id, cell);
+          stage.append(cell);
+          void mountGridMedia(item, mediaWrap);
+        }
+        cell.style.order = String(slot);
+        cell.classList.toggle('zoomed', gv.zoomedId === item.id);
+      }
+      const syncBtn = $('btn-grid-sync-sample');
+      if (syncBtn) {
+        const showDiag = new URLSearchParams(window.location.search).get('diag') === 'grid';
+        syncBtn.style.display = showDiag ? 'inline-block' : 'none';
+      }
+      renderGridTransport();
+    }
+
+    function openGridOverlay() {
+      gridOpen = true;
+      $('grid-overlay').style.display = 'flex';
+      renderGridOverlay();
+    }
+
+    $('btn-grid-review')?.addEventListener('click', openGridOverlay);
+    $('btn-grid-close')?.addEventListener('click', closeGridOverlay);
+    $('btn-grid-sync-sample')?.addEventListener('click', async () => {
+      const out = $('grid-sync-result');
+      if (gridSyncSampler) gridSyncSampler.cancel();
+      const gv = reviewGrid.view();
+      gridSyncSampler = createSyncSampler({
+        read: () => gv.slots.slice(0, 4).map((s) => {
+          const m = gridMediaEls.get(s.item.id);
+          return m && typeof m.currentTime === 'number' ? m.currentTime : NaN;
+        }),
+      });
+      const res = await gridSyncSampler.run();
+      if (out) out.textContent = t('grid.syncResult', res);
+    });
+
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        if (gridOpen) {
+          e.preventDefault();
+          const action = reviewGrid.escape();
+          if (action === 'unzoomed') renderGridOverlay();
+          else closeGridOverlay();
+          return;
+        }
         const artifactDlg = $('artifact-dialog');
         if (artifactDlg && artifactDlg.open) {
           return;
@@ -946,12 +1240,27 @@
         if (rowAct.canReplace) {
           const repBtn = el('button', {
             type: 'button',
-            onclick: () => {
+            onclick: async () => {
+              const check = await ensureHeadUnchanged(async () => {
+                const r = await api.getRevision();
+                return r.json();
+              }, state.headSha);
+              if (!check.ok) {
+                showToast(t('error.HEAD_CHANGED'), 'warn');
+                return;
+              }
+              const hMap = new Map(((state.headSha === sha && data.allAssets) || []).map((x) => [x.path, { oid: x.oid, size: x.size }]));
+              const hTarget = headTargetActions({
+                source: { sha, path: a.path, oid: a.oid, localAvailable: a.localAvailable !== false },
+                head: { sha: state.headSha, status: state.headSha ? 'ok' : 'loading', assets: hMap, invalid: new Set() },
+                readOnly: state.readOnly,
+              });
+              const target = hTarget.target || { headSha: state.headSha, expectedOid: a.oid, oldSize: 0 };
               const entry = {
                 path: a.path,
-                expectedOid: a.baseOid,
-                oldSize: a.baseSize || 0,
-                headSha: state.headSha,
+                expectedOid: target.expectedOid,
+                oldSize: target.oldSize,
+                headSha: target.headSha,
                 sourceSha: sha,
                 sourcePath: a.path,
                 oid: a.oid,

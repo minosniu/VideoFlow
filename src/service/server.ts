@@ -79,6 +79,8 @@ const GUI_JS_ALLOWLIST = new Set([
   'deep-link.js',
   'readonly-view.js',
   'artifact-viewer.js',
+  'review-grid.js',
+  'review-playback.js',
 ]);
 const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 
