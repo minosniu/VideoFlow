@@ -170,7 +170,7 @@ EOF
   printf '{"cut":"%s","stage":"compose"}\n' "$label" > checkpoint_compose.json
 }
 
-HALF_DUR="$(node -e 'console.log(Math.max(1, Number(process.argv[1]) / 2))' "$DURATION")"
+HALF_DUR="$(node -e 'process.stdout.write(String(Math.max(1, Number(process.argv[1]) / 2)))' "$DURATION")"
 
 # S1: V1 (cold colour 0x1e3a5f + 440 Hz)
 ffmpeg -y -v error \
