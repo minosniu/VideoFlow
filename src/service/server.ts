@@ -125,6 +125,7 @@ export function errorToStatus(err: unknown): number {
       err.code === 'TREE_VERIFY_FAILED' ||
       err.code === 'RESULT_UNKNOWN' ||
       err.code === 'REQUEST_ID_USED' ||
+      err.code === 'REQUEST_MISMATCH' ||
       err.code === 'SAVE_FAILED' ||
       err.code === 'SOURCES_PATH_CONFLICT' ||
       err.code === 'DROP_NOT_IN_HEAD' ||

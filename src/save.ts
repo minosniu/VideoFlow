@@ -1,8 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { appliedRecordKey, removeAppliedRecords, removeAppliedRecordsByTargets } from './apply-records.js';
+import {
+  appliedRecordKey,
+  ensureAppliedRecordInstances,
+  removeAppliedRecordInstances,
+} from './apply-records.js';
 import { applyCartLocked, CartRollbackError } from './cart.js';
 import { BlockedError, EXIT_CODE, SaveFailedError, VideoFlowError } from './errors.js';
 import { proposeDraftBranch, ZERO_OID } from './git/draft-branch.js';
@@ -22,6 +26,14 @@ export interface SaveOptions extends SaveCheckOptions {
   expectRef?: string;
 }
 
+export type SyncStatus = 'completed' | 'needs_review';
+
+export interface PendingSyncStep {
+  path?: string;
+  key?: string;
+  reason: string;
+}
+
 export interface SaveResult {
   status: 'saved' | 'no_change';
   sha?: string;
@@ -31,6 +43,8 @@ export interface SaveResult {
   detachedFrom?: string;
   targets?: string[];
   replayed?: boolean;
+  syncStatus?: SyncStatus;
+  pendingSteps?: PendingSyncStep[];
   warning?: 'INDEX_SYNC_FAILED' | 'WORKTREE_SYNC_FAILED' | 'HEAD_ATTACH_FAILED' | 'SOURCE_PIN_FAILED';
   hint?: string;
 }
@@ -47,6 +61,27 @@ export interface SaveCartPlanOptions extends SaveCheckOptions {
   beforeAttachHead?: () => void | Promise<void>;
   afterUpdateRef?: () => void | Promise<void>;
   beforeAppliedRecordCleanup?: () => void | Promise<void>;
+  beforeSyncStep?: (step: SyncStep) => void | Promise<void>;
+  afterSyncStepStarted?: (step: SyncStep) => void | Promise<void>;
+  afterSyncStepWritten?: (step: SyncStep) => void | Promise<void>;
+  onSyncWrite?: (step: SyncStep) => void;
+}
+
+export type Snap =
+  | { t: 'absent' }
+  | { t: 'file'; oid: string; size: number }
+  | { t: 'index'; mode: string; blob: string }
+  | { t: 'record'; instanceId: string };
+
+export interface SyncStep {
+  id: string;
+  kind: 'file' | 'manifest' | 'index' | 'applied_record';
+  path?: string;
+  key?: string;
+  pre: Snap;
+  post: Snap;
+  status?: 'started' | 'done';
+  reason?: string;
 }
 
 interface SaveJournalDrop {
@@ -54,7 +89,8 @@ interface SaveJournalDrop {
   expectedOid: string;
 }
 
-interface SaveJournal {
+interface SaveJournalLegacy {
+  version?: undefined;
   requestId: string;
   ref: string;
   oldSha: string;
@@ -68,11 +104,33 @@ interface SaveJournal {
   manifestUpdated?: boolean;
 }
 
+interface SaveJournalV2 {
+  version: 2;
+  requestId: string;
+  requestKey: string;
+  fingerprint: string;
+  planHash: string;
+  ref: string;
+  oldSha: string;
+  candidateSha: string;
+  createdBranch?: string;
+  markerRef: string;
+  state: 'pending' | 'committed' | 'completed';
+  committedAt?: string;
+  steps: SyncStep[];
+  syncReason?: string;
+  receipt?: SaveResult;
+}
+
+type SaveJournal = SaveJournalV2 | SaveJournalLegacy;
+
 export interface SaveRequestStatus {
   status: 'committed' | 'not_committed' | 'unknown';
   sha?: string;
   ref?: string;
   createdBranch?: string;
+  syncStatus?: SyncStatus;
+  pendingSteps?: PendingSyncStep[];
   hint?: string;
 }
 
@@ -133,13 +191,194 @@ function writeJournal(repoDir: string, entry: SaveJournal, env?: NodeJS.ProcessE
   fs.renameSync(tmpPath, filePath);
 }
 
-function isAncestorOrEqual(repoDir: string, ancestor: string, ref: string, env?: NodeJS.ProcessEnv): boolean {
-  const res = runGit(['merge-base', '--is-ancestor', ancestor, ref], {
-    cwd: repoDir,
-    env,
-    allowFail: true,
+function computeRequestKey(repoDir: string, requestId: string, env?: NodeJS.ProcessEnv): string {
+  const topLevel = gitStdout(['rev-parse', '--show-toplevel'], { cwd: repoDir, env });
+  const gitDir = gitStdout(['rev-parse', '--absolute-git-dir'], { cwd: repoDir, env });
+  const realTop = fs.realpathSync(topLevel);
+  const realGit = fs.realpathSync(gitDir);
+  return createHash('sha256').update(`${realTop}\0${realGit}\0${requestId}`, 'utf8').digest('hex');
+}
+
+function markerRefForKey(requestKey: string): string {
+  return `refs/videoflow/save-requests/${requestKey}`;
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).filter((k) => obj[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
+function normalizePlan(plan: SavePlanResult): Record<string, unknown> {
+  const items = [...(plan.items ?? [])].sort((a, b) => {
+    const ka = `${a.sourceSha}\0${a.sourcePath}\0${a.oid}\0${a.target}`;
+    const kb = `${b.sourceSha}\0${b.sourcePath}\0${b.oid}\0${b.target}`;
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
   });
-  return res.status === 0;
+  const drops = [...(plan.drops ?? [])].sort((a, b) => {
+    const ka = `${a.path}\0${a.expectedOid}`;
+    const kb = `${b.path}\0${b.expectedOid}`;
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+  return {
+    ...plan,
+    items,
+    drops,
+  };
+}
+
+function computeRequestFingerprint(plan: SavePlanResult, message: string): string {
+  return createHash('sha256')
+    .update(canonicalJson({ plan: normalizePlan(plan), message }), 'utf8')
+    .digest('hex');
+}
+
+function readRefNullable(repoDir: string, ref: string, env?: NodeJS.ProcessEnv): { ok: true; sha: string | null } | { ok: false } {
+  const res = runGit(['rev-parse', '--verify', ref], { cwd: repoDir, env, allowFail: true });
+  if (res.status === 0) {
+    return { ok: true, sha: res.stdout.trim() };
+  }
+  const stderr = res.stderr.toLowerCase();
+  if (stderr.includes('needed a single revision') || stderr.includes('unknown revision')) {
+    return { ok: true, sha: null };
+  }
+  return { ok: false };
+}
+
+function isV2Journal(j: SaveJournal): j is SaveJournalV2 {
+  return j.version === 2;
+}
+
+interface AssessedRequest {
+  status: 'committed' | 'not_committed' | 'unknown';
+  journal: SaveJournal | null;
+  requestKey: string;
+  markerRef: string;
+  promoteMarker?: boolean;
+  syncStatus?: SyncStatus;
+  pendingSteps?: PendingSyncStep[];
+  hint?: string;
+}
+
+function assessRequest(
+  repoDir: string,
+  requestId: string,
+  env?: NodeJS.ProcessEnv,
+): AssessedRequest {
+  const requestKey = computeRequestKey(repoDir, requestId, env);
+  const markerRef = markerRefForKey(requestKey);
+  const j = readJournal(repoDir, requestId, env);
+
+  if (!j) {
+    const marker = readRefNullable(repoDir, markerRef, env);
+    if (!marker.ok) {
+      return { status: 'unknown', journal: null, requestKey, markerRef, hint: `Run: git show-ref ${markerRef}` };
+    }
+    if (marker.sha !== null) {
+      return { status: 'unknown', journal: null, requestKey, markerRef, hint: `Marker exists without journal: ${markerRef}` };
+    }
+    return { status: 'not_committed', journal: null, requestKey, markerRef };
+  }
+
+  if (!isV2Journal(j)) {
+    // Legacy journal: never use ancestry, never auto-recover.
+    if (j.state === 'committed') {
+      return {
+        status: 'committed',
+        journal: j,
+        requestKey,
+        markerRef,
+        syncStatus: 'needs_review',
+      };
+    }
+    return {
+      status: 'unknown',
+      journal: j,
+      requestKey,
+      markerRef,
+      hint: `Legacy pending journal; run: git log -n 5 ${j.ref}`,
+    };
+  }
+
+  if (j.requestKey !== requestKey) {
+    return {
+      status: 'unknown',
+      journal: j,
+      requestKey,
+      markerRef,
+      hint: 'Journal requestKey mismatch (repository or worktree may have moved).',
+    };
+  }
+
+  if (j.state === 'completed') {
+    return {
+      status: 'committed',
+      journal: j,
+      requestKey,
+      markerRef,
+      syncStatus: 'completed',
+    };
+  }
+
+  if (j.state === 'committed') {
+    const pendingSteps = j.steps
+      .filter((s) => s.status !== 'done')
+      .map((s) => ({
+        ...(s.path ? { path: s.path } : {}),
+        ...(s.key ? { key: s.key } : {}),
+        reason: s.reason ?? j.syncReason ?? 'PENDING',
+      }));
+    return {
+      status: 'committed',
+      journal: j,
+      requestKey,
+      markerRef,
+      syncStatus: 'needs_review',
+      ...(pendingSteps.length > 0 ? { pendingSteps } : {}),
+    };
+  }
+
+  // v2 pending: check marker and target ref
+  const marker = readRefNullable(repoDir, j.markerRef, env);
+  if (!marker.ok) {
+    return { status: 'unknown', journal: j, requestKey, markerRef, hint: `Run: git log -n 5 ${j.ref}` };
+  }
+  if (marker.sha === j.candidateSha) {
+    return {
+      status: 'committed',
+      journal: j,
+      requestKey,
+      markerRef,
+      promoteMarker: true,
+      syncStatus: 'needs_review',
+    };
+  }
+  if (marker.sha !== null) {
+    return {
+      status: 'unknown',
+      journal: j,
+      requestKey,
+      markerRef,
+      hint: `Marker ${j.markerRef} points to unexpected commit ${marker.sha}.`,
+    };
+  }
+  const refRes = readRefNullable(repoDir, j.ref, env);
+  if (!refRes.ok || refRes.sha === j.candidateSha) {
+    return {
+      status: 'unknown',
+      journal: j,
+      requestKey,
+      markerRef,
+      hint: `Run: git log -n 5 ${j.ref}`,
+    };
+  }
+  return { status: 'not_committed', journal: j, requestKey, markerRef };
 }
 
 export function getSaveRequestStatus(
@@ -147,30 +386,24 @@ export function getSaveRequestStatus(
   requestId: string,
   env?: NodeJS.ProcessEnv,
 ): SaveRequestStatus {
-  const j = readJournal(repoDir, requestId, env);
-  if (!j) {
-    return { status: 'not_committed' };
+  const assessed = assessRequest(repoDir, requestId, env);
+  const j = assessed.journal;
+  if (assessed.status === 'not_committed') {
+    return { status: 'not_committed', ...(j ? { ref: j.ref } : {}) };
   }
-  if (j.state === 'committed' || isAncestorOrEqual(repoDir, j.candidateSha, j.ref, env)) {
+  if (assessed.status === 'unknown') {
     return {
-      status: 'committed',
-      sha: j.candidateSha,
-      ref: j.ref,
-      ...(j.createdBranch ? { createdBranch: j.createdBranch } : {}),
+      status: 'unknown',
+      ...(j ? { ref: j.ref } : {}),
+      ...(assessed.hint ? { hint: assessed.hint } : {}),
     };
   }
-  const refRes = runGit(['rev-parse', '--verify', j.ref], { cwd: repoDir, env, allowFail: true });
-  if (j.state === 'pending' && j.createdBranch && refRes.status !== 0) {
-    return { status: 'not_committed', ref: j.ref };
-  }
-  const currentRefSha = refRes.status === 0 ? refRes.stdout.trim() : '';
-  if (j.state === 'pending' && currentRefSha === j.oldSha) {
-    return { status: 'not_committed', ref: j.ref };
-  }
   return {
-    status: 'unknown',
-    ref: j.ref,
-    hint: `Run: git log -n 5 ${j.ref}`,
+    status: 'committed',
+    ...(j ? { sha: j.candidateSha, ref: j.ref } : {}),
+    ...(j?.createdBranch ? { createdBranch: j.createdBranch } : {}),
+    ...(assessed.syncStatus ? { syncStatus: assessed.syncStatus } : {}),
+    ...(assessed.pendingSteps ? { pendingSteps: assessed.pendingSteps } : {}),
   };
 }
 
@@ -708,6 +941,41 @@ async function syncWorktree(
   return { ...(warning ? { warning, hint } : {}) };
 }
 
+function deleteMarkerRef(
+  repoDir: string,
+  markerRef: string,
+  expectedSha: string,
+  env?: NodeJS.ProcessEnv,
+): void {
+  runGit(['update-ref', '-d', markerRef, expectedSha], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+}
+
+function commitRefAndMarkerTx(
+  repoDir: string,
+  targetRef: string,
+  candidateSha: string,
+  oldSha: string,
+  markerRef: string,
+  isCreate: boolean,
+  env?: NodeJS.ProcessEnv,
+): { status: number; stderr: string } {
+  const op = isCreate
+    ? `create ${targetRef} ${candidateSha}\0`
+    : `update ${targetRef} ${candidateSha} ${oldSha}\0`;
+  const markerOp = `create ${markerRef} ${candidateSha}\0`;
+  const res = runGit(['update-ref', '--stdin', '-z'], {
+    cwd: repoDir,
+    env,
+    input: op + markerOp,
+    allowFail: true,
+  });
+  return { status: res.status ?? 1, stderr: res.stderr };
+}
+
 export async function saveCartPlan(
   repoDir: string,
   opts: SaveCartPlanOptions,
@@ -717,136 +985,81 @@ export async function saveCartPlan(
   }
 
   return withWriteLock(repoDir, async () => {
-    // 0. Replay check
-    const existing = readJournal(repoDir, opts.requestId, opts.env);
-    if (existing) {
-      if (
-        existing.state === 'committed' ||
-        isAncestorOrEqual(repoDir, existing.candidateSha, existing.ref, opts.env)
-      ) {
-        // G3: legacy journals without new fields keep early-return replay
-        const hasNewFields =
-          existing.drops !== undefined ||
-          existing.changedPaths !== undefined ||
-          existing.manifestUpdated !== undefined;
-        if (!hasNewFields) {
+    // 0. Replay / idempotency check via shared assessRequest (under write lock)
+    const requestKey = computeRequestKey(repoDir, opts.requestId, opts.env);
+    const markerRef = markerRefForKey(requestKey);
+    const fingerprint = computeRequestFingerprint(opts.plan, opts.message);
+    const assessed = assessRequest(repoDir, opts.requestId, opts.env);
+    const existing = assessed.journal;
+    if (assessed.status === 'unknown') {
+      throw new VideoFlowError(
+        `RESULT_UNKNOWN for requestId ${opts.requestId}.${assessed.hint ? ` ${assessed.hint}` : ''}`,
+        EXIT_CODE.CONFLICT,
+        'RESULT_UNKNOWN',
+      );
+    }
+    if (existing && assessed.status === 'committed') {
+      if (isV2Journal(existing)) {
+        if (
+          existing.requestKey !== requestKey ||
+          existing.fingerprint !== fingerprint ||
+          existing.planHash !== opts.planHash
+        ) {
+          throw new VideoFlowError(
+            `REQUEST_MISMATCH: requestId ${opts.requestId} was already used with a different plan or message.`,
+            EXIT_CODE.CONFLICT,
+            'REQUEST_MISMATCH',
+          );
+        }
+        if (existing.state === 'completed' && existing.receipt) {
           return {
-            status: 'saved',
-            sha: existing.candidateSha,
-            parent: existing.oldSha,
-            ref: existing.ref,
-            ...(existing.createdBranch ? { createdBranch: existing.createdBranch, detachedFrom: existing.oldSha } : {}),
-            targets: existing.targets,
+            ...existing.receipt,
             replayed: true,
+            syncStatus: 'completed',
           };
         }
-
-        const jDrops = existing.drops ?? [];
-        const jTargetSet = new Set(existing.targets);
-        const dropByPath = new Map(jDrops.map((d) => [d.path, d.expectedOid]));
-        const pureDrops = jDrops.filter((d) => !jTargetSet.has(d.path));
-        const replaceTargets = existing.targets.filter((t) => dropByPath.has(t));
-
-        const replaceItems: Array<{ target: string; oldOid: string; newOid: string; newSize: number }> = [];
-        for (const t of replaceTargets) {
-          const blobRes = runGit(['cat-file', '-p', `${existing.candidateSha}:${t}`], {
-            cwd: repoDir,
-            env: opts.env,
-            allowFail: true,
-          });
-          const ptr = blobRes.status === 0 ? parseLfsPointer(blobRes.stdout) : null;
-          const oldOid = dropByPath.get(t);
-          if (ptr && oldOid) {
-            replaceItems.push({ target: t, oldOid, newOid: ptr.oid, newSize: ptr.size });
-          }
+        if (assessed.promoteMarker) {
+          const promoted: SaveJournalV2 = {
+            ...existing,
+            state: 'committed',
+            committedAt: existing.committedAt ?? new Date().toISOString(),
+          };
+          writeJournal(repoDir, promoted, opts.env);
+          deleteMarkerRef(repoDir, promoted.markerRef, promoted.candidateSha, opts.env);
         }
-
-        let manifestJson: string | undefined;
-        if (existing.manifestUpdated) {
-          const manRes = runGit(['cat-file', '-p', `${existing.candidateSha}:${SOURCES_MANIFEST_PATH}`], {
-            cwd: repoDir,
-            env: opts.env,
-            allowFail: true,
-          });
-          if (manRes.status === 0) {
-            manifestJson = manRes.stdout;
-          }
-        }
-
-        const syncRes = await syncWorktree(repoDir, {
-          replaceItems,
-          pureDrops,
-          manifestJson,
-          env: opts.env,
-        });
-        let warning = syncRes.warning;
-        let hint = syncRes.hint;
-
-        const syncPaths = [
-          ...new Set([
-            ...(existing.changedPaths ?? existing.targets),
-            ...(existing.manifestUpdated ? [SOURCES_MANIFEST_PATH] : []),
-          ]),
-        ];
-        if (syncPaths.length > 0) {
-          const resetRes = runGit(['reset', '-q', 'HEAD', '--', ...syncPaths], {
-            cwd: repoDir,
-            env: opts.env,
-            allowFail: true,
-          });
-          if (resetRes.status !== 0 && !warning) {
-            warning = 'INDEX_SYNC_FAILED';
-            hint = `Run: git reset -q HEAD -- ${syncPaths.join(' ')}`;
-          }
-        }
-
-        // G4: Replay cleans applied.json by target
-        removeAppliedRecordsByTargets(
-          repoDir,
-          [...existing.targets, ...pureDrops.map((d) => d.path)],
-          opts.env,
-        );
-
-        if (existing.state === 'pending') {
-          writeJournal(repoDir, { ...existing, state: 'committed' }, opts.env);
-        }
-
+        const pendingSteps = assessed.pendingSteps ?? [];
         return {
           status: 'saved',
           sha: existing.candidateSha,
           parent: existing.oldSha,
           ref: existing.ref,
           ...(existing.createdBranch ? { createdBranch: existing.createdBranch, detachedFrom: existing.oldSha } : {}),
-          targets: existing.targets,
+          targets: existing.receipt?.targets ?? [],
           replayed: true,
-          ...(warning ? { warning, hint } : {}),
+          syncStatus: 'needs_review',
+          ...(pendingSteps.length > 0 ? { pendingSteps } : {}),
+          warning: existing.receipt?.warning ?? 'WORKTREE_SYNC_FAILED',
+          hint: existing.receipt?.hint ?? `Run: git status`,
         };
       }
-      const refRes = runGit(['rev-parse', '--verify', existing.ref], {
-        cwd: repoDir,
-        env: opts.env,
-        allowFail: true,
-      });
-      if (existing.state === 'pending' && existing.createdBranch && refRes.status !== 0) {
+      // Legacy journal: read-only, never re-sync worktree or delete apply records
+      if (existing.planHash !== opts.planHash) {
         throw new VideoFlowError(
-          `REQUEST_ID_USED: ${opts.requestId} is pending and not committed.`,
+          `REQUEST_MISMATCH: requestId ${opts.requestId} was already used with a different plan.`,
           EXIT_CODE.CONFLICT,
-          'REQUEST_ID_USED',
+          'REQUEST_MISMATCH',
         );
       }
-      const currentRefSha = refRes.status === 0 ? refRes.stdout.trim() : '';
-      if (existing.state === 'pending' && currentRefSha === existing.oldSha) {
-        throw new VideoFlowError(
-          `REQUEST_ID_USED: ${opts.requestId} is pending and not committed.`,
-          EXIT_CODE.CONFLICT,
-          'REQUEST_ID_USED',
-        );
-      }
-      throw new VideoFlowError(
-        `RESULT_UNKNOWN for requestId ${opts.requestId}. Run: git log -n 5 ${existing.ref}`,
-        EXIT_CODE.CONFLICT,
-        'RESULT_UNKNOWN',
-      );
+      return {
+        status: 'saved',
+        sha: existing.candidateSha,
+        parent: existing.oldSha,
+        ref: existing.ref,
+        ...(existing.createdBranch ? { createdBranch: existing.createdBranch, detachedFrom: existing.oldSha } : {}),
+        targets: existing.targets,
+        replayed: true,
+        syncStatus: 'needs_review',
+      };
     }
 
     // 1. Verify repo state and plan
@@ -1035,14 +1248,13 @@ export async function saveCartPlan(
       const newTree = gitStdout(['write-tree'], { cwd: repoDir, env: idxEnv });
 
       if (newTree === headTree) {
-        removeAppliedRecords(
+        const capturedInstances = ensureAppliedRecordInstances(
           repoDir,
           freshPlan.items.map((i) => appliedRecordKey(i)),
+          pureDropPaths,
           opts.env,
         );
-        if (pureDropPaths.length > 0) {
-          removeAppliedRecordsByTargets(repoDir, pureDropPaths, opts.env);
-        }
+        removeAppliedRecordInstances(repoDir, capturedInstances, opts.env);
         return { status: 'no_change' };
       }
 
@@ -1153,21 +1365,22 @@ export async function saveCartPlan(
         env: opts.env,
       });
 
-      // 7. Journal pending (G3: include drops, changedPaths, manifestUpdated when first written)
+      // 7. Journal v2 pending
       const createdBranch = detached ? freshPlan.newBranch! : undefined;
       const targetRef = createdBranch ? `refs/heads/${createdBranch}` : effectiveCurrentRef;
-      const journal: SaveJournal = {
+      const journal: SaveJournalV2 = {
+        version: 2,
         requestId: opts.requestId,
+        requestKey,
+        fingerprint,
+        planHash: opts.planHash,
         ref: targetRef,
         oldSha: currentHead,
         candidateSha,
-        planHash: opts.planHash,
-        targets,
-        state: 'pending',
         ...(createdBranch ? { createdBranch } : {}),
-        drops: journalDrops,
-        changedPaths,
-        manifestUpdated,
+        markerRef,
+        state: 'pending',
+        steps: [],
       };
       writeJournal(repoDir, journal, opts.env);
 
@@ -1175,13 +1388,18 @@ export async function saveCartPlan(
         await opts.beforeUpdateRef();
       }
 
-      // 8. CAS update-ref
+      // 8. Atomic CAS update-ref + marker create
       let warning: SaveResult['warning'];
       let hint: string | undefined;
       if (createdBranch) {
-        const updRes = runGit(
-          ['update-ref', '-m', 'videoflow: save on new branch', targetRef, candidateSha, ZERO_OID],
-          { cwd: repoDir, env: opts.env, allowFail: true },
+        const updRes = commitRefAndMarkerTx(
+          repoDir,
+          targetRef,
+          candidateSha,
+          ZERO_OID,
+          markerRef,
+          true,
+          opts.env,
         );
         if (updRes.status !== 0) {
           throw new SaveFailedError(
@@ -1212,11 +1430,15 @@ export async function saveCartPlan(
           }
         }
       } else {
-        const updRes = runGit(['update-ref', targetRef, candidateSha, currentHead], {
-          cwd: repoDir,
-          env: opts.env,
-          allowFail: true,
-        });
+        const updRes = commitRefAndMarkerTx(
+          repoDir,
+          targetRef,
+          candidateSha,
+          currentHead,
+          markerRef,
+          false,
+          opts.env,
+        );
         if (updRes.status !== 0) {
           throw new SaveFailedError(
             `CAS update-ref failed for ${targetRef}: ${updRes.stderr.trim() || 'ref moved'}`,
@@ -1229,7 +1451,13 @@ export async function saveCartPlan(
         await opts.afterUpdateRef();
       }
 
-      writeJournal(repoDir, { ...journal, state: 'committed' }, opts.env);
+      const committedJournal: SaveJournalV2 = {
+        ...journal,
+        state: 'committed',
+        committedAt: new Date().toISOString(),
+      };
+      writeJournal(repoDir, committedJournal, opts.env);
+      deleteMarkerRef(repoDir, markerRef, candidateSha, opts.env);
 
       // 8d. Pin untagged source SHAs (only when manifest exists)
       if (manifestUpdated) {
@@ -1293,26 +1521,40 @@ export async function saveCartPlan(
         await opts.beforeAppliedRecordCleanup();
       }
 
-      // 10. Clean up consumed apply records (G4)
-      removeAppliedRecords(
+      // 10. Clean up consumed apply records by instanceId
+      const cleanupTargets = [...targets, ...pureDropPaths];
+      const capturedInstances = ensureAppliedRecordInstances(
         repoDir,
         freshPlan.items.map((i) => appliedRecordKey(i)),
+        cleanupTargets,
         opts.env,
       );
-      const cleanupTargets = [...targets, ...pureDropPaths];
-      if (cleanupTargets.length > 0) {
-        removeAppliedRecordsByTargets(repoDir, cleanupTargets, opts.env);
-      }
+      removeAppliedRecordInstances(repoDir, capturedInstances, opts.env);
 
-      return {
+      const receipt: SaveResult = {
         status: 'saved',
         sha: candidateSha,
         parent: currentHead,
         ref: targetRef,
         ...(createdBranch ? { createdBranch, detachedFrom: currentHead } : {}),
         targets,
+        syncStatus: warning ? 'needs_review' : 'completed',
         ...(warning ? { warning, hint } : {}),
       };
+      if (!warning) {
+        writeJournal(
+          repoDir,
+          { ...committedJournal, state: 'completed', receipt },
+          opts.env,
+        );
+      } else {
+        writeJournal(
+          repoDir,
+          { ...committedJournal, syncReason: warning, receipt },
+          opts.env,
+        );
+      }
+      return receipt;
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
