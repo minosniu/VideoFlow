@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.24</title>
+  <title>VideoFlow v0.5.25</title>
   <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
     <div>
-      <strong>VideoFlow v0.5.24</strong>
+      <strong>VideoFlow v0.5.25</strong>
       <span id="header-ref" class="muted mono"></span>
       <span id="readonly-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="readonly.badge">只读审片</span>
     </div>
@@ -63,9 +63,21 @@
     </section>
   </main>
 
+  <div id="grid-panel" hidden data-i18n-aria-label="grid.ariaLabel" aria-label="Video grid player">
+    <div id="grid-toolbar">
+      <strong data-i18n="grid.title">网格播放</strong>
+      <div class="grid-toolbar-actions">
+        <button id="grid-toggle" type="button" data-i18n="grid.playAll">全部播放</button>
+        <button id="grid-close" type="button" data-i18n="grid.close">关闭网格</button>
+      </div>
+    </div>
+    <div id="grid-cells"></div>
+  </div>
+
   <div id="popover" role="dialog" data-i18n-aria-label="preview.ariaLabel" aria-label="Asset preview">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-      <span id="pop-title" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+      <span id="pop-title" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;"></span>
+      <button id="pop-grid-add" type="button" data-i18n="grid.add" hidden>加入网格</button>
       <button id="pop-close" data-i18n-aria-label="preview.closeAria" aria-label="Close preview">✕</button>
     </div>
     <div id="pop-body"></div>
@@ -163,6 +175,14 @@
       createArtifactViewerState,
       formatArtifactContent,
     } from '/gui/artifact-viewer.js';
+    import {
+      createGridState,
+      gridLayout,
+      isInHoverBridge,
+      placePopover,
+      shouldAutoplayNew,
+      toggleLabelKey,
+    } from '/gui/grid-state.js';
 
     const artifactViewer = createArtifactViewerState();
     let artifactRawContent = '';
@@ -273,8 +293,213 @@
     let openTimer = null;
     let closeTimer = null;
     let lastTriggerEl = null;
+    let popAnchorRect = null;
+    let popPlacement = 'below';
+    let bridgeActive = false;
+
+    const grid = createGridState();
+    const gridCells = new Map();
 
     const $ = (id) => document.getElementById(id);
+
+    function mediaUrl(sha, path, oid) {
+      return `/api/media?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}&oid=${encodeURIComponent(oid)}`;
+    }
+
+    function updateGridToolbar() {
+      const btn = $('grid-toggle');
+      if (!btn) return;
+      const key = toggleLabelKey(Array.from(gridCells.values()));
+      btn.textContent = t(key);
+    }
+
+    function applyGridLayout() {
+      const panel = $('grid-panel');
+      const cellsEl = $('grid-cells');
+      if (!panel || !cellsEl) return;
+      const layout = gridLayout(grid.size());
+      panel.hidden = layout.hidden;
+      panel.classList.remove('rows-1', 'rows-2');
+      cellsEl.classList.remove('n1', 'n2', 'n4');
+      if (!layout.hidden) {
+        panel.classList.add(layout.rows === 1 ? 'rows-1' : 'rows-2');
+        if (layout.cls) cellsEl.classList.add(layout.cls);
+      }
+      updateGridToolbar();
+    }
+
+    function renderGridLabels() {
+      for (const cell of gridCells.values()) {
+        if (cell.removeBtn) cell.removeBtn.textContent = t('grid.remove');
+        if (cell.errorText) cell.errorText.textContent = t('grid.cannotPlay');
+        if (cell.errorRemoveBtn) cell.errorRemoveBtn.textContent = t('grid.remove');
+      }
+      updateGridToolbar();
+    }
+
+    function stopAndReleaseVideo(video) {
+      if (!video) return;
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {}
+    }
+
+    function removeGridCell(key) {
+      const cell = gridCells.get(key);
+      if (cell) {
+        cell.tearingDown = true;
+        cell.detach();
+        stopAndReleaseVideo(cell.video);
+        cell.el.remove();
+        gridCells.delete(key);
+      }
+      grid.remove(key);
+      applyGridLayout();
+    }
+
+    function clearGrid() {
+      for (const key of Array.from(gridCells.keys())) {
+        const cell = gridCells.get(key);
+        if (cell) {
+          cell.tearingDown = true;
+          cell.detach();
+          stopAndReleaseVideo(cell.video);
+          cell.el.remove();
+        }
+        gridCells.delete(key);
+      }
+      grid.clear();
+      applyGridLayout();
+    }
+
+    function playGridCell(cell) {
+      if (!cell || cell.status === 'error') return;
+      const p = cell.video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((err) => {
+          if (err && err.name === 'NotAllowedError') {
+            cell.status = 'blocked';
+            updateGridToolbar();
+          }
+        });
+      }
+    }
+
+    function mountGridCell(item) {
+      const cellsEl = $('grid-cells');
+      const removeBtn = el('button', {
+        type: 'button',
+        class: 'grid-cell-remove',
+        onclick: () => removeGridCell(item.key),
+      }, t('grid.remove'));
+      const errorText = el('div', { class: 'grid-cell-error-text' }, t('grid.cannotPlay'));
+      const errorRemoveBtn = el('button', {
+        type: 'button',
+        onclick: () => removeGridCell(item.key),
+      }, t('grid.remove'));
+      const errorOverlay = el('div', { class: 'grid-cell-error', hidden: '' }, errorText, errorRemoveBtn);
+
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute('muted', '');
+      video.setAttribute('playsinline', '');
+      video.setAttribute('controls', '');
+      video.setAttribute('preload', 'auto');
+      video.src = mediaUrl(item.sha, item.path, item.oid);
+
+      const head = el('div', { class: 'grid-cell-head' },
+        el('div', { class: 'grid-cell-meta' },
+          el('span', { class: 'grid-cell-path mono', title: item.path }, item.path),
+          el('span', { class: 'grid-cell-sha mono' }, item.shortSha),
+        ),
+        removeBtn,
+      );
+      const cellEl = el('div', { class: 'grid-cell', 'data-grid-key': item.key }, head, video, errorOverlay);
+
+      const cell = {
+        item,
+        el: cellEl,
+        video,
+        removeBtn,
+        errorText,
+        errorRemoveBtn,
+        errorOverlay,
+        status: 'loading',
+        userPaused: false,
+        tearingDown: false,
+        detach: () => {},
+      };
+
+      const onPlay = () => {
+        cell.userPaused = false;
+        updateGridToolbar();
+      };
+      const onPlaying = () => {
+        cell.status = 'playing';
+        updateGridToolbar();
+      };
+      const onPause = () => {
+        if (cell.tearingDown || video.ended || video.error) return;
+        cell.userPaused = true;
+        cell.status = 'paused';
+        updateGridToolbar();
+      };
+      const onEnded = () => {
+        cell.status = 'ended';
+        updateGridToolbar();
+      };
+      const onError = () => {
+        cell.status = 'error';
+        errorOverlay.hidden = false;
+        updateGridToolbar();
+      };
+
+      video.addEventListener('play', onPlay);
+      video.addEventListener('playing', onPlaying);
+      video.addEventListener('pause', onPause);
+      video.addEventListener('ended', onEnded);
+      video.addEventListener('error', onError);
+      cell.detach = () => {
+        video.removeEventListener('play', onPlay);
+        video.removeEventListener('playing', onPlaying);
+        video.removeEventListener('pause', onPause);
+        video.removeEventListener('ended', onEnded);
+        video.removeEventListener('error', onError);
+      };
+
+      cellsEl.append(cellEl);
+      gridCells.set(item.key, cell);
+      return cell;
+    }
+
+    function onBridgePointerMove(e) {
+      if (!bridgeActive || preview.isPinned()) return;
+      const pop = $('popover');
+      if (!pop || pop.style.display !== 'block' || !popAnchorRect) return;
+      const popRect = pop.getBoundingClientRect();
+      const pt = { x: e.clientX, y: e.clientY };
+      const insidePop = pop.contains(e.target);
+      const insideAnchor = lastTriggerEl && lastTriggerEl.contains(e.target);
+      const insideBridge = isInHoverBridge(pt, popAnchorRect, popRect, popPlacement);
+      if (insidePop || insideAnchor || insideBridge) {
+        clearTimeout(closeTimer);
+        return;
+      }
+      scheduleClose(e);
+    }
+
+    function setBridgeActive(active) {
+      if (active === bridgeActive) return;
+      bridgeActive = active;
+      if (active) {
+        document.addEventListener('pointermove', onBridgePointerMove, { passive: true });
+      } else {
+        document.removeEventListener('pointermove', onBridgePointerMove);
+      }
+    }
 
     function el(tag, attrs = {}, ...children) {
       const node = document.createElement(tag);
@@ -310,29 +535,59 @@
     function closePopover(returnFocus = false) {
       clearTimeout(openTimer);
       clearTimeout(closeTimer);
+      setBridgeActive(false);
+      popAnchorRect = null;
       preview.close();
       stopPopoverMedia();
       const pop = $('popover');
       pop.classList.remove('pinned');
       pop.style.display = 'none';
+      const addBtn = $('pop-grid-add');
+      if (addBtn) {
+        addBtn.hidden = true;
+        addBtn.disabled = false;
+        delete addBtn.dataset.sha;
+        delete addBtn.dataset.path;
+        delete addBtn.dataset.oid;
+      }
       if (returnFocus && lastTriggerEl) {
         lastTriggerEl.focus();
       }
     }
 
-    function scheduleClose() {
+    function scheduleClose(e) {
       if (preview.isPinned()) return;
+      const pop = $('popover');
+      if (e && typeof e.clientX === 'number' && pop && pop.style.display === 'block' && popAnchorRect) {
+        const popRect = pop.getBoundingClientRect();
+        if (isInHoverBridge({ x: e.clientX, y: e.clientY }, popAnchorRect, popRect, popPlacement)) {
+          return;
+        }
+      }
       clearTimeout(closeTimer);
       closeTimer = setTimeout(() => closePopover(false), 200);
     }
 
     function renderPopoverContent(asset, anchorEl, req) {
       const pop = $('popover');
-      const rect = anchorEl.getBoundingClientRect();
-      pop.style.left = `${Math.max(8, Math.min(rect.left + 20, window.innerWidth - 360))}px`;
-      pop.style.top = `${Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 280))}px`;
-      pop.classList.toggle('pinned', preview.isPinned());
-      pop.style.display = 'block';
+      const addBtn = $('pop-grid-add');
+      const sha = state.selectedSha;
+      if (addBtn) {
+        if (asset.kind === 'video') {
+          addBtn.hidden = false;
+          addBtn.disabled = !asset.localAvailable;
+          addBtn.dataset.sha = sha;
+          addBtn.dataset.path = asset.path;
+          addBtn.dataset.oid = asset.oid;
+        } else {
+          addBtn.hidden = true;
+          addBtn.disabled = false;
+          delete addBtn.dataset.sha;
+          delete addBtn.dataset.path;
+          delete addBtn.dataset.oid;
+        }
+      }
+
       $('pop-title').textContent = asset.path;
       const body = $('pop-body');
       stopPopoverMedia();
@@ -340,26 +595,49 @@
 
       if (!asset.localAvailable) {
         body.append(el('div', { class: 'banner error' }, t('preview.missingObject')));
-        return;
-      }
-      if (asset.kind === 'other') {
+      } else if (asset.kind === 'other') {
         body.append(el('div', { class: 'banner' }, t('preview.unsupported')));
+      } else if (!preview.isCurrent(req.token)) {
         return;
+      } else {
+        const src = mediaUrl(sha, asset.path, asset.oid);
+        if (asset.kind === 'image') {
+          body.append(el('img', { src, alt: asset.path }));
+        } else if (asset.kind === 'video') {
+          const v = el('video', { src, controls: '', preload: 'metadata' });
+          body.append(v);
+        } else if (asset.kind === 'audio') {
+          const a = el('audio', { src, controls: '', preload: 'metadata' });
+          body.append(a);
+        }
       }
-      if (!preview.isCurrent(req.token)) return;
-      const src = `/api/media?sha=${encodeURIComponent(state.selectedSha)}&path=${encodeURIComponent(asset.path)}&oid=${encodeURIComponent(asset.oid)}`;
-      if (asset.kind === 'image') {
-        body.append(el('img', { src, alt: asset.path }));
-      } else if (asset.kind === 'video') {
-        const v = el('video', { src, controls: '', preload: 'metadata' });
-        body.append(v);
-      } else if (asset.kind === 'audio') {
-        const a = el('audio', { src, controls: '', preload: 'metadata' });
-        body.append(a);
-      }
+
+      pop.classList.toggle('pinned', preview.isPinned());
+      pop.style.display = 'block';
+      const anchorRect = anchorEl.getBoundingClientRect();
+      const popRect = pop.getBoundingClientRect();
+      const placed = placePopover(
+        anchorRect,
+        { width: popRect.width, height: popRect.height },
+        { width: window.innerWidth, height: window.innerHeight },
+      );
+      pop.style.left = `${placed.left}px`;
+      pop.style.top = `${placed.top}px`;
+      popAnchorRect = anchorRect;
+      popPlacement = placed.placement;
+      setBridgeActive(!preview.isPinned());
     }
 
-    function openPopoverFor(asset, anchorEl, { mode = 'hover' } = {}) {
+    function openPopoverFor(asset, anchorEl, { mode = 'hover', point = null } = {}) {
+      if (mode === 'hover' && point && !preview.isPinned()) {
+        const pop = $('popover');
+        if (pop && pop.style.display === 'block' && popAnchorRect) {
+          const popRect = pop.getBoundingClientRect();
+          if (isInHoverBridge(point, popAnchorRect, popRect, popPlacement)) {
+            return;
+          }
+        }
+      }
       clearTimeout(openTimer);
       clearTimeout(closeTimer);
       lastTriggerEl = anchorEl;
@@ -367,6 +645,7 @@
       if (mode === 'pinned') {
         if (preview.currentKey() === key && preview.mode() === 'hover') {
           preview.pin();
+          setBridgeActive(false);
           $('popover').classList.add('pinned');
           return;
         }
@@ -383,6 +662,55 @@
     $('popover').addEventListener('mouseenter', () => clearTimeout(closeTimer));
     $('popover').addEventListener('mouseleave', scheduleClose);
     $('pop-close').addEventListener('click', () => closePopover(true));
+    $('pop-grid-add').addEventListener('click', () => {
+      const btn = $('pop-grid-add');
+      if (!btn || btn.disabled) return;
+      const sha = btn.dataset.sha || '';
+      const path = btn.dataset.path || '';
+      const oid = btn.dataset.oid || '';
+      if (!sha || !path || !oid) return;
+      const res = grid.add({ sha, path, oid });
+      if (!res.ok) {
+        if (res.reason === 'duplicate') {
+          showToast(t('grid.duplicate'), 'warn');
+        } else {
+          showToast(t('grid.full'), 'warn');
+        }
+        return;
+      }
+      const autoplay = shouldAutoplayNew(Array.from(gridCells.values()));
+      closePopover(false);
+      const cell = mountGridCell(res.item);
+      applyGridLayout();
+      if (autoplay) {
+        playGridCell(cell);
+      } else {
+        cell.userPaused = true;
+        cell.status = 'paused';
+        updateGridToolbar();
+      }
+    });
+    $('grid-toggle').addEventListener('click', () => {
+      const cells = Array.from(gridCells.values());
+      const actionKey = toggleLabelKey(cells);
+      if (actionKey === 'grid.pauseAll') {
+        for (const cell of cells) {
+          cell.userPaused = true;
+          try { cell.video.pause(); } catch {}
+        }
+      } else {
+        for (const cell of cells) {
+          if (cell.status === 'error') continue;
+          if (cell.video.ended) {
+            try { cell.video.currentTime = 0; } catch {}
+          }
+          cell.userPaused = false;
+          playGridCell(cell);
+        }
+      }
+      updateGridToolbar();
+    });
+    $('grid-close').addEventListener('click', () => clearGrid());
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         const artifactDlg = $('artifact-dialog');
@@ -926,7 +1254,7 @@
           href: '#',
           class: 'asset-link mono',
           onclick: (e) => { e.preventDefault(); openPopoverFor(a, link, { mode: 'pinned' }); },
-          onmouseenter: () => openPopoverFor(a, link, { mode: 'hover' }),
+          onmouseenter: (e) => openPopoverFor(a, link, { mode: 'hover', point: { x: e.clientX, y: e.clientY } }),
           onfocus: () => openPopoverFor(a, link, { mode: 'hover' }),
           onmouseleave: scheduleClose,
           onblur: scheduleClose,
@@ -1962,6 +2290,7 @@
       renderGraph();
       drawGraphSvg();
       renderCart();
+      renderGridLabels();
     });
 
     applyStaticI18n();
