@@ -241,12 +241,13 @@ function computeRequestFingerprint(plan: SavePlanResult, message: string): strin
 }
 
 function readRefNullable(repoDir: string, ref: string, env?: NodeJS.ProcessEnv): { ok: true; sha: string | null } | { ok: false } {
-  const res = runGit(['rev-parse', '--verify', ref], { cwd: repoDir, env, allowFail: true });
+  const cEnv = { ...(env ?? process.env), LC_ALL: 'C' };
+  const res = runGit(['show-ref', '--verify', ref], { cwd: repoDir, env: cEnv, allowFail: true });
   if (res.status === 0) {
-    return { ok: true, sha: res.stdout.trim() };
+    const sha = res.stdout.trim().split(/\s+/)[0];
+    return sha ? { ok: true, sha } : { ok: false };
   }
-  const stderr = res.stderr.toLowerCase();
-  if (stderr.includes('needed a single revision') || stderr.includes('unknown revision')) {
+  if (res.status === 1 || (res.status === 128 && res.stderr.toLowerCase().includes('not a valid ref'))) {
     return { ok: true, sha: null };
   }
   return { ok: false };

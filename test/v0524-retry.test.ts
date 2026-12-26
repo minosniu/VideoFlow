@@ -529,4 +529,31 @@ describe('v0.5.24 Phase 1: safe retry (R1-R10)', () => {
       fs.rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it('regression: fresh save with non-English git locale (zh_CN.UTF-8) does not return RESULT_UNKNOWN', async () => {
+    const repo = makeTempRepo();
+    try {
+      const base = resolveCommit(repo, 'HEAD');
+      const other = readSnapshotAssets(repo, base).allAssets.find((a) => a.path === 'other.bin')!;
+      const plan = await buildSavePlan(repo, {
+        workspaceId: computeWorkspaceId(repo),
+        items: [],
+        drops: [{ path: 'other.bin', expectedOid: other.oid }],
+      });
+      const planHash = computePlanHash(plan);
+      const env = { ...process.env, LC_ALL: 'zh_CN.UTF-8', LANG: 'zh_CN.UTF-8' };
+      const st = getSaveRequestStatus(repo, 'zh-locale-req', env);
+      assert.equal(st.status, 'not_committed');
+      const res = await saveCartPlan(repo, {
+        requestId: 'zh-locale-req',
+        message: 'drop in zh locale',
+        plan,
+        planHash,
+        env,
+      });
+      assert.equal(res.syncStatus, 'completed');
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });
