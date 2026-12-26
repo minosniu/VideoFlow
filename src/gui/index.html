@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.23</title>
+  <title>VideoFlow v0.5.24</title>
   <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
     <div>
-      <strong>VideoFlow v0.5.23</strong>
+      <strong>VideoFlow v0.5.24</strong>
       <span id="header-ref" class="muted mono"></span>
       <span id="readonly-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="readonly.badge">只读审片</span>
     </div>
@@ -141,7 +141,7 @@
       tagClickKey,
     } from '/gui/checkout-state.js';
     import { buildDeepLinkSearch, parseDeepLink, resolveInitialSelection } from '/gui/deep-link.js';
-    import { canCheckout, cartButtonState, releaseModalView } from '/gui/readonly-view.js';
+    import { assetRowActions, canCheckout, cartButtonState, filterAssets, releaseModalView } from '/gui/readonly-view.js';
     import { createGraphRefresher, createRevisionPoller } from '/gui/revision-sync.js';
     import {
       buildUnifiedGraph,
@@ -251,19 +251,21 @@
       releaseData: null,
       diffFilter: 'all',
       kindFilter: 'all',
+      searchQuery: '',
+      collapsedDirs: new Set(),
       currentAssetsData: null,
     };
     const dropBtnByKey = new Map();
 
     function buildPlanBody() {
-      const checkedAdds = cart.checkedItems();
-      const checkedDrops = cart.checkedDrops();
+      const items = cart.planItems();
+      const drops = cart.planDrops();
       const body = {
         workspaceId: state.workspaceId,
-        items: checkedAdds.map((i) => ({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid })),
+        items,
       };
-      if (checkedDrops.length > 0) {
-        body.drops = checkedDrops.map((d) => ({ path: d.path, expectedOid: d.expectedOid }));
+      if (drops.length > 0) {
+        body.drops = drops;
       }
       return body;
     }
@@ -852,8 +854,15 @@
       const isHead = Boolean(state.headSha && sha === state.headSha);
       const showDiff = !isHead && Boolean(state.headSha);
 
+      const filterBar = el('div', { class: 'asset-filters', id: 'asset-filters' });
+      const searchInput = el('input', {
+        type: 'search',
+        placeholder: t('filter.search'),
+        value: state.searchQuery || '',
+        oninput: (e) => { state.searchQuery = e.target.value; renderAssetsView(sha, data); },
+      });
+      filterBar.append(searchInput);
       if (showDiff) {
-        const filterBar = el('div', { class: 'asset-filters', id: 'asset-filters' });
         const diffGroup = el('div', { class: 'asset-filter-group' });
         for (const [val, labelKey] of [['all', 'diff.filterAll'], ['changed', 'diff.filterChanged']]) {
           diffGroup.append(el('button', {
@@ -862,17 +871,29 @@
             onclick: () => { state.diffFilter = val; renderAssetsView(sha, data); },
           }, t(labelKey)));
         }
-        const kindGroup = el('div', { class: 'asset-filter-group' });
-        for (const val of ['all', 'video', 'audio', 'image']) {
-          kindGroup.append(el('button', {
-            type: 'button',
-            'aria-pressed': String(state.kindFilter === val),
-            onclick: () => { state.kindFilter = val; renderAssetsView(sha, data); },
-          }, val === 'all' ? t('diff.kindAll') : val));
-        }
-        filterBar.append(diffGroup, kindGroup);
-        wrap.append(filterBar);
+        filterBar.append(diffGroup);
       }
+      const kindGroup = el('div', { class: 'asset-filter-group' });
+      for (const val of ['all', 'video', 'audio', 'image']) {
+        kindGroup.append(el('button', {
+          type: 'button',
+          'aria-pressed': String(state.kindFilter === val),
+          onclick: () => { state.kindFilter = val; renderAssetsView(sha, data); },
+        }, val === 'all' ? t('diff.kindAll') : val));
+      }
+      const clearBtn = el('button', {
+        type: 'button',
+        onclick: () => { state.searchQuery = ''; state.kindFilter = 'all'; state.diffFilter = 'all'; renderAssetsView(sha, data); },
+      }, t('filter.clear'));
+      const filterResult = filterAssets(data.allAssets || [], {
+        query: state.searchQuery,
+        kind: state.kindFilter,
+        diff: showDiff && state.diffFilter === 'changed' ? 'modified' : 'all',
+        collapsed: state.collapsedDirs,
+      });
+      const hitsLabel = el('span', { class: 'badge' }, t('filter.hits', { hits: filterResult.hits, total: filterResult.total }));
+      filterBar.append(kindGroup, clearBtn, hitsLabel);
+      wrap.append(filterBar);
 
       const headers = [
         el('th', {}, t('assets.colPath')),
@@ -887,12 +908,19 @@
       const table = el('table');
       table.append(el('thead', {}, el('tr', {}, ...headers)));
       const tbody = el('tbody');
-      const filteredAssets = (data.allAssets || []).filter((a) => {
-        if (showDiff && state.diffFilter === 'changed' && a.diffStatus === 'same') return false;
-        if (showDiff && state.kindFilter !== 'all' && a.kind !== state.kindFilter) return false;
-        return true;
-      });
-      for (const a of filteredAssets) {
+      for (const dir of filterResult.dirs) {
+        const isCollapsed = state.collapsedDirs.has(dir);
+        const foldBtn = el('button', {
+          type: 'button',
+          onclick: () => {
+            if (isCollapsed) state.collapsedDirs.delete(dir);
+            else state.collapsedDirs.add(dir);
+            renderAssetsView(sha, data);
+          },
+        }, `${isCollapsed ? '▸' : '▾'} ${dir}/`);
+        tbody.append(el('tr', { class: 'dir-row' }, el('td', { colspan: String(headers.length) }, foldBtn)));
+      }
+      for (const a of filterResult.rows) {
         const assetKey = `${sha}\0${a.path}\0${a.oid}`;
         const link = el('a', {
           href: '#',
@@ -903,27 +931,67 @@
           onmouseleave: scheduleClose,
           onblur: scheduleClose,
         }, a.path);
-        const addBtn = el('button', {
-          type: 'button',
-          onclick: () => {
-            const added = cart.add({
-              sourceSha: sha,
-              sourcePath: a.path,
-              oid: a.oid,
-              size: a.size,
-              kind: a.kind,
-              localAvailable: a.localAvailable,
-            });
-            if (!added) {
-              showToast(t('cart.alreadyAdded'), 'warn');
-              return;
-            }
-            renderCart();
-          },
-        }, '+');
-        addBtnByKey.set(assetKey, addBtn);
-        const actions = el('div', { class: 'asset-actions' }, addBtn);
-        if (isHead) {
+        const rowAct = assetRowActions({
+          isHead,
+          diffStatus: a.diffStatus,
+          baseOid: a.baseOid,
+          oid: a.oid,
+          localAvailable: a.localAvailable !== false,
+          readOnly: state.readOnly,
+        });
+        const actions = el('div', { class: 'asset-actions' });
+        if (rowAct.label) {
+          actions.append(el('span', { class: 'badge' }, t(`asset.${rowAct.label}`)));
+        }
+        if (rowAct.canReplace) {
+          const repBtn = el('button', {
+            type: 'button',
+            onclick: () => {
+              const entry = {
+                path: a.path,
+                expectedOid: a.baseOid,
+                oldSize: a.baseSize || 0,
+                headSha: state.headSha,
+                sourceSha: sha,
+                sourcePath: a.path,
+                oid: a.oid,
+                size: a.size,
+                kind: a.kind,
+                localAvailable: a.localAvailable,
+              };
+              const res = cart.addReplace(entry);
+              if (!res.ok) {
+                const useNew = confirm(t('conflict.title', { path: a.path }));
+                cart.resolveConflict(a.path, useNew ? 'useNew' : 'keep', entry);
+              }
+              renderCart();
+            },
+          }, t('asset.replaceCurrent'));
+          actions.append(repBtn);
+        }
+        if (rowAct.canAdd || rowAct.canCopy || isHead) {
+          const addBtn = el('button', {
+            type: 'button',
+            onclick: () => {
+              const added = cart.add({
+                sourceSha: sha,
+                sourcePath: a.path,
+                oid: a.oid,
+                size: a.size,
+                kind: a.kind,
+                localAvailable: a.localAvailable,
+              });
+              if (!added) {
+                showToast(t('cart.alreadyAdded'), 'warn');
+                return;
+              }
+              renderCart();
+            },
+          }, rowAct.canCopy ? t('asset.saveCopy') : '+');
+          addBtnByKey.set(assetKey, addBtn);
+          actions.append(addBtn);
+        }
+        if (rowAct.canDrop) {
           const dropKey = `${a.path}\0${a.oid}`;
           const dropBtn = el('button', {
             type: 'button',
@@ -1135,17 +1203,20 @@
       const checked = cart.checkedItems();
       const drops = cart.drops();
       const checkedDrops = cart.checkedDrops();
-      const invalidDrops = drops.filter((d) => d.invalid);
-      const hasMissing = checked.some((i) => i.localAvailable === false);
+      const replaces = cart.replaces();
+      const checkedReplaces = cart.checkedReplaces();
+      const invalidDrops = [...drops, ...replaces].filter((d) => d.invalid);
+      const hasMissing = checked.some((i) => i.localAvailable === false) || checkedReplaces.some((r) => r.localAvailable === false);
       const pendingCount = cart.pendingCount();
       const btns = cartButtonState({
         checkedCount: checked.length,
         checkedDropCount: checkedDrops.length,
+        checkedReplaceCount: cart.checkedReplaceCount(),
         hasMissing,
         invalidDropCount: invalidDrops.length,
         readOnly: state.readOnly,
       });
-      const totalChecked = checked.length + checkedDrops.length;
+      const totalChecked = checked.length + checkedDrops.length + checkedReplaces.length;
       $('cart-count').textContent = String(cart.totalCount());
       const saveBtn = $('btn-save');
       const applyBtn = $('btn-apply');
@@ -1162,6 +1233,9 @@
               ? t('cart.invalidDrop')
               : (hasMissing ? t('cart.missingLocalObj') : '');
       applyBtn.disabled = btns.applyDisabled || pendingCount > 0 || state.applyInFlight;
+      applyBtn.title = btns.applyDisabledReason === 'HAS_REPLACE_OR_DROP'
+        ? t('cart.applyDisabled.HAS_REPLACE_OR_DROP')
+        : '';
 
       const list = $('cart-list');
       list.innerHTML = '';
@@ -1229,6 +1303,24 @@
             meta,
           ),
           el('button', { onclick: () => { cart.removeDrop(d); renderCart(); } }, '×'),
+        ));
+      }
+      for (const r of replaces) {
+        const cb = el('input', {
+          type: 'checkbox',
+          checked: r.checked ? 'checked' : undefined,
+          onchange: (e) => { cart.setReplaceChecked(r.path, e.target.checked); renderCart(); },
+        });
+        const meta = el('div', { class: 'cart-meta mono' },
+          `${r.sourceSha.slice(0, 7)} → ${r.headSha.slice(0, 7)} · ${fmtSize(r.oldSize || 0)} → ${fmtSize(r.size)}`,
+        );
+        list.append(el('div', { class: `cart-item${r.invalid ? ' invalid' : ''}` },
+          cb,
+          el('div', { style: 'min-width:0;' },
+            el('div', { class: 'mono', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, r.path),
+            meta,
+          ),
+          el('button', { onclick: () => { cart.removeReplace(r.path); renderCart(); } }, '×'),
         ));
       }
       refreshAddButtons();
@@ -1466,7 +1558,8 @@
       if (state.planInFlight || state.saveBlockedUnknown) return;
       const checked = cart.checkedItems();
       const checkedDrops = cart.checkedDrops();
-      if (checked.length + checkedDrops.length === 0) return;
+      const checkedReplaces = cart.checkedReplaces();
+      if (checked.length + checkedDrops.length + checkedReplaces.length === 0) return;
       state.planInFlight = true;
       renderCart();
       try {
@@ -1477,6 +1570,7 @@
           $('cart-feedback').append(el('div', { class: 'banner error' }, `${data.code}: ${data.error}`));
           return;
         }
+        cart.mergeConfirmedReplaces(data);
         state.currentRequestId = crypto.randomUUID();
         renderSaveDialog(data);
         $('save-dialog').showModal();
@@ -1519,7 +1613,8 @@
           $('save-dialog').close();
           state.saveBlockedUnknown = true;
           $('cart-feedback').innerHTML = '';
-          $('cart-feedback').append(el('div', { class: 'banner error' }, t('save.resultUnknown')));
+          const detail = [data.code, data.error].filter(Boolean).join(': ');
+          $('cart-feedback').append(el('div', { class: 'banner error' }, detail ? `${t('save.resultUnknown')} (${detail})` : t('save.resultUnknown')));
           renderCart();
           return;
         }
@@ -1541,28 +1636,33 @@
         }
         const checked = cart.checkedItems();
         cart.removeMany(checked);
+        for (const d of cart.checkedDrops()) cart.removeDrop(d);
+        for (const r of cart.checkedReplaces()) cart.removeReplace(r.path);
         renderCart();
         const shortSha = data.sha.slice(0, 7);
         let bannerMsg;
-        if (data.warning === 'HEAD_ATTACH_FAILED' && data.createdBranch) {
+        if (data.syncStatus === 'needs_review') {
+          bannerMsg = t('save.needsReview', { sha: shortSha });
+        } else if (data.warning === 'HEAD_ATTACH_FAILED' && data.createdBranch) {
           bannerMsg = t('save.warn.HEAD_ATTACH_FAILED', { branch: data.createdBranch, hint: data.hint || `git switch ${data.createdBranch}` });
         } else if (data.createdBranch) {
           bannerMsg = t('cart.savedNewBranch', { sha: shortSha, branch: data.createdBranch });
         } else {
           bannerMsg = t('cart.saved', { sha: shortSha, warning: data.warning ? ` (${data.warning})` : '' });
         }
-        $('cart-feedback').append(el('div', { class: 'banner ok' }, bannerMsg));
+        $('cart-feedback').append(el('div', { class: data.syncStatus === 'needs_review' ? 'banner warn' : 'banner ok' }, bannerMsg));
         if (data.createdBranch && typeof showToast === 'function') {
           showToast(bannerMsg, data.warning ? 'warn' : 'ok');
         }
         state.cartBaseSha = data.sha;
         await refreshGraph({ selectSha: data.sha });
-      } catch {
+      } catch (err) {
         // Keep PENDING_KEY on network error or JSON parse failure.
         $('save-dialog').close();
         state.saveBlockedUnknown = true;
         $('cart-feedback').innerHTML = '';
-        $('cart-feedback').append(el('div', { class: 'banner error' }, t('save.resultUnknown')));
+        const errMsg = err && err.message ? String(err.message) : '';
+        $('cart-feedback').append(el('div', { class: 'banner error' }, errMsg ? `${t('save.resultUnknown')} (${errMsg})` : t('save.resultUnknown')));
         renderCart();
       } finally {
         state.saveInFlight = false;
@@ -1783,7 +1883,9 @@
         if (st.status === 'committed') {
           if (storage) storage.removeItem(PENDING_KEY);
           state.saveBlockedUnknown = false;
-          wrap.append(el('div', { class: 'banner ok' }, t('reconcile.committed', { sha: (st.sha || '').slice(0, 7) })));
+          const isReview = st.syncStatus === 'needs_review';
+          const msgKey = isReview ? 'reconcile.needsReview' : 'reconcile.committed';
+          wrap.append(el('div', { class: isReview ? 'banner warn' : 'banner ok' }, t(msgKey, { sha: (st.sha || '').slice(0, 7) })));
         } else if (st.status === 'not_committed') {
           if (storage) storage.removeItem(PENDING_KEY);
           state.saveBlockedUnknown = false;

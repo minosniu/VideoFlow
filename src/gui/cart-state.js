@@ -37,6 +37,45 @@ function validatePersistedEntry(entry) {
     };
   }
 
+  if (op === 'replace') {
+    const {
+      path: repPath,
+      expectedOid,
+      oldSize,
+      headSha,
+      sourceSha,
+      sourcePath,
+      oid,
+      size,
+      kind,
+    } = entry;
+    if (!isCanonicalPosixRelativePath(repPath)) return null;
+    if (typeof expectedOid !== 'string' || !OID_RE.test(expectedOid)) return null;
+    if (typeof oldSize !== 'number' || !Number.isSafeInteger(oldSize) || oldSize < 0) return null;
+    if (typeof headSha !== 'string' || !SHA_RE.test(headSha)) return null;
+    if (typeof sourceSha !== 'string' || !SHA_RE.test(sourceSha)) return null;
+    if (!isCanonicalPosixRelativePath(sourcePath)) return null;
+    if (typeof oid !== 'string' || !OID_RE.test(oid)) return null;
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) return null;
+    if (typeof kind !== 'string' || !VALID_KINDS.has(kind)) return null;
+    return {
+      op: 'replace',
+      path: repPath,
+      expectedOid,
+      oldSize,
+      headSha,
+      sourceSha,
+      sourcePath,
+      oid,
+      size,
+      kind,
+      checked,
+      invalid: false,
+      invalidReason: null,
+      localAvailable: null,
+    };
+  }
+
   if (op !== 'add') return null;
   const { sourceSha, sourcePath, oid, size, kind } = entry;
   if (typeof sourceSha !== 'string' || !SHA_RE.test(sourceSha)) return null;
@@ -64,11 +103,13 @@ function validatePersistedEntry(entry) {
 export function createCartState({ storage, storageKey } = {}) {
   const addsByKey = new Map();
   const dropsByKey = new Map();
+  const replacesByKey = new Map();
   let activeKey = typeof storageKey === 'string' && storageKey ? storageKey : null;
   let persistEnabled = Boolean(storage && activeKey);
 
   const itemKey = (item) => `add\0${item.sourceSha}\0${item.sourcePath}\0${item.oid}`;
   const dropKey = (entry) => `drop\0${entry.path}\0${entry.expectedOid}`;
+  const replaceKey = (p) => `replace\0${p}`;
 
   function persist() {
     if (!persistEnabled || !storage || !activeKey || typeof storage.setItem !== 'function') {
@@ -91,8 +132,21 @@ export function createCartState({ storage, storageKey } = {}) {
       kind: d.kind,
       checked: Boolean(d.checked),
     }));
+    const replacePayload = [...replacesByKey.values()].map((r) => ({
+      op: 'replace',
+      path: r.path,
+      expectedOid: r.expectedOid,
+      oldSize: r.oldSize,
+      headSha: r.headSha,
+      sourceSha: r.sourceSha,
+      sourcePath: r.sourcePath,
+      oid: r.oid,
+      size: r.size,
+      kind: r.kind,
+      checked: Boolean(r.checked),
+    }));
     try {
-      storage.setItem(activeKey, JSON.stringify([...addPayload, ...dropPayload]));
+      storage.setItem(activeKey, JSON.stringify([...addPayload, ...dropPayload, ...replacePayload]));
     } catch {
       // Degrade gracefully to memory-only mode on quota / disabled storage.
     }
@@ -133,11 +187,13 @@ export function createCartState({ storage, storageKey } = {}) {
       for (const entry of validated) {
         if (entry.op === 'drop') {
           dropsByKey.set(dropKey(entry), entry);
+        } else if (entry.op === 'replace') {
+          replacesByKey.set(replaceKey(entry.path), entry);
         } else {
           addsByKey.set(itemKey(entry), entry);
         }
       }
-      return addsByKey.size + dropsByKey.size;
+      return addsByKey.size + dropsByKey.size + replacesByKey.size;
     },
     add(item) {
       const k = itemKey(item);
@@ -253,7 +309,173 @@ export function createCartState({ storage, storageKey } = {}) {
           valid += 1;
         }
       }
+      for (const r of replacesByKey.values()) {
+        total += 1;
+        const oid = byPath.get(r.path);
+        if (oid === undefined) {
+          r.invalid = true;
+          r.invalidReason = 'PATH_MISSING';
+          invalid += 1;
+        } else if (oid !== r.expectedOid) {
+          r.invalid = true;
+          r.invalidReason = 'OID_MISMATCH';
+          invalid += 1;
+        } else {
+          r.invalid = false;
+          r.invalidReason = null;
+          valid += 1;
+        }
+      }
       return { total, valid, invalid };
+    },
+    addReplace(entry) {
+      const conflicts = [];
+      const rk = replaceKey(entry.path);
+      if (replacesByKey.has(rk)) conflicts.push('replace');
+      for (const d of dropsByKey.values()) {
+        if (d.path === entry.path) conflicts.push('drop');
+      }
+      for (const a of addsByKey.values()) {
+        if (a.sourcePath === entry.path) conflicts.push('add');
+      }
+      if (conflicts.length > 0) {
+        return { ok: false, conflict: conflicts };
+      }
+      replacesByKey.set(rk, {
+        op: 'replace',
+        path: entry.path,
+        expectedOid: entry.expectedOid,
+        oldSize: entry.oldSize ?? 0,
+        headSha: entry.headSha,
+        sourceSha: entry.sourceSha,
+        sourcePath: entry.sourcePath ?? entry.path,
+        oid: entry.oid,
+        size: entry.size,
+        kind: entry.kind,
+        checked: entry.checked !== false,
+        invalid: false,
+        invalidReason: null,
+        localAvailable: entry.localAvailable ?? null,
+      });
+      persist();
+      return { ok: true, conflict: [] };
+    },
+    removeReplace(repPath) {
+      const removed = replacesByKey.delete(replaceKey(repPath));
+      if (removed) persist();
+      return removed;
+    },
+    resolveConflict(repPath, choice, entry) {
+      if (choice === 'keep') return false;
+      replacesByKey.delete(replaceKey(repPath));
+      for (const [k, d] of dropsByKey.entries()) {
+        if (d.path === repPath) dropsByKey.delete(k);
+      }
+      for (const [k, a] of addsByKey.entries()) {
+        if (a.sourcePath === repPath) addsByKey.delete(k);
+      }
+      if (entry) {
+        replacesByKey.set(replaceKey(entry.path), {
+          op: 'replace',
+          path: entry.path,
+          expectedOid: entry.expectedOid,
+          oldSize: entry.oldSize ?? 0,
+          headSha: entry.headSha,
+          sourceSha: entry.sourceSha,
+          sourcePath: entry.sourcePath ?? entry.path,
+          oid: entry.oid,
+          size: entry.size,
+          kind: entry.kind,
+          checked: entry.checked !== false,
+          invalid: false,
+          invalidReason: null,
+          localAvailable: entry.localAvailable ?? null,
+        });
+      }
+      persist();
+      return true;
+    },
+    setReplaceChecked(repPath, checked) {
+      const r = replacesByKey.get(replaceKey(repPath));
+      if (!r) return false;
+      r.checked = Boolean(checked);
+      persist();
+      return true;
+    },
+    replaces() {
+      return [...replacesByKey.values()];
+    },
+    checkedReplaces() {
+      return [...replacesByKey.values()].filter((r) => r.checked && !r.invalid);
+    },
+    checkedReplaceCount() {
+      let n = 0;
+      for (const r of replacesByKey.values()) {
+        if (r.checked && !r.invalid) n += 1;
+      }
+      return n;
+    },
+    planItems() {
+      const out = [];
+      for (const i of addsByKey.values()) {
+        if (i.checked) {
+          out.push({ sourceSha: i.sourceSha, sourcePath: i.sourcePath, oid: i.oid });
+        }
+      }
+      for (const r of replacesByKey.values()) {
+        if (r.checked && !r.invalid) {
+          out.push({ sourceSha: r.sourceSha, sourcePath: r.sourcePath, oid: r.oid });
+        }
+      }
+      return out;
+    },
+    planDrops() {
+      const out = [];
+      for (const d of dropsByKey.values()) {
+        if (d.checked && !d.invalid) {
+          out.push({ path: d.path, expectedOid: d.expectedOid });
+        }
+      }
+      for (const r of replacesByKey.values()) {
+        if (r.checked && !r.invalid) {
+          out.push({ path: r.path, expectedOid: r.expectedOid });
+        }
+      }
+      return out;
+    },
+    mergeConfirmedReplaces(plan) {
+      if (!plan || !Array.isArray(plan.drops) || !Array.isArray(plan.items)) return 0;
+      let merged = 0;
+      for (const d of plan.drops) {
+        if (!d || !d.replacedBy) continue;
+        const rb = d.replacedBy;
+        const ak = itemKey({ sourceSha: rb.sourceSha, sourcePath: rb.sourcePath, oid: rb.oid });
+        const dk = dropKey({ path: d.path, expectedOid: d.expectedOid });
+        const addEntry = addsByKey.get(ak);
+        const dropEntry = dropsByKey.get(dk);
+        if (!addEntry || !dropEntry) continue;
+        addsByKey.delete(ak);
+        dropsByKey.delete(dk);
+        replacesByKey.set(replaceKey(d.path), {
+          op: 'replace',
+          path: d.path,
+          expectedOid: d.expectedOid,
+          oldSize: dropEntry.size ?? 0,
+          headSha: plan.headSha,
+          sourceSha: addEntry.sourceSha,
+          sourcePath: addEntry.sourcePath,
+          oid: addEntry.oid,
+          size: addEntry.size,
+          kind: addEntry.kind,
+          checked: Boolean(addEntry.checked && dropEntry.checked),
+          invalid: false,
+          invalidReason: null,
+          localAvailable: addEntry.localAvailable ?? null,
+        });
+        merged += 1;
+      }
+      if (merged > 0) persist();
+      return merged;
     },
     drops() {
       return [...dropsByKey.values()];
@@ -271,6 +493,7 @@ export function createCartState({ storage, storageKey } = {}) {
     clear() {
       addsByKey.clear();
       dropsByKey.clear();
+      replacesByKey.clear();
       persist();
     },
     applyAvailability(sourceSha, assets) {
@@ -286,6 +509,11 @@ export function createCartState({ storage, storageKey } = {}) {
       for (const entry of addsByKey.values()) {
         if (entry.sourceSha !== sourceSha) continue;
         entry.localAvailable = availSet.has(`${entry.sourcePath}\0${entry.oid}`);
+        updated += 1;
+      }
+      for (const r of replacesByKey.values()) {
+        if (r.sourceSha !== sourceSha) continue;
+        r.localAvailable = availSet.has(`${r.sourcePath}\0${r.oid}`);
         updated += 1;
       }
       return updated;
@@ -314,7 +542,7 @@ export function createCartState({ storage, storageKey } = {}) {
       return addsByKey.size;
     },
     totalCount() {
-      return addsByKey.size + dropsByKey.size;
+      return addsByKey.size + dropsByKey.size + replacesByKey.size;
     },
   };
 }

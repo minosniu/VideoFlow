@@ -4,7 +4,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { appliedRecordKey, readAppliedRecords, removeAppliedRecordsByTargets, upsertAppliedRecords } from '../src/apply-records.js';
+import {
+  appliedRecordKey,
+  ensureAppliedRecordInstances,
+  readAppliedRecords,
+  removeAppliedRecordInstances,
+  removeAppliedRecordsByTargets,
+  upsertAppliedRecords,
+  writeAppliedRecords,
+} from '../src/apply-records.js';
 import { applyCart, computeWorkspaceId, planCart } from '../src/cart.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 
@@ -86,6 +94,49 @@ describe('P2: apply records and pinned planning', () => {
       const records = readAppliedRecords(repo);
       assert.equal(records[k1], undefined);
       assert.ok(records[k2]);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('v0.5.24: upsert assigns instanceId, removeAppliedRecordInstances respects instanceId, legacy record gets instanceId', () => {
+    const repo = makeTempRepo();
+    try {
+      const k1 = appliedRecordKey({ sourceSha: 'a'.repeat(40), sourcePath: 'clips/a.mp4', oid: '1'.repeat(64) });
+      const k2 = appliedRecordKey({ sourceSha: 'b'.repeat(40), sourcePath: 'clips/b.mp4', oid: '2'.repeat(64) });
+
+      upsertAppliedRecords(repo, [
+        { key: k1, record: { target: 'clips/a.mp4', oid: '1'.repeat(64), size: 10, appliedAt: '2026-01-01T00:00:00.000Z' } },
+      ]);
+      const firstId = readAppliedRecords(repo)[k1]?.instanceId;
+      assert.ok(firstId && typeof firstId === 'string');
+
+      // Re-upsert assigns a new instanceId
+      upsertAppliedRecords(repo, [
+        { key: k1, record: { target: 'clips/a.mp4', oid: '1'.repeat(64), size: 10, appliedAt: '2026-01-01T00:01:00.000Z' } },
+      ]);
+      const secondId = readAppliedRecords(repo)[k1]?.instanceId;
+      assert.ok(secondId);
+      assert.notEqual(secondId, firstId);
+
+      // Removing old instanceId must NOT delete the new record
+      removeAppliedRecordInstances(repo, [{ key: k1, instanceId: firstId }]);
+      assert.ok(readAppliedRecords(repo)[k1]);
+
+      // Removing matching instanceId DOES delete it
+      removeAppliedRecordInstances(repo, [{ key: k1, instanceId: secondId }]);
+      assert.equal(readAppliedRecords(repo)[k1], undefined);
+
+      // Legacy record without instanceId gets one assigned by ensureAppliedRecordInstances
+      writeAppliedRecords(repo, {
+        [k2]: { target: 'clips/b.mp4', oid: '2'.repeat(64), size: 20, appliedAt: '2026-01-01T00:00:00.000Z' },
+      });
+      assert.equal(readAppliedRecords(repo)[k2]?.instanceId, undefined);
+      const captured = ensureAppliedRecordInstances(repo, [], ['clips/b.mp4']);
+      assert.equal(captured.length, 1);
+      assert.equal(captured[0]!.key, k2);
+      assert.ok(captured[0]!.instanceId);
+      assert.equal(readAppliedRecords(repo)[k2]?.instanceId, captured[0]!.instanceId);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

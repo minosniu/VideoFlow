@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.24
+
+- **Safe retry & journal v2 (Phase 1, R1–R10)**: Replaced legacy ancestry-based replay and `syncWorktree` with journal v2, request key/fingerprint validation (`REQUEST_MISMATCH` 409 / exit 30), atomic `git update-ref --stdin` ref+marker transaction, shared read-only `assessRequest()`, HEAD/branch-guarded sync step runner with pre/post state verification and `started`/`done` persistence, `syncStatus` (`completed` / `needs_review`), and `instanceId`-scoped `applied.json` cleanup. Journal pruning is out of scope.
+- **One-click replace & pairing checks (Phase 2, U1–U8)**: Added `checkReplacePairs()` (`REPLACE_PAIR_INVALID` 409), `baseSize` in `/api/show?compareTo=HEAD`, single `replace` cart entry with conflict detection, `planItems()`/`planDrops()`, `mergeConfirmedReplaces()`, `assetRowActions()`, `filterAssets()`, and `HAS_REPLACE_OR_DROP` apply disable reason.
+- **Release wrap-up (T7)**: Bumped version to `0.5.24`, updated CLI/GUI `syncStatus` and i18n keys.
+
 ## 0.5.23
 
 - **Cart drops & atomic replace (S1)**: Extended `save-plan.ts`, `cart.ts`, `apply-records.ts`, `save.ts`, and `server.ts` to support optional `drops`, mixed add+drop transactional commits, same-path atomic replace (`action: 'replace'`), `skipWorktreeHash` verification, safe `lstat`+`realpath` worktree sync, target-based `applied.json` cleanup, and idempotent replay (including legacy journal compatibility). Pure-drop commits intentionally do not rewrite `.videoflow/sources.json`, so the manifest in `HEAD` may still list a previously added path that was later dropped.

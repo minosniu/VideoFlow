@@ -74,3 +74,6 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 
 - `GET /api/show` includes `textArtifacts` (non-LFS text files under `artifacts/` and `.videoflow/sources.json`).
 - `GET /api/artifact?sha=<fullSha>&path=<p>` serves read-only text artifacts with `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
+
+## v0.5.24
+Keep add-to-cart, apply, and save separate. `vf save --plan` returns `syncStatus` (`completed`|`needs_review`), `REQUEST_MISMATCH` (409/exit 30), and `REPLACE_PAIR_INVALID` (409). See `references/api-walkthrough.md`.

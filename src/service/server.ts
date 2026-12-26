@@ -125,13 +125,15 @@ export function errorToStatus(err: unknown): number {
       err.code === 'TREE_VERIFY_FAILED' ||
       err.code === 'RESULT_UNKNOWN' ||
       err.code === 'REQUEST_ID_USED' ||
+      err.code === 'REQUEST_MISMATCH' ||
       err.code === 'SAVE_FAILED' ||
       err.code === 'SOURCES_PATH_CONFLICT' ||
       err.code === 'DROP_NOT_IN_HEAD' ||
       err.code === 'DROP_NOT_LFS' ||
       err.code === 'DROP_OID_MISMATCH' ||
       err.code === 'DROP_WORKTREE_MODIFIED' ||
-      err.code === 'DROP_ADD_SAME_OID'
+      err.code === 'DROP_ADD_SAME_OID' ||
+      err.code === 'REPLACE_PAIR_INVALID'
     ) {
       return 409;
     }
@@ -523,7 +525,7 @@ export async function startServer(
           if (base.oid === a.oid) {
             return { ...a, diffStatus: 'same' as const };
           }
-          return { ...a, diffStatus: 'modified' as const, baseOid: base.oid };
+          return { ...a, diffStatus: 'modified' as const, baseOid: base.oid, baseSize: base.size };
         });
         sendJson(res, 200, { ...assets, allAssets: diffAssets });
         return;

@@ -214,7 +214,7 @@ describe('Stage 2 GUI modules and i18n', () => {
     );
     assert.deepEqual(
       cartButtonState({ checkedCount: 0, checkedDropCount: 1, hasMissing: false, invalidDropCount: 0, readOnly: false }),
-      { applyDisabled: true, saveDisabled: false },
+      { applyDisabled: true, applyDisabledReason: 'HAS_REPLACE_OR_DROP', saveDisabled: false },
     );
     const html = fs.readFileSync(path.resolve('src/gui/index.html'), 'utf8');
     assert.equal(/id="[^"]*checkout[^"]*"/i.test(html), false);

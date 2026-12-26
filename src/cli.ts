@@ -335,6 +335,9 @@ async function main(): Promise<void> {
       if (result.createdBranch) {
         process.stderr.write(`Created branch ${result.createdBranch}\n`);
       }
+      if (result.syncStatus) {
+        process.stderr.write(`SYNC_STATUS: ${result.syncStatus}\n`);
+      }
       if (result.warning) {
         process.stderr.write(`${result.warning}: ${result.hint ?? ''}\n`);
       }
