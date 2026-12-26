@@ -1076,24 +1076,6 @@
         details.append(aTable);
         wrap.append(details);
       }
-      for (const r of replaces) {
-        const cb = el('input', {
-          type: 'checkbox',
-          checked: r.checked ? 'checked' : undefined,
-          onchange: (e) => { cart.setReplaceChecked(r.path, e.target.checked); renderCart(); },
-        });
-        const meta = el('div', { class: 'cart-meta mono' },
-          `${r.sourceSha.slice(0, 7)} → ${r.headSha.slice(0, 7)} · ${fmtSize(r.oldSize || 0)} → ${fmtSize(r.size)}`,
-        );
-        list.append(el('div', { class: `cart-item${r.invalid ? ' invalid' : ''}` },
-          cb,
-          el('div', { style: 'min-width:0;' },
-            el('div', { class: 'mono', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' }, r.path),
-            meta,
-          ),
-          el('button', { onclick: () => { cart.removeReplace(r.path); renderCart(); } }, '×'),
-        ));
-      }
       refreshAddButtons();
       refreshDropButtons();
     }
