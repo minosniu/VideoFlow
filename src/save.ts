@@ -17,7 +17,7 @@ import { withWriteLock } from './git/lock.js';
 import { assetKindFromPath, headRef, headSha } from './git/snapshots.js';
 import { assertPosixRelativePath } from './paths.js';
 import { checkReceiptsAndBudget, type SaveCheckOptions } from './save-checks.js';
-import { buildSavePlan, type SavePlanResult } from './save-plan.js';
+import { buildSavePlan, checkReplacePairs, type SavePlanResult } from './save-plan.js';
 
 export interface SaveOptions extends SaveCheckOptions {
   message: string;
@@ -1396,7 +1396,11 @@ export async function saveCartPlan(
       };
     }
 
-    // 1. Verify repo state and plan
+      // Check replace pair integrity on client plan before rebuilding
+      const clientPairErrs = checkReplacePairs(opts.plan);
+      if (clientPairErrs.length > 0) {
+        throw new BlockedError('REPLACE_PAIR_INVALID', clientPairErrs);
+      }
     const isBare = gitStdout(['rev-parse', '--is-bare-repository'], { cwd: repoDir, env: opts.env });
     if (isBare === 'true') {
       throw new VideoFlowError('Repository is bare.', EXIT_CODE.VALIDATION, 'BARE_REPO');

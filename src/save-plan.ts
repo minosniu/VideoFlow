@@ -301,6 +301,57 @@ export function validateSaveCommitRequest(body: unknown): SaveCommitRequest {
   };
 }
 
+export function checkReplacePairs(
+  plan: Pick<SavePlanResult, 'items' | 'drops'>,
+  caseInsensitive = false,
+): string[] {
+  const norm = (p: string) => (caseInsensitive ? p.toLowerCase() : p);
+  const errors: string[] = [];
+  const replaceItems = (plan.items ?? []).filter((i) => i.action === 'replace');
+  const dropsWithReplacedBy = (plan.drops ?? []).filter((d) => d.replacedBy !== undefined);
+  const dropsByNormPath = new Map<string, typeof dropsWithReplacedBy>();
+  for (const d of plan.drops ?? []) {
+    const k = norm(d.path);
+    const list = dropsByNormPath.get(k) ?? [];
+    list.push(d);
+    dropsByNormPath.set(k, list);
+  }
+  const replacesByNormPath = new Map<string, typeof replaceItems>();
+  for (const i of replaceItems) {
+    const k = norm(i.target);
+    const list = replacesByNormPath.get(k) ?? [];
+    list.push(i);
+    replacesByNormPath.set(k, list);
+  }
+
+  for (const item of replaceItems) {
+    const k = norm(item.target);
+    const matchingDrops = dropsByNormPath.get(k) ?? [];
+    if (matchingDrops.length !== 1) {
+      errors.push(`REPLACE_PAIR_INVALID: ${item.target} expected 1 drop, found ${matchingDrops.length}`);
+      continue;
+    }
+    const drop = matchingDrops[0]!;
+    if (drop.path !== item.target) {
+      errors.push(`REPLACE_PAIR_INVALID: target ${item.target} != drop.path ${drop.path}`);
+    }
+    const rb = drop.replacedBy;
+    if (!rb || rb.sourceSha !== item.sourceSha || rb.sourcePath !== item.sourcePath || rb.oid !== item.oid) {
+      errors.push(`REPLACE_PAIR_INVALID: replacedBy mismatch for ${item.target}`);
+    }
+  }
+
+  for (const drop of dropsWithReplacedBy) {
+    const k = norm(drop.path);
+    const matchingReplaces = replacesByNormPath.get(k) ?? [];
+    if (matchingReplaces.length !== 1) {
+      errors.push(`REPLACE_PAIR_INVALID: drop ${drop.path} expected 1 replace item, found ${matchingReplaces.length}`);
+    }
+  }
+
+  return errors;
+}
+
 export function computePlanHash(plan: {
   workspaceId: string;
   headRef: string;
