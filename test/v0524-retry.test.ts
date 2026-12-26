@@ -404,4 +404,129 @@ describe('v0.5.24 Phase 1: safe retry (R1-R10)', () => {
       fs.rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it('R4 (beforeAppliedRecordCleanup) & R5 (index ls-files unchanged): crash before cleanup completes cleanly', async () => {
+    const repo = makeTempRepo();
+    try {
+      const base = resolveCommit(repo, 'HEAD');
+      const other = readSnapshotAssets(repo, base).allAssets.find((a) => a.path === 'other.bin')!;
+      const plan = await buildSavePlan(repo, {
+        workspaceId: computeWorkspaceId(repo),
+        items: [],
+        drops: [{ path: 'other.bin', expectedOid: other.oid }],
+      });
+      const planHash = computePlanHash(plan);
+
+      await assert.rejects(
+        () =>
+          saveCartPlan(repo, {
+            requestId: 'r4b-req',
+            message: 'drop',
+            plan,
+            planHash,
+            beforeAppliedRecordCleanup: () => {
+              throw new Error('crash-before-cleanup');
+            },
+          }),
+        /crash-before-cleanup/,
+      );
+
+      const replay = await saveCartPlan(repo, {
+        requestId: 'r4b-req',
+        message: 'drop',
+        plan,
+        planHash,
+      });
+      assert.equal(replay.syncStatus, 'completed');
+      assert.equal(git(repo, ['rev-list', '--count', `${base}..HEAD`]), '1');
+
+      const lsBefore = git(repo, ['ls-files', '-s']);
+      let writes = 0;
+      await saveCartPlan(repo, {
+        requestId: 'r4b-req',
+        message: 'drop',
+        plan,
+        planHash,
+        onSyncWrite: () => {
+          writes++;
+        },
+      });
+      assert.equal(writes, 0);
+      assert.equal(git(repo, ['ls-files', '-s']), lsBefore);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('R9 (afterSyncStepWritten): keeps after-state on retry without rewriting', async () => {
+    const repo = makeTempRepo();
+    try {
+      const base = resolveCommit(repo, 'HEAD');
+      const other = readSnapshotAssets(repo, base).allAssets.find((a) => a.path === 'other.bin')!;
+      const plan = await buildSavePlan(repo, {
+        workspaceId: computeWorkspaceId(repo),
+        items: [],
+        drops: [{ path: 'other.bin', expectedOid: other.oid }],
+      });
+      const planHash = computePlanHash(plan);
+
+      await assert.rejects(
+        () =>
+          saveCartPlan(repo, {
+            requestId: 'r9b-req',
+            message: 'drop',
+            plan,
+            planHash,
+            afterSyncStepWritten: (step) => {
+              if (step.kind === 'file' && step.path === 'other.bin') {
+                throw new Error('crash-after-written');
+              }
+            },
+          }),
+        /crash-after-written/,
+      );
+
+      let writes = 0;
+      const replay = await saveCartPlan(repo, {
+        requestId: 'r9b-req',
+        message: 'drop',
+        plan,
+        planHash,
+        onSyncWrite: (step) => {
+          if (step.kind === 'file') writes++;
+        },
+      });
+      assert.equal(replay.syncStatus, 'completed');
+      assert.equal(writes, 0);
+      assert.equal(fs.existsSync(path.join(repo, 'other.bin')), false);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('R6 (mutated plan field): same requestId + planHash with mutated newBranch throws REQUEST_MISMATCH', async () => {
+    const repo = makeTempRepo();
+    try {
+      const base = resolveCommit(repo, 'HEAD');
+      const other = readSnapshotAssets(repo, base).allAssets.find((a) => a.path === 'other.bin')!;
+      const plan = await buildSavePlan(repo, {
+        workspaceId: computeWorkspaceId(repo),
+        items: [],
+        drops: [{ path: 'other.bin', expectedOid: other.oid }],
+      });
+      const planHash = computePlanHash(plan);
+      await saveCartPlan(repo, { requestId: 'r6b-req', message: 'msg-1', plan, planHash });
+
+      const mutated = { ...plan, newBranch: 'draft/tampered' };
+      await assert.rejects(
+        () => saveCartPlan(repo, { requestId: 'r6b-req', message: 'msg-1', plan: mutated, planHash }),
+        (err: unknown) =>
+          err instanceof VideoFlowError &&
+          err.code === 'REQUEST_MISMATCH' &&
+          err.exitCode === EXIT_CODE.CONFLICT,
+      );
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });

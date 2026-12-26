@@ -127,4 +127,31 @@ describe('v0.5.24 Phase 2: server replace pairing (U3, U4, U6, U7)', () => {
       fs.rmSync(repo, { recursive: true, force: true });
     }
   });
+
+  it('U6 (OBJECT_MISSING): deleting LFS object after preview blocks saveCartPlan', async () => {
+    const { repo, s1, v1Oid, v2Oid } = makeTempRepo();
+    try {
+      const plan = await buildSavePlan(repo, {
+        workspaceId: computeWorkspaceId(repo),
+        items: [{ sourceSha: s1, sourcePath: 'clip.bin', oid: v1Oid }],
+        drops: [{ path: 'clip.bin', expectedOid: v2Oid }],
+      });
+      const objPath = path.join(repo, '.git', 'lfs', 'objects', v1Oid.slice(0, 2), v1Oid.slice(2, 4), v1Oid);
+      assert.ok(fs.existsSync(objPath));
+      fs.unlinkSync(objPath);
+
+      await assert.rejects(
+        () =>
+          saveCartPlan(repo, {
+            requestId: 'u6-miss-req',
+            message: 'replace missing object',
+            plan,
+            planHash: computePlanHash(plan),
+          }),
+        (err: unknown) => err instanceof BlockedError && err.reasonCode === 'OBJECT_MISSING',
+      );
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });
