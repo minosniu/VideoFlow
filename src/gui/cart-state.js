@@ -365,6 +365,36 @@ export function createCartState({ storage, storageKey } = {}) {
       if (removed) persist();
       return removed;
     },
+    resolveConflict(repPath, choice, entry) {
+      if (choice === 'keep') return false;
+      replacesByKey.delete(replaceKey(repPath));
+      for (const [k, d] of dropsByKey.entries()) {
+        if (d.path === repPath) dropsByKey.delete(k);
+      }
+      for (const [k, a] of addsByKey.entries()) {
+        if (a.sourcePath === repPath) addsByKey.delete(k);
+      }
+      if (entry) {
+        replacesByKey.set(replaceKey(entry.path), {
+          op: 'replace',
+          path: entry.path,
+          expectedOid: entry.expectedOid,
+          oldSize: entry.oldSize ?? 0,
+          headSha: entry.headSha,
+          sourceSha: entry.sourceSha,
+          sourcePath: entry.sourcePath ?? entry.path,
+          oid: entry.oid,
+          size: entry.size,
+          kind: entry.kind,
+          checked: entry.checked !== false,
+          invalid: false,
+          invalidReason: null,
+          localAvailable: entry.localAvailable ?? null,
+        });
+      }
+      persist();
+      return true;
+    },
     setReplaceChecked(repPath, checked) {
       const r = replacesByKey.get(replaceKey(repPath));
       if (!r) return false;
