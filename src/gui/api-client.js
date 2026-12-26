@@ -62,6 +62,19 @@ export function getReleasePreview(sha, opts = {}) {
   });
 }
 
+export function createLatestGate() {
+  let latest = 0;
+  return {
+    next() {
+      latest += 1;
+      return latest;
+    },
+    isCurrent(token) {
+      return token === latest;
+    },
+  };
+}
+
 export function getArtifact(sha, relPath, opts = {}) {
   return fetch(
     `/api/artifact?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(relPath)}`,

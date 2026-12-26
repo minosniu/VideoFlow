@@ -76,7 +76,69 @@ export function assetRowActions({
   return { canDrop: false, canAdd: !readOnly, canReplace: false, canCopy: false, label: null };
 }
 
-export function filterAssets(assets, { query = '', kind = 'all', diff = 'all', collapsed = null } = {}) {
+export function buildCompareView(resp, { aSha, bSha } = {}) {
+  const targetAssets = Array.isArray(resp?.allAssets) ? resp.allAssets : [];
+  const onlyInBase = Array.isArray(resp?.onlyInBase) ? resp.onlyInBase : [];
+  const targetInvalid = Array.isArray(resp?.invalid) ? resp.invalid : [];
+  const baseInvalid = Array.isArray(resp?.baseInvalid) ? resp.baseInvalid : [];
+
+  const invalid = [];
+  const invalidPaths = new Set();
+  for (const inv of baseInvalid) {
+    if (!inv || typeof inv.path !== 'string') continue;
+    invalidPaths.add(inv.path);
+    invalid.push({ path: inv.path, side: 'A', sha: aSha ?? null, reason: inv.reason });
+  }
+  for (const inv of targetInvalid) {
+    if (!inv || typeof inv.path !== 'string') continue;
+    invalidPaths.add(inv.path);
+    invalid.push({ path: inv.path, side: 'B', sha: bSha ?? resp?.sha ?? null, reason: inv.reason });
+  }
+
+  const counts = { added: 0, deleted: 0, modified: 0, same: 0 };
+  const rows = [];
+
+  for (const a of targetAssets) {
+    if (!a || typeof a.path !== 'string' || invalidPaths.has(a.path)) continue;
+    const diffStatus = a.diffStatus ?? 'same';
+    const row = {
+      ...a,
+      sha: bSha ?? resp?.sha ?? null,
+      diffStatus,
+      ...(diffStatus === 'modified'
+        ? {
+            base: {
+              sha: aSha ?? null,
+              oid: a.baseOid,
+              size: a.baseSize,
+              localAvailable: a.baseLocalAvailable !== false,
+            },
+          }
+        : {}),
+    };
+    rows.push(row);
+    if (diffStatus === 'only_in_target') counts.added += 1;
+    else if (diffStatus === 'modified') counts.modified += 1;
+    else counts.same += 1;
+  }
+
+  for (const a of onlyInBase) {
+    if (!a || typeof a.path !== 'string' || invalidPaths.has(a.path)) continue;
+    rows.push({
+      ...a,
+      sha: aSha ?? null,
+      diffStatus: 'only_in_base',
+    });
+    counts.deleted += 1;
+  }
+
+  return { rows, invalid, counts };
+}
+
+export function filterAssets(
+  assets,
+  { query = '', kind = 'all', diff = 'all', collapsed = null, showSame = true } = {},
+) {
   const list = Array.isArray(assets) ? assets : [];
   const q = String(query || '').trim().toLowerCase();
   const collapsedSet = collapsed instanceof Set ? collapsed : new Set(Array.isArray(collapsed) ? collapsed : []);
@@ -89,6 +151,7 @@ export function filterAssets(assets, { query = '', kind = 'all', diff = 'all', c
     if (q && !a.path.toLowerCase().includes(q)) continue;
     if (kind && kind !== 'all' && a.kind !== kind) continue;
     if (diff && diff !== 'all' && a.diffStatus !== diff) continue;
+    if (!showSame && diff !== 'same' && a.diffStatus === 'same') continue;
     if (dir) dirs.add(dir);
     if (dir && collapsedSet.has(dir)) continue;
     rows.push(a);
