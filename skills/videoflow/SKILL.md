@@ -77,3 +77,4 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 
 ## v0.5.24
 Keep add-to-cart, apply, and save separate. `vf save --plan` returns `syncStatus` (`completed`|`needs_review`), `REQUEST_MISMATCH` (409/exit 30), and `REPLACE_PAIR_INVALID` (409). See `references/api-walkthrough.md`.
+v0.5.25: /api/show?compareTo adds onlyInBase/baseInvalid.

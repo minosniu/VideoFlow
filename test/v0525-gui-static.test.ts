@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+// @ts-expect-error runtime ESM import of built server module
+import { startServer } from '../../dist/service/server.js';
 // @ts-expect-error runtime ESM import of browser module
 import { t } from '../../src/gui/i18n.js';
 
@@ -22,6 +26,29 @@ describe('v0.5.25 T6: GUI static checks & allowlist', () => {
     const srv = fs.readFileSync(path.join(root, 'src/service/server.ts'), 'utf8');
     assert.ok(srv.includes("'review-grid.js'"));
     assert.ok(srv.includes("'review-playback.js'"));
+  });
+
+  it('server serves GET /gui/review-grid.js and GET /gui/review-playback.js with 200', async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-v0525-gui-'));
+    try {
+      execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: repo, stdio: 'ignore' });
+      fs.writeFileSync(path.join(repo, 'README.md'), 'hi\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: repo, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+      const srv = await startServer(repo, { port: 0 });
+      try {
+        for (const name of ['review-grid.js', 'review-playback.js']) {
+          const res = await fetch(`${srv.url}/gui/${name}`);
+          assert.equal(res.status, 200, `expected 200 for /gui/${name}`);
+        }
+      } finally {
+        await srv.close();
+      }
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it('i18n has grid.* and playback.* keys in both zh-CN and en-US', () => {

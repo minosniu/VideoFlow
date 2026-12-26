@@ -44,3 +44,9 @@ git status -sb && git rev-parse HEAD
 - `POST /api/save` and `GET /api/save/status` include `syncStatus` (`completed` | `needs_review`) and optional `pendingSteps`.
 - New 409 error codes: `REQUEST_MISMATCH` (CLI exit 30) and `REPLACE_PAIR_INVALID`.
 - See `examples/save-plan-replace-v0524.json` for a replace-pair payload, `syncStatus` response, and `REQUEST_MISMATCH` example.
+
+## v0.5.25 API Updates
+
+- `GET /api/show?sha=<B>&compareTo=<A>` now also returns `onlyInBase` (valid assets present only in A, excluding paths invalid in B), `baseInvalid` (A's invalid entries), and `baseLocalAvailable` on `diffStatus: "modified"` items.
+- When `sha === compareTo`, `onlyInBase` is `[]` and `baseInvalid` copies `invalid` using a single tree enumeration.
+- See `examples/show-compare-v0525.json` for an example response.

@@ -58,6 +58,13 @@ By default it starts a local server and prints its URL (you can pass `--port <n>
 3. **Review, apply, or save (Right column):**
    - Each cart item has a checkbox (checked by default) and a missing-object guard before saving.
    - Click **Apply** to copy the selected LFS objects into your working tree (locked, streaming, no-overwrite, with rollback on failure). Applied files are tracked in `<git-dir>/videoflow/applied.json`.
+
+### 4. Grid review (v0.5.25)
+
+Use **Grid review** (up to 4 items: video, audio, or image) to compare shots side by side without modifying your working tree or cart:
+
+- **Review** (in-memory only, read-only): linked play/pause/seek/loop, single audio source, layout switching (`auto` / `cols` / `rows` / `quad`), zoom overlay, and `?diag=grid` sync sampling.
+- **Add to cart** / **Apply** / **Save as new version** remain separate explicit actions; replace targets are always resolved from current `HEAD`.
    - Click **Save (n)** to open the confirmation dialog, review the generated save plan, and commit it with receipt reconciliation.
 
 ### 4. Use the CLI directly (optional)

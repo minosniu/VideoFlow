@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.25
+
+- **Compare API (T1)**: `/api/show?compareTo=` now reads the base snapshot with `readSnapshotAssets` and returns `onlyInBase`, `baseInvalid`, and `baseLocalAvailable` on modified items, keeping swap symmetry and the `GIT_TRACE` budget (`ls-tree` / `check-attr` / `cat-file --batch` ≤ 2 for different SHAs, 1 for same SHA).
+- **GUI compare & H-target safety (T2–T3)**: Added `buildCompareView`, `createLatestGate`, `filterAssets` `showSame`, shared `headTargetActions` and `ensureHeadUnchanged`, and `HEAD_CHANGED` reconciliation in `cart-state.js` so replace entries always target current `HEAD` instead of `a.baseOid`.
+- **Grid review & playback (T4–T6)**: Added pure `review-grid.js` (capacity 4, atomic `addMany`, layout fallback, zoom, two-step Escape) and `review-playback.js` (linked seek/loop, drift correction, single audio source, buffering/fault epoch guards, `createSyncSampler`), allowlisted in `server.ts`, with overlay UI, `zh-CN`/`en-US` i18n, CSS, and `probeMedia` in `api-client.js`.
+- **Fixture & wrap-up (T7)**: Added `scripts/dev/make-grid-fixture.sh`, `examples/show-compare-v0525.json`, updated docs/skill references, and bumped version to `0.5.25`.
+
 ## 0.5.24
 
 - **Safe retry & journal v2 (Phase 1, R1–R10)**: Replaced legacy ancestry-based replay and `syncWorktree` with journal v2, request key/fingerprint validation (`REQUEST_MISMATCH` 409 / exit 30), atomic `git update-ref --stdin` ref+marker transaction, shared read-only `assessRequest()`, HEAD/branch-guarded sync step runner with pre/post state verification and `started`/`done` persistence, `syncStatus` (`completed` / `needs_review`), and `instanceId`-scoped `applied.json` cleanup. Journal pruning is out of scope.
