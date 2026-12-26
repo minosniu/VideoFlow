@@ -3,5 +3,5 @@ dist/
 dist-test/
 *.tsbuildinfo
 /projects/
-/docs/proposals/
+/docs/proposals/**/.DS_Store
 artifacts/
