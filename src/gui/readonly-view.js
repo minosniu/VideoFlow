@@ -38,14 +38,14 @@ export function cartButtonState({
   if (saveDisabledReason !== undefined) {
     return {
       applyDisabled,
-      ...(applyDisabledReason ? { applyDisabledReason } : {}),
+      ...(applyDisabledReason === 'HAS_REPLACE_OR_DROP' ? { applyDisabledReason } : {}),
       saveDisabled: true,
       saveDisabledReason,
     };
   }
   return {
     applyDisabled,
-    ...(applyDisabledReason ? { applyDisabledReason } : {}),
+    ...(applyDisabledReason === 'HAS_REPLACE_OR_DROP' ? { applyDisabledReason } : {}),
     saveDisabled: false,
   };
 }
