@@ -89,7 +89,7 @@ describe('v0.5.27 core independence', () => {
       const snapRes = await fetch(`${base}/api/snapshots`);
       assert.equal(snapRes.status, 200);
       const snapText = await snapRes.text();
-      assert.equal(/openmontage|multica/i.test(snapText), false);
+      assert.equal(/openmontage|multica/i.test(snapText.replaceAll(dir, '<REPO>')), false);
       const snap = JSON.parse(snapText) as { workspaceId: string };
 
       const show1 = (await (await fetch(`${base}/api/show?sha=${v1Sha}`)).json()) as {

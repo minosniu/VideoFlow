@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 const verifyScript = path.resolve('scripts/release/verify-skill-bundle.mjs');
 
@@ -12,14 +13,14 @@ function verifyBundleDir(dir: string) {
 }
 
 describe('skill bundle verification (v0.5.27)', () => {
-  it('verifies .skill archive from HEAD, npm pack --ignore-scripts tgz, and installed vf skill path', () => {
+  it('verifies .skill archive from HEAD, npm pack --ignore-scripts tgz, and installed vf skill path', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-bundle-check-'));
     try {
-      // 1. packSkill({ ref: 'HEAD' }) via CLI
-      const skillOut = path.join(tmp, 'videoflow.skill');
-      execFileSync(process.execPath, [path.resolve('scripts/release/pack-skill.mjs'), '--ref', 'HEAD', '--out', skillOut], {
-        stdio: 'pipe',
-      });
+      // 1. packSkill({ ref: 'HEAD' })
+      const mod = (await import(pathToFileURL(path.resolve('scripts/release/pack-skill.mjs')).href)) as {
+        packSkill: (opts: { ref: string; outDir: string }) => { archivePath: string };
+      };
+      const { archivePath: skillOut } = mod.packSkill({ ref: 'HEAD', outDir: tmp });
       const skillUnzip = path.join(tmp, 'skill-unzip');
       fs.mkdirSync(skillUnzip, { recursive: true });
       execFileSync('unzip', ['-q', skillOut, '-d', skillUnzip], { stdio: 'pipe' });
