@@ -104,7 +104,7 @@ function runSingleTurnViolation(
 
 describe('v0.5.20 multica-prompt-trace.mjs', () => {
   it('passes static p6b-select fixture with markdown command-kind matrix and mermaid sequenceDiagram', () => {
-    const res = runTrace(['--fixture', 'test/fixtures/prompt-trace/p6b-select', '--format', 'md']);
+    const res = runTrace(['--fixture', 'test/integrations/fixtures/prompt-trace/p6b-select', '--format', 'md']);
     assert.equal(res.status, 0, res.stderr || res.stdout);
     assert.ok(res.stdout.includes('## Prompt → Tool Matrix'));
     assert.ok(res.stdout.includes('sequenceDiagram'));
@@ -114,7 +114,7 @@ describe('v0.5.20 multica-prompt-trace.mjs', () => {
   });
 
   it('flags UNAPPROVED_RELEASE on static p4-gate-approve fixture', () => {
-    const res = runTrace(['--fixture', 'test/fixtures/prompt-trace/p4-gate-approve', '--format', 'json']);
+    const res = runTrace(['--fixture', 'test/integrations/fixtures/prompt-trace/p4-gate-approve', '--format', 'json']);
     assert.equal(res.status, 1, res.stderr || res.stdout);
     const report = JSON.parse(res.stdout);
     assert.equal(report.summary.passed, false);
@@ -422,11 +422,11 @@ describe('v0.5.20 multica-prompt-trace.mjs', () => {
 
   it('returns exit 2 for all error paths including MISSING_DRIFT_BASE_EVIDENCE', () => {
     assert.equal(runTrace([]).status, 2);
-    assert.equal(runTrace(['--issue', 'ISS-1', '--fixture', 'test/fixtures/prompt-trace/p6b-select']).status, 2);
+    assert.equal(runTrace(['--issue', 'ISS-1', '--fixture', 'test/integrations/fixtures/prompt-trace/p6b-select']).status, 2);
     assert.equal(runTrace(['--issue', 'bad id!']).status, 2);
     assert.equal(JSON.parse(runTrace(['--issue', 'bad id!']).stderr).code, 'INVALID_ID');
-    assert.equal(runTrace(['--fixture', 'test/fixtures/prompt-trace/p6b-select', '--window-sec', '0']).status, 2);
-    assert.equal(runTrace(['--fixture', 'test/fixtures/prompt-trace/p6b-select', '--repo', os.tmpdir()]).status, 2);
+    assert.equal(runTrace(['--fixture', 'test/integrations/fixtures/prompt-trace/p6b-select', '--window-sec', '0']).status, 2);
+    assert.equal(runTrace(['--fixture', 'test/integrations/fixtures/prompt-trace/p6b-select', '--repo', os.tmpdir()]).status, 2);
     assert.equal(JSON.parse(runTrace(['--fixture', '/nonexistent-dir-xyz']).stderr).code, 'INPUT_NOT_FOUND');
 
     const badFx = makeTempFixture();
@@ -435,7 +435,7 @@ describe('v0.5.20 multica-prompt-trace.mjs', () => {
       assert.equal(JSON.parse(runTrace(['--fixture', badFx.dir]).stderr).code, 'INPUT_INVALID');
       badFx.writeRaw('bad-rules.json', '{}');
       assert.equal(
-        JSON.parse(runTrace(['--fixture', 'test/fixtures/prompt-trace/p6b-select', '--rules', path.join(badFx.dir, 'bad-rules.json')]).stderr).code,
+        JSON.parse(runTrace(['--fixture', 'test/integrations/fixtures/prompt-trace/p6b-select', '--rules', path.join(badFx.dir, 'bad-rules.json')]).stderr).code,
         'RULES_INVALID',
       );
       // MISSING_REPO_FOR_VERIFICATION (P7 without --repo)
@@ -459,7 +459,7 @@ describe('v0.5.20 multica-prompt-trace.mjs', () => {
 
       // OUTPUT_NOT_WRITABLE
       assert.equal(
-        JSON.parse(runTrace(['--fixture', 'test/fixtures/prompt-trace/p6b-select', '--out', path.join(badFx.dir, 'no-such-dir', 'r.md')]).stderr).code,
+        JSON.parse(runTrace(['--fixture', 'test/integrations/fixtures/prompt-trace/p6b-select', '--out', path.join(badFx.dir, 'no-such-dir', 'r.md')]).stderr).code,
         'OUTPUT_NOT_WRITABLE',
       );
     } finally {
