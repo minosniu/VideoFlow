@@ -203,5 +203,3 @@ export function toggleLabelKey(cells) {
   const anyPlaying = (cells || []).some((c) => c && c.status === 'playing');
   return anyPlaying ? 'grid.pauseAll' : 'grid.playAll';
 }
-
-export { isInHoverBridge, placePopover } from './preview-state.js';
