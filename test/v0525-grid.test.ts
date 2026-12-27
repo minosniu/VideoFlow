@@ -142,7 +142,12 @@ describe('v0.5.25 inline grid playback', () => {
     assert.ok(html.includes("video.setAttribute('muted', '')"), 'missing muted attribute on grid video');
     assert.ok(html.includes("video.setAttribute('playsinline', '')"), 'missing playsinline attribute on grid video');
 
-    const mediaMatches = html.match(/\/api\/media\?sha=/g) || [];
+    const guiDir = path.join(ROOT, 'src', 'gui');
+    const guiFiles = fs.readdirSync(guiDir).filter((f) => f.endsWith('.js') || f.endsWith('.html'));
+    const mediaMatches = guiFiles.flatMap((f) => {
+      const content = fs.readFileSync(path.join(guiDir, f), 'utf8');
+      return content.match(/\/api\/media\?sha=/g) || [];
+    });
     assert.equal(mediaMatches.length, 1, 'expected exactly one /api/media?sha= builder');
 
     const selectCommitMatch = html.match(/function selectCommit\([^)]*\)\s*\{[\s\S]*?\n    \}/);
@@ -187,6 +192,12 @@ describe('v0.5.25 inline grid playback', () => {
       assert.match(res.headers.get('content-type') ?? '', /javascript/);
       const body = await res.text();
       assert.ok(body.includes('createGridState'));
+
+      const resCmp = await fetch(`${srv.url}/gui/compare-state.js`);
+      assert.equal(resCmp.status, 200);
+      assert.match(resCmp.headers.get('content-type') ?? '', /javascript/);
+      const bodyCmp = await resCmp.text();
+      assert.ok(bodyCmp.includes('buildComparePair'));
     } finally {
       await srv.close();
       fs.rmSync(tmpRepo, { recursive: true, force: true });

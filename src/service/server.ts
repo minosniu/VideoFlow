@@ -81,6 +81,7 @@ const GUI_JS_ALLOWLIST = new Set([
   'readonly-view.js',
   'artifact-viewer.js',
   'grid-state.js',
+  'compare-state.js',
 ]);
 const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 

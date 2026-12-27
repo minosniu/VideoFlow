@@ -317,10 +317,6 @@
 
     const $ = (id) => document.getElementById(id);
 
-    function mediaUrl(sha, path, oid) {
-      return `/api/media?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}&oid=${encodeURIComponent(oid)}`;
-    }
-
     function updateGridToolbar() {
       const btn = $('grid-toggle');
       if (!btn) return;
@@ -427,7 +423,7 @@
       video.setAttribute('playsinline', '');
       video.setAttribute('controls', '');
       video.setAttribute('preload', 'auto');
-      video.src = mediaUrl(item.sha, item.path, item.oid);
+      video.src = api.mediaUrl(item.sha, item.path, item.oid);
 
       const head = el('div', { class: 'grid-cell-head' },
         el('div', { class: 'grid-cell-meta' },
