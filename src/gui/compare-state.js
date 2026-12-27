@@ -151,3 +151,10 @@ export function createHeadTracker() {
     },
   };
 }
+
+export function hasHeadChanged(listCtx, headSha) {
+  if (!listCtx) return false;
+  const expected = listCtx.headSha || null;
+  const actual = headSha || null;
+  return actual !== expected;
+}

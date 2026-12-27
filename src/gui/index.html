@@ -198,6 +198,7 @@
       compareButtonState,
       createCompareController,
       createHeadTracker,
+      hasHeadChanged,
     } from '/gui/compare-state.js';
 
     const artifactViewer = createArtifactViewerState();
@@ -401,15 +402,11 @@
     }
 
     function handleAcceptedHead(headSha) {
-      if (!state.listCtx) return;
-      const expected = state.listCtx.headSha || null;
-      const actual = headSha || null;
-      if (actual !== expected) {
-        cancelCompare(false);
-        clearCompareMarks();
-        state.compareBlocked = true;
-        setCompareStatus(t('grid.compareHeadChanged'), false);
-      }
+      if (!hasHeadChanged(state.listCtx, headSha)) return;
+      cancelCompare(false);
+      clearCompareMarks();
+      state.compareBlocked = true;
+      setCompareStatus(t('grid.compareHeadChanged'), false);
     }
 
     function renderGridLabels() {
@@ -1749,8 +1746,15 @@
         return;
       }
       state.currentAssetsData = data;
-      state.listCtx = { seq, sha: data.sha || sha, headSha: compareTo || null };
-      state.compareBlocked = false;
+      state.listCtx = {
+        seq,
+        sha: data.sha || sha,
+        headSha: state.headSha || null,
+        compareTo: compareTo || null,
+      };
+      if (compareTo && state.headSha && compareTo === state.headSha) {
+        state.compareBlocked = false;
+      }
       headTracker.markListLoaded();
       if (state.headSha && sha === state.headSha) {
         cart.reconcileDropsWithHead(sha, data.allAssets || []);

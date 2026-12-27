@@ -147,4 +147,20 @@ describe('v0.5.26 compare state & poller ordering (A3)', () => {
     await poller.tick();
     assert.deepEqual(seen, [{ headSha: SHA_H, accepted: true }]);
   });
+
+  it('hasHeadChanged does not false-trigger on HEAD view with same headSha (F1/F4)', async () => {
+    const { hasHeadChanged } = await import(compareStateUrl);
+    // No list loaded yet
+    assert.equal(hasHeadChanged(null, SHA_H), false);
+    // HEAD view: listCtx.headSha stores the page HEAD (not compareTo=null)
+    const headListCtx = { seq: 1, sha: SHA_H, headSha: SHA_H, compareTo: null };
+    assert.equal(hasHeadChanged(headListCtx, SHA_H), false);
+    // HEAD actually moved while viewing HEAD
+    assert.equal(hasHeadChanged(headListCtx, SHA_S), true);
+    // Non-HEAD view with matching HEAD
+    const histListCtx = { seq: 2, sha: SHA_S, headSha: SHA_H, compareTo: SHA_H };
+    assert.equal(hasHeadChanged(histListCtx, SHA_H), false);
+    // Non-HEAD view when HEAD disappears (null)
+    assert.equal(hasHeadChanged(histListCtx, null), true);
+  });
 });
