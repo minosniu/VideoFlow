@@ -360,6 +360,12 @@ export async function startServer(
         return;
       }
 
+      if (method === 'GET' && pathname === '/favicon.ico') {
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
       if (method === 'GET' && pathname.startsWith('/gui/')) {
         const file = pathname.slice('/gui/'.length);
         if (GUI_JS_ALLOWLIST.has(file)) {
