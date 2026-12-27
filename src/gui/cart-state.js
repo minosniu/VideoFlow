@@ -518,10 +518,17 @@ export function createCartState({ storage, storageKey } = {}) {
       }
       return updated;
     },
+    pendingSourceShas() {
+      const shas = new Set();
+      for (const entry of [...addsByKey.values(), ...replacesByKey.values()]) {
+        if (entry.localAvailable === null) shas.add(entry.sourceSha);
+      }
+      return [...shas];
+    },
     pendingCount() {
       let n = 0;
-      for (const i of addsByKey.values()) {
-        if (i.localAvailable === null) n += 1;
+      for (const entry of [...addsByKey.values(), ...replacesByKey.values()]) {
+        if (entry.localAvailable === null) n += 1;
       }
       return n;
     },
