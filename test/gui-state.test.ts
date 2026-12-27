@@ -302,6 +302,80 @@ describe('P1: pure UI state modules and asset kind', () => {
     assert.equal(cart4.count(), 1);
   });
 
+  it('v0.5.26 R4: pendingCount and applyAvailability cover both add and replace items', async () => {
+    const { createCartState } = await loadGui('cart-state.js');
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+    };
+    const sha1 = 'a'.repeat(40);
+    const sha2 = 'b'.repeat(40);
+    const oid1 = '1'.repeat(64);
+    const oid2 = '2'.repeat(64);
+    const oidTarget = '3'.repeat(64);
+
+    // 1 add + 1 replace sharing the same sourceSha: pending goes from 2 to 0 in one applyAvailability call
+    const cart = createCartState({ storage });
+    cart.hydrate('vf_cart_v1:r4-shared');
+    assert.equal(cart.add({
+      sourceSha: sha1,
+      sourcePath: 'clips/add.mp4',
+      oid: oid1,
+      size: 100,
+      kind: 'video',
+      localAvailable: true,
+    }), true);
+    assert.equal(cart.addReplace({
+      path: 'clips/target.mp4',
+      headSha: sha2,
+      sourceSha: sha1,
+      sourcePath: 'clips/rep.mp4',
+      oid: oid2,
+      size: 200,
+      kind: 'video',
+      expectedOid: oidTarget,
+      localAvailable: true,
+    }).ok, true);
+
+    const hydrated = createCartState({ storage });
+    hydrated.hydrate('vf_cart_v1:r4-shared');
+    assert.equal(hydrated.pendingCount(), 2);
+    assert.equal(hydrated.items()[0].localAvailable, null);
+    assert.equal(hydrated.replaces()[0].localAvailable, null);
+
+    const updated = hydrated.applyAvailability(sha1, [
+      { path: 'clips/add.mp4', oid: oid1, localAvailable: true },
+      { path: 'clips/rep.mp4', oid: oid2, localAvailable: false },
+    ]);
+    assert.equal(updated, 2);
+    assert.equal(hydrated.pendingCount(), 0);
+    assert.equal(hydrated.items()[0].localAvailable, true);
+    assert.equal(hydrated.replaces()[0].localAvailable, false);
+
+    // replace-only cart: pendingCount is 1, request failure clears pending to 0 and marks unavailable
+    const repOnly = createCartState({ storage });
+    repOnly.hydrate('vf_cart_v1:r4-rep-only');
+    assert.equal(repOnly.addReplace({
+      path: 'clips/target2.mp4',
+      headSha: sha1,
+      sourceSha: sha2,
+      sourcePath: 'clips/only.mp4',
+      oid: oid2,
+      size: 300,
+      kind: 'video',
+      expectedOid: oidTarget,
+      localAvailable: true,
+    }).ok, true);
+
+    const repOnlyHydrated = createCartState({ storage });
+    repOnlyHydrated.hydrate('vf_cart_v1:r4-rep-only');
+    assert.equal(repOnlyHydrated.pendingCount(), 1);
+    assert.equal(repOnlyHydrated.applyAvailability(sha2, []), 1);
+    assert.equal(repOnlyHydrated.pendingCount(), 0);
+    assert.equal(repOnlyHydrated.replaces()[0].localAvailable, false);
+  });
+
   it('v0.5.21 S3: preview-state hover/pinned modes and pin()', async () => {
     const { createPreviewState } = await loadGui('preview-state.js');
     const preview = createPreviewState();

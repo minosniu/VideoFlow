@@ -523,6 +523,9 @@ export function createCartState({ storage, storageKey } = {}) {
       for (const i of addsByKey.values()) {
         if (i.localAvailable === null) n += 1;
       }
+      for (const r of replacesByKey.values()) {
+        if (r.localAvailable === null) n += 1;
+      }
       return n;
     },
     items() {
