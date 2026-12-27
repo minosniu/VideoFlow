@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.27
+
+- **Core independence & workflow decoupling (T1–T7)**: Moved OpenMontage and Multica integration docs to `skills/videoflow/integrations/` with redirect stubs in `references/`; rewrote `SKILL.md` as a tool-neutral single entry with a task → document routing table; split `skill-docs` tests into core and integration suites and moved `cold-start-rehearsal`, `prompt-trace`, and its fixtures under `test/integrations/`; added `test:core`, `test:integration`, and `test/test-groups.test.ts`; added `scripts/release/verify-skill-bundle.mjs`, `test/skill-bundle.test.ts`, and `test/v0527-core-independence.test.ts`; added `footage/notes.txt` to forbidden artifact paths and `.skill` bundle verification in `.github/workflows/release.yml`; updated README, guides, and bumped version to `0.5.27`.
+
 ## 0.5.25
 
 - **Inline grid playback (T1–T5)**: Added pure state/geometry module `src/gui/grid-state.js` (`createGridState`, `gridLayout`, `shouldAutoplayNew`, `toggleLabelKey`, `placePopover`, `isInHoverBridge`), single `mediaUrl()` helper, measured popover placement with flip-above near viewport bottom, hover bridge protection, `#pop-grid-add` button bound to `(sha, path, oid)` (disabled when local object missing), bottom `#grid-panel` with up to 4 independent muted/playsinline `<video>` players (1×1 / 2×1 / 2×2), toolbar play/pause-all toggle, per-cell error overlay and clean media release on remove/close, zh-CN/en-US i18n keys, and unit/static tests in `test/v0525-grid.test.ts`.

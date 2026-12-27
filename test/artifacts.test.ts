@@ -201,6 +201,7 @@ test('GET /api/artifact full error matrix, headers, readOnly, and auth', async (
     const forbiddenPaths = [
       'README.md',
       'docs/a.md',
+      'footage/notes.txt',
       '.multica/environments.toml',
       'artifacts/.env',
       'artifacts/x.pem',
