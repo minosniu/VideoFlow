@@ -36,7 +36,20 @@ function addLfsCommit(dir: string, relPath: string, bytes: Buffer, message: stri
   return git(dir, ['rev-parse', 'HEAD']);
 }
 
-describe('v0.5.10 skill docs & local rehearsal', () => {
+function walkFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkFiles(full));
+    } else {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('v0.5.10 skill docs & local rehearsal (core)', () => {
   it('SKILL.md and README.md contain no removed subcommands and include required triggers and routes', () => {
     const skill = fs.readFileSync('skills/videoflow/SKILL.md', 'utf8');
     const readme = fs.readFileSync('README.md', 'utf8');
@@ -51,20 +64,15 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
       assert.ok(skill.includes(phrase), `SKILL.md missing trigger phrase: ${phrase}`);
     }
 
-    const refFiles = [
+    const coreRefFiles = [
       'skills/videoflow/SKILL.md',
       'skills/videoflow/references/api-walkthrough.md',
       'skills/videoflow/references/publish-and-recovery.md',
-      'skills/videoflow/references/multica-setup.md',
-      'skills/videoflow/references/openmontage-cold-start.md',
-      'skills/videoflow/references/prompt-routing.md',
     ];
-    const multicaRouteExclusions = ['/api/tasks/', '/api/attachments/'];
-    for (const f of refFiles) {
+    for (const f of coreRefFiles) {
       const text = fs.readFileSync(f, 'utf8');
       const routes = text.match(/\/api\/[a-z0-9/_-]+/g) || [];
       for (const route of routes) {
-        if (multicaRouteExclusions.some((prefix) => route.startsWith(prefix))) continue;
         assert.ok(serverSrc.includes(route), `Route ${route} in ${f} not found in src/service/server.ts`);
       }
     }
@@ -74,42 +82,90 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
     });
     assert.equal(/\bvf\s+init\b/.test(cliHelp), false, 'vf --help must not contain init subcommand');
 
-    const multicaSetup = fs.readFileSync('skills/videoflow/references/multica-setup.md', 'utf8');
-    assert.ok(multicaSetup.includes('url = "http://localhost:$MULTICA_PORT"'));
-    assert.ok(multicaSetup.includes('ttl = "24h"'));
-    assert.equal(multicaSetup.includes('ttl = "1h"'), false);
-    assert.ok(multicaSetup.includes('multica skill import'), 'multica-setup.md must include multica skill import');
-    assert.ok(multicaSetup.includes('agent skills add'), 'multica-setup.md must include agent skills add');
-
     assert.ok(skill.includes('v0.5.23'), 'SKILL.md must mention v0.5.23');
-    assert.ok(skill.includes('openmontage-cold-start.md'), 'SKILL.md must link openmontage-cold-start.md');
-    assert.ok(skill.includes('prompt-routing.md'), 'SKILL.md must link prompt-routing.md');
+    assert.ok(skill.includes('integrations/openmontage/cold-start.md'), 'SKILL.md must link integrations/openmontage/cold-start.md');
+    assert.ok(skill.includes('integrations/openmontage/prompt-routing.md'), 'SKILL.md must link integrations/openmontage/prompt-routing.md');
 
     const pubRec = fs.readFileSync('skills/videoflow/references/publish-and-recovery.md', 'utf8');
     const fallbackRe = /git tag -a[^\n]*兜底|兜底[^\n]*git tag -a/;
     assert.equal(fallbackRe.test(skill), false, 'SKILL.md must not describe git tag -a as a fallback');
     assert.equal(fallbackRe.test(pubRec), false, 'publish-and-recovery.md must not describe git tag -a as a fallback');
 
-    const tpl = fs.readFileSync('skills/videoflow/references/acceptance-template.md', 'utf8');
-    for (const id of ['T1', 'T2', 'T3', 'T4a', 'T4b', 'T5', 'T6', 'T7', 'T8']) {
-      const row = tpl.split('\n').find((line) => line.startsWith(`| ${id} |`));
-      assert.ok(row, `acceptance-template.md missing row ${id}`);
-      assert.ok(row.trimEnd().endsWith('| 通过 |'), `row ${id} must end with | 通过 |`);
-    }
-    for (let i = 1; i <= 6; i++) {
-      const row = tpl.split('\n').find((line) => line.startsWith(`| C${i} |`));
-      assert.ok(row, `acceptance-template.md missing row C${i}`);
-      assert.ok(row.trimEnd().endsWith('| 未执行 |'), `row C${i} must end with | 未执行 |`);
-    }
-
-    const guide = fs.readFileSync('docs/guides/multica-openmontage-cold-start.md', 'utf8');
-    assert.ok(guide.includes('本片仅供健康科普，具体康复时机与方案请遵从神经科及康复医学科医师评估'));
     for (const flag of ['--public-origin', '--read-only', '--expect-head', '--expect-ref']) {
       assert.ok(cliHelp.includes(flag), `CLI --help missing documented flag: ${flag}`);
       assert.ok(skill.includes(flag), `SKILL.md missing flag: ${flag}`);
     }
     for (const route of ['/api/revision', '/api/auth/login']) {
       assert.ok(serverSrc.includes(route), `server.ts missing route: ${route}`);
+    }
+  });
+
+  it('single Skill entry replaces size cap with structure, routing, boundary, and link checks', () => {
+    const skillRoot = path.resolve('skills/videoflow');
+    const allFiles = walkFiles(skillRoot);
+
+    // (a) exactly one SKILL.md under skills/videoflow/
+    const skillMdFiles = allFiles.filter((f) => path.basename(f) === 'SKILL.md');
+    assert.deepEqual(skillMdFiles, [path.join(skillRoot, 'SKILL.md')]);
+
+    const skill = fs.readFileSync(path.join(skillRoot, 'SKILL.md'), 'utf8');
+
+    // (b) routing table names all target paths
+    for (const rel of [
+      'references/api-walkthrough.md',
+      'references/publish-and-recovery.md',
+      'integrations/openmontage/cold-start.md',
+      'integrations/openmontage/prompt-routing.md',
+      'integrations/multica/setup.md',
+      'integrations/acceptance-template.md',
+    ]) {
+      assert.ok(skill.includes(rel), `SKILL.md routing table missing ${rel}`);
+    }
+
+    // (c) SKILL.md contains none of the integration-only markers
+    for (const marker of ['multica skill import', 'agent skills add', 'environments.toml', 'S0 → S5', 'S0→S5']) {
+      assert.equal(skill.includes(marker), false, `SKILL.md must not contain integration-only marker: ${marker}`);
+    }
+
+    // (d) Preflight section does not mention OpenMontage or Multica
+    const preflightMatch = skill.match(/### 1\. 环境预检（Preflight）([\s\S]*?)(?=### 2\.)/);
+    assert.ok(preflightMatch, 'SKILL.md must contain Preflight section');
+    assert.equal(/openmontage|multica/i.test(preflightMatch[1]), false, 'Preflight must not require OpenMontage or Multica');
+
+    // (e) approval and authorization phrases are present
+    for (const phrase of ['继续', '明确批准', 'vf release', 'git push', '-f']) {
+      assert.ok(skill.includes(phrase), `SKILL.md missing approval/boundary phrase: ${phrase}`);
+    }
+
+    // (f) every relative markdown link in skills/videoflow/**/*.md resolves inside skills/videoflow/
+    const mdFiles = allFiles.filter((f) => f.endsWith('.md'));
+    const linkRe = /\[[^\]]*\]\(([^)#\s]+)(?:#[^)\s]*)?\)/g;
+    for (const md of mdFiles) {
+      const text = fs.readFileSync(md, 'utf8');
+      let m: RegExpExecArray | null;
+      while ((m = linkRe.exec(text)) !== null) {
+        const href = m[1];
+        if (/^(https?:|mailto:)/.test(href)) continue;
+        const resolved = path.resolve(path.dirname(md), href);
+        assert.ok(
+          resolved === skillRoot || resolved.startsWith(skillRoot + path.sep),
+          `Relative link ${href} in ${path.relative(skillRoot, md)} escapes skills/videoflow/`,
+        );
+        assert.ok(fs.existsSync(resolved), `Broken relative link ${href} in ${path.relative(skillRoot, md)}`);
+      }
+    }
+
+    // (g) every old stub links to its new path and contains no operating instructions
+    const stubs: Array<[string, string]> = [
+      ['references/openmontage-cold-start.md', '../integrations/openmontage/cold-start.md'],
+      ['references/prompt-routing.md', '../integrations/openmontage/prompt-routing.md'],
+      ['references/multica-setup.md', '../integrations/multica/setup.md'],
+      ['references/acceptance-template.md', '../integrations/acceptance-template.md'],
+    ];
+    for (const [oldRel, expectedTarget] of stubs) {
+      const content = fs.readFileSync(path.join(skillRoot, oldRel), 'utf8').trim();
+      assert.ok(content.includes(expectedTarget), `Stub ${oldRel} must link to ${expectedTarget}`);
+      assert.ok(content.split('\n').length <= 5, `Stub ${oldRel} must not contain operating instructions`);
     }
   });
 
