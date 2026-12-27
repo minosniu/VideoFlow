@@ -1,6 +1,6 @@
 # VideoFlow Release Process
 
-Maintainer runbook for publishing `videoflow` to npm and attaching release artifacts (`.tgz`, `.skill`, `SHA256SUMS`) to GitHub Releases.
+Maintainer runbook for publishing `videoflow` to npm and attaching release artifacts (`.tgz`, `.skill`, `install.sh`, `install.ps1`, `SHA256SUMS`) to GitHub Releases.
 
 ## Prerequisites
 
@@ -26,4 +26,4 @@ Maintainer runbook for publishing `videoflow` to npm and attaching release artif
 4. **Merge and publish final release**
    - Merge the PR into `main`.
    - Tag `vX.Y.Z` on `main` and push the tag.
-   - Confirm GitHub Release lists `videoflow-X.Y.Z.tgz`, `videoflow-skill-vX.Y.Z.skill`, and `SHA256SUMS`, and npm `latest` points to `X.Y.Z`.
+   - Confirm GitHub Release lists `videoflow-X.Y.Z.tgz`, `videoflow-skill-vX.Y.Z.skill`, `install.sh`, `install.ps1`, and `SHA256SUMS`, and npm `latest` points to `X.Y.Z`.

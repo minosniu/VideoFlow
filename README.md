@@ -6,15 +6,37 @@ VideoFlow lets you browse your video project's Git history as a continuous commi
 
 ## Requirements
 
-- **Node.js ≥ 22.13.0**
 - **Git ≥ 2.40** (required for `git check-attr --source=<sha>`)
 - **Git LFS**
+- **Node.js ≥ 22.13.0** (optional when using the one-line installer — if missing or older, the installer automatically provisions a portable Node.js 22 runtime under `~/.videoflow/runtime`)
 
 ## Quickstart
 
 ### 1. Install the `vf` CLI
 
-**From npm (recommended):**
+**One-line installer (recommended):**
+
+macOS / Linux:
+
+```bash
+curl -fsSL https://github.com/minosniu/VideoFlow/releases/latest/download/install.sh | sh
+vf --version
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/minosniu/VideoFlow/releases/latest/download/install.ps1 | iex
+vf --version
+```
+
+> **Options:**
+> - Pin a version: `curl -fsSL https://github.com/minosniu/VideoFlow/releases/latest/download/install.sh | sh -s -- --version v0.5.27` (or `VF_VERSION=v0.5.27`)
+> - Skip modifying shell profile: pass `--no-modify-path` (Windows: `-NoModifyPath`)
+> - Uninstall: `curl -fsSL https://github.com/minosniu/VideoFlow/releases/latest/download/install.sh | sh -s -- --uninstall` (Windows: `& ([scriptblock]::Create((irm https://github.com/minosniu/VideoFlow/releases/latest/download/install.ps1))) -Uninstall`)
+> - Re-running the installer upgrades `vf` atomically without touching existing versions.
+
+**From npm:**
 
 ```bash
 npm i -g videoflow
@@ -24,7 +46,7 @@ vf --version
 **From GitHub Release tarball:**
 
 ```bash
-npm i -g https://github.com/minosniu/VideoFlow/releases/download/v0.5.25/videoflow-0.5.25.tgz
+npm i -g https://github.com/minosniu/VideoFlow/releases/download/v0.5.27/videoflow-0.5.27.tgz
 vf --version
 ```
 
