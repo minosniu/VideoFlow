@@ -129,8 +129,9 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
 
     // (d) Preflight section does not mention OpenMontage or Multica
     const preflightMatch = skill.match(/### 1\. 环境预检（Preflight）([\s\S]*?)(?=### 2\.)/);
-    assert.ok(preflightMatch, 'SKILL.md must contain Preflight section');
-    assert.equal(/openmontage|multica/i.test(preflightMatch[1]), false, 'Preflight must not require OpenMontage or Multica');
+    const preflightBody = preflightMatch?.[1] ?? '';
+    assert.ok(preflightBody.length > 0, 'SKILL.md must contain Preflight section');
+    assert.equal(/openmontage|multica/i.test(preflightBody), false, 'Preflight must not require OpenMontage or Multica');
 
     // (e) approval and authorization phrases are present
     for (const phrase of ['继续', '明确批准', 'vf release', 'git push', '-f']) {
@@ -145,7 +146,7 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
       let m: RegExpExecArray | null;
       while ((m = linkRe.exec(text)) !== null) {
         const href = m[1];
-        if (/^(https?:|mailto:)/.test(href)) continue;
+        if (!href || /^(https?:|mailto:)/.test(href)) continue;
         const resolved = path.resolve(path.dirname(md), href);
         assert.ok(
           resolved === skillRoot || resolved.startsWith(skillRoot + path.sep),
