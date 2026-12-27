@@ -7,7 +7,7 @@
 - 工作区模式：`local_directory` + `in_place`
 - 工具链：`node >= 22.13.0`、`git`、`git-lfs`、`ffmpeg`、`ffprobe`、`vf`
 - OpenMontage：`$OPENMONTAGE_DIR` 已配置，使用原生 `$OPENMONTAGE_DIR/schemas/artifacts/*.schema.json` 校验（不在项目仓库创建 `schemas/` 副本）
-- 按 `skills/videoflow/references/multica-setup.md` §2.1 初始化仓库（**不使用 `vf init`**）
+- 按 `skills/videoflow/integrations/multica/setup.md` §2.1 初始化仓库（**不使用 `vf init`**）
 - 科普合规免责声明精确文本：
   > 本片仅供健康科普，具体康复时机与方案请遵从神经科及康复医学科医师评估
 
@@ -38,4 +38,4 @@
 - [ ] 深链接格式为 `<preview-url>/?sha=<fullSha>&filter=all`，无令牌
 - [ ] `K3` 的 `.videoflow/sources.json` 为 `version: 1`，同名冲突已自动改名
 - [ ] `vf releases --repo . --json` 含 `V1 --> V2 --> V3` 与 `V1 -.-> V3`，`diagnostics` 为 `[]`
-- [ ] 真实环境 `C1–C6` 已在 `skills/videoflow/references/acceptance-template.md` 如实填写（未执行的保持 `未执行`）
+- [ ] 真实环境 `C1–C6` 已在 `skills/videoflow/integrations/acceptance-template.md` 如实填写（未执行的保持 `未执行`）

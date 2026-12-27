@@ -10,7 +10,7 @@ Maintainer runbook for publishing `videoflow` to npm and attaching release artif
 ## Steps
 
 1. **Bump version & update docs**
-   - Update `package.json`, `package-lock.json`, `src/gui/index.html`, `README.md`, `CHANGELOG.md`, `skills/videoflow/SKILL.md`, `skills/videoflow/references/api-walkthrough.md`, `skills/videoflow/references/multica-setup.md`, `test/version.test.ts`, and `test/skill-docs.test.ts`.
+   - Update `package.json`, `package-lock.json`, `src/gui/index.html`, `README.md`, `CHANGELOG.md`, `skills/videoflow/SKILL.md`, `skills/videoflow/references/api-walkthrough.md`, `skills/videoflow/integrations/multica/setup.md`, `test/version.test.ts`, and `test/skill-docs.test.ts`.
    - Open a PR on branch `feat/vX.Y.Z` and wait for CI to pass.
 
 2. **Cut a release candidate (optional / per D3)**

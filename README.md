@@ -150,7 +150,7 @@ git lfs install --local
 # and .multica/environments.toml with url = "http://localhost:$MULTICA_PORT" and ttl = "24h"
 ```
 
-See [skills/videoflow/references/multica-setup.md](skills/videoflow/references/multica-setup.md) (§2.1) for the full template.
+See [skills/videoflow/integrations/multica/setup.md](skills/videoflow/integrations/multica/setup.md) (§2.1) for the full template.
 
 ### 2. Start the VideoFlow GUI via Multica
 
@@ -168,7 +168,13 @@ On an empty repo, `/api/snapshots` returns `200` with `headSha: null`; the GUI s
   bash scripts/acceptance/v0519-cold-start-rehearsal.sh --duration 60 --keep
   ```
   Then open the printed repository path with `vf serve --repo <printed-repo> --port 4173` to inspect `V1 → V2 → V3` and the dashed reuse edge `V1 ⇢ V3`.
-- **Acceptance records:** See [skills/videoflow/references/acceptance-template.md](skills/videoflow/references/acceptance-template.md) for the real-environment acceptance tables (including v0.5.20 `T1–T8` results) and [docs/guides/v0.5.20-acceptance-steps.md](docs/guides/v0.5.20-acceptance-steps.md) for the step-by-step `T1–T8` natural-language acceptance guide (Given-When-Then). v0.5.21 (`docs/specs/v0.5.21.md`) 已于 2026-12-25 验收通过。
+- **Acceptance records:** See [skills/videoflow/integrations/acceptance-template.md](skills/videoflow/integrations/acceptance-template.md) for the real-environment acceptance tables (including v0.5.20 `T1–T8` results) and [docs/guides/v0.5.20-acceptance-steps.md](docs/guides/v0.5.20-acceptance-steps.md) for the step-by-step `T1–T8` natural-language acceptance guide (Given-When-Then). v0.5.21 (`docs/specs/v0.5.21.md`) 已于 2026-12-25 验收通过。
+
+## Development Tests
+
+- `npm run test:core` — Core Git/LFS, security filters, CLI/API, Skill structure/bundle, and independence tests (no OpenMontage or Multica required).
+- `npm run test:integration` — Optional integration docs, prompt routing/tracing, and offline cold-start rehearsal tests.
+- `npm test` — Full test suite (core + integration).
 
 ## Attribution / 署名
 
