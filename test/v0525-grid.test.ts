@@ -141,9 +141,12 @@ describe('v0.5.25 inline grid playback', () => {
     assert.ok(html.includes('id="pop-grid-compare"'), 'missing #pop-grid-compare');
     assert.ok(html.includes('id="compare-status"'), 'missing #compare-status');
     assert.ok(html.includes("from '/gui/grid-state.js'"), 'missing grid-state.js import');
+    assert.ok(html.includes("from '/gui/grid-player.js'"), 'missing grid-player.js import');
     assert.ok(html.includes("from '/gui/compare-state.js'"), 'missing compare-state.js import');
-    assert.ok(html.includes("video.setAttribute('muted', '')"), 'missing muted attribute on grid video');
-    assert.ok(html.includes("video.setAttribute('playsinline', '')"), 'missing playsinline attribute on grid video');
+    assert.ok(html.includes("from '/gui/preview-state.js'"), 'missing preview-state.js import');
+    const gridPlayerSrc = fs.readFileSync(path.join(ROOT, 'src', 'gui', 'grid-player.js'), 'utf8');
+    assert.ok(gridPlayerSrc.includes("video.setAttribute('muted', '')"), 'missing muted attribute on grid video');
+    assert.ok(gridPlayerSrc.includes("video.setAttribute('playsinline', '')"), 'missing playsinline attribute on grid video');
 
     const guiDir = path.join(ROOT, 'src', 'gui');
     const guiFiles = fs.readdirSync(guiDir).filter((f) => f.endsWith('.js') || f.endsWith('.html'));
@@ -190,7 +193,7 @@ describe('v0.5.25 inline grid playback', () => {
     }
   });
 
-  it('U8: HTTP server serves GET /gui/grid-state.js with 200', async () => {
+  it('U8: HTTP server serves all recursively imported /gui/*.js modules with 200', async () => {
     const { startServer } = (await import(
       pathToFileURL(path.resolve('dist/service/server.js')).href
     )) as {
@@ -203,17 +206,51 @@ describe('v0.5.25 inline grid playback', () => {
     execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo, stdio: 'ignore' });
     const srv = await startServer(tmpRepo, { port: 0 });
     try {
-      const res = await fetch(`${srv.url}/gui/grid-state.js`);
-      assert.equal(res.status, 200);
-      assert.match(res.headers.get('content-type') ?? '', /javascript/);
-      const body = await res.text();
-      assert.ok(body.includes('createGridState'));
+      const importRe = /(?:from|import)\s+['"]([^'"]+\.js)['"]/g;
+      const visited = new Set<string>();
+      const queue: string[] = [];
 
-      const resCmp = await fetch(`${srv.url}/gui/compare-state.js`);
-      assert.equal(resCmp.status, 200);
-      assert.match(resCmp.headers.get('content-type') ?? '', /javascript/);
-      const bodyCmp = await resCmp.text();
-      assert.ok(bodyCmp.includes('buildComparePair'));
+      const builtHtml = fs.readFileSync(path.join(ROOT, 'dist', 'gui', 'index.html'), 'utf8');
+      for (const match of builtHtml.matchAll(importRe)) {
+        const spec = match[1];
+        if (spec && spec.startsWith('/gui/')) {
+          queue.push(spec);
+        }
+      }
+
+      assert.ok(queue.includes('/gui/grid-state.js'), 'index.html must import /gui/grid-state.js');
+      assert.ok(queue.includes('/gui/grid-player.js'), 'index.html must import /gui/grid-player.js');
+      assert.ok(queue.includes('/gui/preview-state.js'), 'index.html must import /gui/preview-state.js');
+
+      while (queue.length > 0) {
+        const modPath = queue.shift()!;
+        if (visited.has(modPath)) continue;
+        visited.add(modPath);
+
+        const res = await fetch(`${srv.url}${modPath}`);
+        assert.equal(res.status, 200, `expected 200 for ${modPath}`);
+        assert.match(res.headers.get('content-type') ?? '', /javascript/, `expected javascript content-type for ${modPath}`);
+        const body = await res.text();
+
+        for (const match of body.matchAll(importRe)) {
+          const spec = match[1];
+          if (!spec) continue;
+          let resolved: string | null = null;
+          if (spec.startsWith('/gui/')) {
+            resolved = spec;
+          } else if (spec.startsWith('./')) {
+            resolved = path.posix.join(path.posix.dirname(modPath), spec);
+          }
+          if (resolved && !visited.has(resolved)) {
+            queue.push(resolved);
+          }
+        }
+      }
+
+      assert.ok(visited.has('/gui/grid-state.js'));
+      assert.ok(visited.has('/gui/grid-player.js'));
+      assert.ok(visited.has('/gui/compare-state.js'));
+      assert.ok(visited.has('/gui/preview-state.js'));
     } finally {
       await srv.close();
       fs.rmSync(tmpRepo, { recursive: true, force: true });
