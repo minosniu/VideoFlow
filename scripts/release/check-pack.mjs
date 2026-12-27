@@ -6,11 +6,14 @@ const ALLOWED_EXACT = new Set(['package.json', 'README.md', 'LICENSE']);
 
 function isAllowedPackPath(filePath) {
   const normalized = filePath.replace(/\\/g, '/');
+  if (/\.test\./.test(normalized)) return false;
   if (ALLOWED_EXACT.has(normalized)) return true;
   if (normalized.startsWith('dist/')) {
     if (normalized.endsWith('.map') || normalized.endsWith('.d.ts')) return false;
+    if (normalized.startsWith('dist/gui/')) {
+      return normalized.endsWith('.js') || normalized.endsWith('.css') || normalized.endsWith('.html');
+    }
     if (normalized.endsWith('.js')) return true;
-    if (normalized.startsWith('dist/gui/')) return true;
     return false;
   }
   if (normalized.startsWith('skills/videoflow/')) return true;
@@ -40,6 +43,15 @@ export function checkPack(cwd = process.cwd()) {
   }
   if (!paths.includes('dist/gui/index.html')) {
     throw new Error('Missing required dist/gui/index.html in npm pack.');
+  }
+  for (const required of [
+    'dist/gui/features/grid/index.js',
+    'dist/gui/features/grid/grid-state.js',
+    'dist/gui/features/grid/grid-player.js',
+  ]) {
+    if (!paths.includes(required)) {
+      throw new Error(`Missing required ${required} in npm pack.`);
+    }
   }
 
   return {
