@@ -176,10 +176,14 @@
       formatArtifactContent,
     } from '/gui/artifact-viewer.js';
     import {
+      commitBatch,
       createGridState,
+      createPlayerTable,
+      gridKey,
       gridLayout,
       isInHoverBridge,
       placePopover,
+      planGridAdd,
       shouldAutoplayNew,
       toggleLabelKey,
     } from '/gui/grid-state.js';
@@ -298,7 +302,18 @@
     let bridgeActive = false;
 
     const grid = createGridState();
-    const gridCells = new Map();
+    const players = createPlayerTable({
+      logError: (entry) => console.warn('[grid release]', entry.key, entry.step, entry.error),
+    });
+
+    const playerReleaseOps = {
+      removeMember: (key) => grid.remove(key),
+      removeNode: (inst) => { if (inst.el) inst.el.remove(); },
+      unbind: (inst) => { if (inst.detach) inst.detach(); },
+      pause: (inst) => { if (inst.video) inst.video.pause(); },
+      clearSrc: (inst) => { if (inst.video) inst.video.removeAttribute('src'); },
+      load: (inst) => { if (inst.video) inst.video.load(); },
+    };
 
     const $ = (id) => document.getElementById(id);
 
@@ -309,7 +324,7 @@
     function updateGridToolbar() {
       const btn = $('grid-toggle');
       if (!btn) return;
-      const key = toggleLabelKey(Array.from(gridCells.values()));
+      const key = toggleLabelKey(players.values());
       btn.textContent = t(key);
     }
 
@@ -329,7 +344,7 @@
     }
 
     function renderGridLabels() {
-      for (const cell of gridCells.values()) {
+      for (const cell of players.values()) {
         if (cell.removeBtn) cell.removeBtn.textContent = t('grid.remove');
         if (cell.errorText) cell.errorText.textContent = t('grid.cannotPlay');
         if (cell.errorRemoveBtn) cell.errorRemoveBtn.textContent = t('grid.remove');
@@ -337,48 +352,28 @@
       updateGridToolbar();
     }
 
-    function stopAndReleaseVideo(video) {
-      if (!video) return;
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {}
-    }
-
     function removeGridCell(key) {
-      const cell = gridCells.get(key);
+      const cell = players.get(key);
       if (cell) {
-        cell.tearingDown = true;
-        cell.detach();
-        stopAndReleaseVideo(cell.video);
-        cell.el.remove();
-        gridCells.delete(key);
+        players.release(cell, playerReleaseOps);
+      } else {
+        grid.remove(key);
       }
-      grid.remove(key);
       applyGridLayout();
     }
 
     function clearGrid() {
-      for (const key of Array.from(gridCells.keys())) {
-        const cell = gridCells.get(key);
-        if (cell) {
-          cell.tearingDown = true;
-          cell.detach();
-          stopAndReleaseVideo(cell.video);
-          cell.el.remove();
-        }
-        gridCells.delete(key);
-      }
+      players.releaseAll(players.values(), playerReleaseOps);
       grid.clear();
       applyGridLayout();
     }
 
     function playGridCell(cell) {
-      if (!cell || cell.status === 'error') return;
+      if (!cell || !players.isLive(cell.key, cell) || cell.status === 'error') return;
       const p = cell.video.play();
       if (p && typeof p.catch === 'function') {
         p.catch((err) => {
+          if (!players.isLive(cell.key, cell)) return;
           if (err && err.name === 'NotAllowedError') {
             cell.status = 'blocked';
             updateGridToolbar();
@@ -387,17 +382,41 @@
       }
     }
 
-    function mountGridCell(item) {
-      const cellsEl = $('grid-cells');
+    function createGridPlayer(item, batch) {
+      const key = item.key || gridKey({ sha: item.sha, path: item.path, oid: item.oid });
+      const shortSha = item.shortSha || String(item.sha || '').slice(0, 7);
+      const cell = {
+        key,
+        sha: item.sha,
+        path: item.path,
+        oid: item.oid,
+        shortSha,
+        item: { ...item, key, shortSha },
+        el: null,
+        video: null,
+        removeBtn: null,
+        errorText: null,
+        errorRemoveBtn: null,
+        errorOverlay: null,
+        status: 'loading',
+        userPaused: false,
+        mounted: false,
+        releasing: false,
+        detach: () => {},
+      };
+      if (Array.isArray(batch)) {
+        batch.push(cell);
+      }
+
       const removeBtn = el('button', {
         type: 'button',
         class: 'grid-cell-remove',
-        onclick: () => removeGridCell(item.key),
+        onclick: () => removeGridCell(key),
       }, t('grid.remove'));
       const errorText = el('div', { class: 'grid-cell-error-text' }, t('grid.cannotPlay'));
       const errorRemoveBtn = el('button', {
         type: 'button',
-        onclick: () => removeGridCell(item.key),
+        onclick: () => removeGridCell(key),
       }, t('grid.remove'));
       const errorOverlay = el('div', { class: 'grid-cell-error', hidden: '' }, errorText, errorRemoveBtn);
 
@@ -413,45 +432,42 @@
       const head = el('div', { class: 'grid-cell-head' },
         el('div', { class: 'grid-cell-meta' },
           el('span', { class: 'grid-cell-path mono', title: item.path }, item.path),
-          el('span', { class: 'grid-cell-sha mono' }, item.shortSha),
+          el('span', { class: 'grid-cell-sha mono' }, shortSha),
         ),
         removeBtn,
       );
-      const cellEl = el('div', { class: 'grid-cell', 'data-grid-key': item.key }, head, video, errorOverlay);
+      const cellEl = el('div', { class: 'grid-cell', 'data-grid-key': key }, head, video, errorOverlay);
 
-      const cell = {
-        item,
-        el: cellEl,
-        video,
-        removeBtn,
-        errorText,
-        errorRemoveBtn,
-        errorOverlay,
-        status: 'loading',
-        userPaused: false,
-        tearingDown: false,
-        detach: () => {},
-      };
+      cell.el = cellEl;
+      cell.video = video;
+      cell.removeBtn = removeBtn;
+      cell.errorText = errorText;
+      cell.errorRemoveBtn = errorRemoveBtn;
+      cell.errorOverlay = errorOverlay;
 
       const onPlay = () => {
+        if (!players.isLive(key, cell)) return;
         cell.userPaused = false;
         updateGridToolbar();
       };
       const onPlaying = () => {
+        if (!players.isLive(key, cell)) return;
         cell.status = 'playing';
         updateGridToolbar();
       };
       const onPause = () => {
-        if (cell.tearingDown || video.ended || video.error) return;
+        if (!players.isLive(key, cell) || video.ended || video.error) return;
         cell.userPaused = true;
         cell.status = 'paused';
         updateGridToolbar();
       };
       const onEnded = () => {
+        if (!players.isLive(key, cell)) return;
         cell.status = 'ended';
         updateGridToolbar();
       };
       const onError = () => {
+        if (!players.isLive(key, cell)) return;
         cell.status = 'error';
         errorOverlay.hidden = false;
         updateGridToolbar();
@@ -470,9 +486,17 @@
         video.removeEventListener('error', onError);
       };
 
-      cellsEl.append(cellEl);
-      gridCells.set(item.key, cell);
       return cell;
+    }
+
+    function mountGridBatch(batch) {
+      const cellsEl = $('grid-cells');
+      const frag = document.createDocumentFragment();
+      for (const cell of batch) {
+        frag.append(cell.el);
+        cell.mounted = true;
+      }
+      cellsEl.append(frag);
     }
 
     function onBridgePointerMove(e) {
@@ -669,19 +693,28 @@
       const path = btn.dataset.path || '';
       const oid = btn.dataset.oid || '';
       if (!sha || !path || !oid) return;
-      const res = grid.add({ sha, path, oid });
-      if (!res.ok) {
-        if (res.reason === 'duplicate') {
-          showToast(t('grid.duplicate'), 'warn');
-        } else {
-          showToast(t('grid.full'), 'warn');
-        }
+      const plan = planGridAdd(grid.keys(), [{ sha, path, oid }]);
+      if (plan.reason === 'duplicate') {
+        showToast(t('grid.duplicate'), 'warn');
         return;
       }
-      const autoplay = shouldAutoplayNew(Array.from(gridCells.values()));
+      if (plan.reason === 'full') {
+        showToast(t('grid.full'), 'warn');
+        return;
+      }
+      const autoplay = shouldAutoplayNew(players.values());
       closePopover(false);
-      const cell = mountGridCell(res.item);
+      const batch = [];
+      const cell = createGridPlayer(plan.toAdd[0], batch);
+      const res = commitBatch({
+        grid,
+        table: players,
+        batch,
+        mountAll: mountGridBatch,
+        releaseOps: playerReleaseOps,
+      });
       applyGridLayout();
+      if (!res.ok) return;
       if (autoplay) {
         playGridCell(cell);
       } else {
@@ -691,7 +724,7 @@
       }
     });
     $('grid-toggle').addEventListener('click', () => {
-      const cells = Array.from(gridCells.values());
+      const cells = players.values();
       const actionKey = toggleLabelKey(cells);
       if (actionKey === 'grid.pauseAll') {
         for (const cell of cells) {
