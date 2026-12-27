@@ -732,7 +732,7 @@
       } else if (!preview.isCurrent(req.token)) {
         return;
       } else {
-        const src = mediaUrl(sha, asset.path, asset.oid);
+        const src = api.mediaUrl(sha, asset.path, asset.oid);
         if (asset.kind === 'image') {
           body.append(el('img', { src, alt: asset.path }));
         } else if (asset.kind === 'video') {
