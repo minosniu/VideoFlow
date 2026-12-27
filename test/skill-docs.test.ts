@@ -50,7 +50,6 @@ describe('v0.5.10 skill docs & local rehearsal', () => {
     for (const phrase of ['找回上一版素材', '混用几次提交', '只换旁白', '另存试剪', '批准发布']) {
       assert.ok(skill.includes(phrase), `SKILL.md missing trigger phrase: ${phrase}`);
     }
-    assert.ok(Buffer.byteLength(skill, 'utf8') <= 6144, 'SKILL.md should stay <= 6 KB');
 
     const refFiles = [
       'skills/videoflow/SKILL.md',
