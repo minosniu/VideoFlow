@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.25</title>
+  <title>VideoFlow v0.5.26</title>
   <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
     <div>
-      <strong>VideoFlow v0.5.25</strong>
+      <strong>VideoFlow v0.5.26</strong>
       <span id="header-ref" class="muted mono"></span>
       <span id="readonly-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="readonly.badge">只读审片</span>
     </div>
@@ -49,6 +49,10 @@
     </section>
     <section id="col-assets">
       <h2><span data-i18n="col.assets">素材</span> <span id="selected-sha" class="muted mono"></span></h2>
+      <div id="compare-status" hidden role="status" aria-live="polite">
+        <span id="compare-status-text"></span>
+        <button id="compare-cancel" type="button" data-i18n="grid.compareCancel">取消</button>
+      </div>
       <div id="assets-wrap"></div>
     </section>
     <section id="col-cart">
@@ -77,6 +81,7 @@
   <div id="popover" role="dialog" data-i18n-aria-label="preview.ariaLabel" aria-label="Asset preview">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
       <span id="pop-title" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;"></span>
+      <button id="pop-grid-compare" type="button" data-i18n="grid.compare" hidden>一键对比</button>
       <button id="pop-grid-add" type="button" data-i18n="grid.add" hidden>加入网格</button>
       <button id="pop-close" data-i18n-aria-label="preview.closeAria" aria-label="Close preview">✕</button>
     </div>
@@ -176,13 +181,25 @@
       formatArtifactContent,
     } from '/gui/artifact-viewer.js';
     import {
+      commitBatch,
       createGridState,
+      createPlayerTable,
+      gridKey,
       gridLayout,
       isInHoverBridge,
       placePopover,
+      planGridAdd,
       shouldAutoplayNew,
       toggleLabelKey,
     } from '/gui/grid-state.js';
+    import {
+      buildComparePair,
+      checkProbeResponse,
+      compareButtonState,
+      createCompareController,
+      createHeadTracker,
+      hasHeadChanged,
+    } from '/gui/compare-state.js';
 
     const artifactViewer = createArtifactViewerState();
     let artifactRawContent = '';
@@ -274,7 +291,12 @@
       searchQuery: '',
       collapsedDirs: new Set(),
       currentAssetsData: null,
+      listCtx: null,
+      compareMarks: null,
+      compareBlocked: false,
     };
+    const compareCtrl = createCompareController();
+    const headTracker = createHeadTracker();
     const dropBtnByKey = new Map();
 
     function buildPlanBody() {
@@ -298,18 +320,25 @@
     let bridgeActive = false;
 
     const grid = createGridState();
-    const gridCells = new Map();
+    const players = createPlayerTable({
+      logError: (entry) => console.warn('[grid release]', entry.key, entry.step, entry.error),
+    });
+
+    const playerReleaseOps = {
+      removeMember: (key) => grid.remove(key),
+      removeNode: (inst) => { if (inst.el) inst.el.remove(); },
+      unbind: (inst) => { if (inst.detach) inst.detach(); },
+      pause: (inst) => { if (inst.video) inst.video.pause(); },
+      clearSrc: (inst) => { if (inst.video) inst.video.removeAttribute('src'); },
+      load: (inst) => { if (inst.video) inst.video.load(); },
+    };
 
     const $ = (id) => document.getElementById(id);
-
-    function mediaUrl(sha, path, oid) {
-      return `/api/media?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}&oid=${encodeURIComponent(oid)}`;
-    }
 
     function updateGridToolbar() {
       const btn = $('grid-toggle');
       if (!btn) return;
-      const key = toggleLabelKey(Array.from(gridCells.values()));
+      const key = toggleLabelKey(players.values());
       btn.textContent = t(key);
     }
 
@@ -328,57 +357,98 @@
       updateGridToolbar();
     }
 
+    function renderGridMarks() {
+      const marks = state.compareMarks;
+      for (const cell of players.values()) {
+        if (!cell.markBadge) continue;
+        if (marks && cell.key === marks.historyKey) {
+          cell.markBadge.hidden = false;
+          cell.markBadge.className = 'grid-cell-mark history';
+          cell.markBadge.textContent = t('grid.markHistory');
+        } else if (marks && cell.key === marks.currentKey) {
+          cell.markBadge.hidden = false;
+          cell.markBadge.className = 'grid-cell-mark current';
+          cell.markBadge.textContent = t('grid.markCurrent');
+        } else {
+          cell.markBadge.hidden = true;
+          cell.markBadge.textContent = '';
+        }
+      }
+    }
+
+    function clearCompareMarks() {
+      state.compareMarks = null;
+      renderGridMarks();
+    }
+
+    function setCompareStatus(text, showCancel = false) {
+      const bar = $('compare-status');
+      const textEl = $('compare-status-text');
+      const cancelBtn = $('compare-cancel');
+      if (!bar || !textEl) return;
+      if (!text) {
+        bar.hidden = true;
+        textEl.textContent = '';
+        return;
+      }
+      textEl.textContent = text;
+      if (cancelBtn) cancelBtn.hidden = !showCancel;
+      bar.hidden = false;
+    }
+
+    function cancelCompare(clearStatus = true) {
+      compareCtrl.cancel();
+      if (clearStatus) setCompareStatus('');
+    }
+
+    function handleAcceptedHead(headSha) {
+      if (!hasHeadChanged(state.listCtx, headSha)) return;
+      cancelCompare(false);
+      clearCompareMarks();
+      state.compareBlocked = true;
+      setCompareStatus(t('grid.compareHeadChanged'), false);
+    }
+
     function renderGridLabels() {
-      for (const cell of gridCells.values()) {
+      for (const cell of players.values()) {
         if (cell.removeBtn) cell.removeBtn.textContent = t('grid.remove');
         if (cell.errorText) cell.errorText.textContent = t('grid.cannotPlay');
         if (cell.errorRemoveBtn) cell.errorRemoveBtn.textContent = t('grid.remove');
       }
+      renderGridMarks();
       updateGridToolbar();
     }
 
-    function stopAndReleaseVideo(video) {
-      if (!video) return;
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {}
-    }
-
     function removeGridCell(key) {
-      const cell = gridCells.get(key);
-      if (cell) {
-        cell.tearingDown = true;
-        cell.detach();
-        stopAndReleaseVideo(cell.video);
-        cell.el.remove();
-        gridCells.delete(key);
+      if (compareCtrl.pendingKeys().includes(key)) {
+        cancelCompare(true);
       }
-      grid.remove(key);
+      if (state.compareMarks && (key === state.compareMarks.historyKey || key === state.compareMarks.currentKey)) {
+        clearCompareMarks();
+      }
+      const cell = players.get(key);
+      if (cell) {
+        players.release(cell, playerReleaseOps);
+      } else {
+        grid.remove(key);
+      }
       applyGridLayout();
     }
 
     function clearGrid() {
-      for (const key of Array.from(gridCells.keys())) {
-        const cell = gridCells.get(key);
-        if (cell) {
-          cell.tearingDown = true;
-          cell.detach();
-          stopAndReleaseVideo(cell.video);
-          cell.el.remove();
-        }
-        gridCells.delete(key);
-      }
+      cancelCompare(true);
+      clearCompareMarks();
+      players.releaseAll(players.values(), playerReleaseOps);
       grid.clear();
       applyGridLayout();
     }
 
     function playGridCell(cell) {
-      if (!cell || cell.status === 'error') return;
+      if (!cell || !players.isLive(cell.key, cell) || cell.status === 'error') return;
       const p = cell.video.play();
       if (p && typeof p.catch === 'function') {
         p.catch((err) => {
+          if (!players.isLive(cell.key, cell)) return;
           if (err && err.name === 'NotAllowedError') {
             cell.status = 'blocked';
             updateGridToolbar();
@@ -387,17 +457,41 @@
       }
     }
 
-    function mountGridCell(item) {
-      const cellsEl = $('grid-cells');
+    function createGridPlayer(item, batch) {
+      const key = item.key || gridKey({ sha: item.sha, path: item.path, oid: item.oid });
+      const shortSha = item.shortSha || String(item.sha || '').slice(0, 7);
+      const cell = {
+        key,
+        sha: item.sha,
+        path: item.path,
+        oid: item.oid,
+        shortSha,
+        item: { ...item, key, shortSha },
+        el: null,
+        video: null,
+        removeBtn: null,
+        errorText: null,
+        errorRemoveBtn: null,
+        errorOverlay: null,
+        status: 'loading',
+        userPaused: false,
+        mounted: false,
+        releasing: false,
+        detach: () => {},
+      };
+      if (Array.isArray(batch)) {
+        batch.push(cell);
+      }
+
       const removeBtn = el('button', {
         type: 'button',
         class: 'grid-cell-remove',
-        onclick: () => removeGridCell(item.key),
+        onclick: () => removeGridCell(key),
       }, t('grid.remove'));
       const errorText = el('div', { class: 'grid-cell-error-text' }, t('grid.cannotPlay'));
       const errorRemoveBtn = el('button', {
         type: 'button',
-        onclick: () => removeGridCell(item.key),
+        onclick: () => removeGridCell(key),
       }, t('grid.remove'));
       const errorOverlay = el('div', { class: 'grid-cell-error', hidden: '' }, errorText, errorRemoveBtn);
 
@@ -408,50 +502,50 @@
       video.setAttribute('playsinline', '');
       video.setAttribute('controls', '');
       video.setAttribute('preload', 'auto');
-      video.src = mediaUrl(item.sha, item.path, item.oid);
+      video.src = api.mediaUrl(item.sha, item.path, item.oid);
 
+      const markBadge = el('span', { class: 'grid-cell-mark', hidden: '' });
       const head = el('div', { class: 'grid-cell-head' },
         el('div', { class: 'grid-cell-meta' },
+          markBadge,
           el('span', { class: 'grid-cell-path mono', title: item.path }, item.path),
-          el('span', { class: 'grid-cell-sha mono' }, item.shortSha),
+          el('span', { class: 'grid-cell-sha mono' }, shortSha),
         ),
         removeBtn,
       );
-      const cellEl = el('div', { class: 'grid-cell', 'data-grid-key': item.key }, head, video, errorOverlay);
+      const cellEl = el('div', { class: 'grid-cell', 'data-grid-key': key }, head, video, errorOverlay);
 
-      const cell = {
-        item,
-        el: cellEl,
-        video,
-        removeBtn,
-        errorText,
-        errorRemoveBtn,
-        errorOverlay,
-        status: 'loading',
-        userPaused: false,
-        tearingDown: false,
-        detach: () => {},
-      };
+      cell.el = cellEl;
+      cell.video = video;
+      cell.markBadge = markBadge;
+      cell.removeBtn = removeBtn;
+      cell.errorText = errorText;
+      cell.errorRemoveBtn = errorRemoveBtn;
+      cell.errorOverlay = errorOverlay;
 
       const onPlay = () => {
+        if (!players.isLive(key, cell)) return;
         cell.userPaused = false;
         updateGridToolbar();
       };
       const onPlaying = () => {
+        if (!players.isLive(key, cell)) return;
         cell.status = 'playing';
         updateGridToolbar();
       };
       const onPause = () => {
-        if (cell.tearingDown || video.ended || video.error) return;
+        if (!players.isLive(key, cell) || video.ended || video.error) return;
         cell.userPaused = true;
         cell.status = 'paused';
         updateGridToolbar();
       };
       const onEnded = () => {
+        if (!players.isLive(key, cell)) return;
         cell.status = 'ended';
         updateGridToolbar();
       };
       const onError = () => {
+        if (!players.isLive(key, cell)) return;
         cell.status = 'error';
         errorOverlay.hidden = false;
         updateGridToolbar();
@@ -470,9 +564,17 @@
         video.removeEventListener('error', onError);
       };
 
-      cellsEl.append(cellEl);
-      gridCells.set(item.key, cell);
       return cell;
+    }
+
+    function mountGridBatch(batch) {
+      const cellsEl = $('grid-cells');
+      const frag = document.createDocumentFragment();
+      for (const cell of batch) {
+        frag.append(cell.el);
+        cell.mounted = true;
+      }
+      cellsEl.append(frag);
     }
 
     function onBridgePointerMove(e) {
@@ -550,6 +652,13 @@
         delete addBtn.dataset.path;
         delete addBtn.dataset.oid;
       }
+      const cmpBtn = $('pop-grid-compare');
+      if (cmpBtn) {
+        cmpBtn.hidden = true;
+        cmpBtn.disabled = false;
+        cmpBtn.removeAttribute('title');
+        cmpBtn._compareAsset = null;
+      }
       if (returnFocus && lastTriggerEl) {
         lastTriggerEl.focus();
       }
@@ -588,6 +697,29 @@
         }
       }
 
+      const cmpBtn = $('pop-grid-compare');
+      if (cmpBtn) {
+        const isHead = Boolean(state.headSha && sha === state.headSha);
+        const cmpState = compareButtonState({ isHead, headSha: state.headSha, asset });
+        if (cmpState === 'hidden') {
+          cmpBtn.hidden = true;
+          cmpBtn.disabled = false;
+          cmpBtn.removeAttribute('title');
+          cmpBtn._compareAsset = null;
+        } else {
+          cmpBtn.hidden = false;
+          cmpBtn.disabled = cmpState === 'disabled-missing' || state.compareBlocked;
+          if (cmpState === 'disabled-missing') {
+            cmpBtn.title = t('grid.compareMissing');
+          } else if (state.compareBlocked) {
+            cmpBtn.title = t('grid.compareHeadChanged');
+          } else {
+            cmpBtn.removeAttribute('title');
+          }
+          cmpBtn._compareAsset = asset;
+        }
+      }
+
       $('pop-title').textContent = asset.path;
       const body = $('pop-body');
       stopPopoverMedia();
@@ -600,7 +732,7 @@
       } else if (!preview.isCurrent(req.token)) {
         return;
       } else {
-        const src = mediaUrl(sha, asset.path, asset.oid);
+        const src = api.mediaUrl(sha, asset.path, asset.oid);
         if (asset.kind === 'image') {
           body.append(el('img', { src, alt: asset.path }));
         } else if (asset.kind === 'video') {
@@ -662,6 +794,168 @@
     $('popover').addEventListener('mouseenter', () => clearTimeout(closeTimer));
     $('popover').addEventListener('mouseleave', scheduleClose);
     $('pop-close').addEventListener('click', () => closePopover(true));
+    $('compare-cancel').addEventListener('click', () => cancelCompare(true));
+    $('pop-grid-compare').addEventListener('click', async () => {
+      const btn = $('pop-grid-compare');
+      if (!btn || btn.disabled || !btn._compareAsset) return;
+      const pair = buildComparePair({
+        listCtx: state.listCtx,
+        asset: btn._compareAsset,
+        selectedSha: state.selectedSha,
+        pageHead: state.headSha,
+        assetSeq,
+      });
+      if (!pair.ok) return;
+
+      const historyKey = gridKey(pair.history);
+      const currentKey = gridKey(pair.current);
+      const pairKey = `${historyKey}|${currentKey}`;
+      const plan = planGridAdd(grid.keys(), [pair.history, pair.current]);
+      if (plan.reason === 'insufficient') {
+        showToast(t('grid.compareNeedSlots', { need: plan.need, free: plan.free }), 'warn');
+        return;
+      }
+
+      const started = compareCtrl.start(pairKey, [historyKey, currentKey]);
+      if (!started) return;
+      const { token, signal } = started;
+      const snapSeq = assetSeq;
+      const snapS = pair.history.sha;
+      const snapH = pair.current.sha;
+
+      closePopover(false);
+      setCompareStatus(t('grid.compareChecking'), true);
+
+      try {
+        if (plan.toAdd.length > 0) {
+          const probeOne = async (entry, versionLabel) => {
+            const url = api.mediaUrl(entry.sha, entry.path, entry.oid);
+            const res = await api.probeMedia(url, { signal });
+            if (res.status === 401) {
+              showRevisionBanner('reauth');
+              revisionPoller.stop();
+              throw Object.assign(new Error('Unauthorized'), { code: 'UNAUTHORIZED' });
+            }
+            if (!res.ok) {
+              let code = '';
+              try {
+                const body = await res.json();
+                code = body && body.code ? String(body.code) : '';
+              } catch {}
+              if (code === 'OBJECT_MISSING') {
+                throw Object.assign(new Error(code), { userMsg: t('grid.compareObjectMissing', { version: versionLabel, path: entry.path }) });
+              }
+              if (code === 'OBJECT_CORRUPT') {
+                throw Object.assign(new Error(code), { userMsg: t('grid.compareObjectCorrupt', { version: versionLabel, path: entry.path }) });
+              }
+              if (code === 'ASSET_NOT_FOUND') {
+                throw Object.assign(new Error(code), { userMsg: t('grid.compareAssetNotFound', { version: versionLabel, path: entry.path }) });
+              }
+              throw Object.assign(new Error('BAD_PROBE'), { userMsg: t('grid.compareFailed') });
+            }
+            const buf = await res.arrayBuffer();
+            const check = checkProbeResponse({
+              status: res.status,
+              contentRange: res.headers.get('content-range') || '',
+              byteLength: buf.byteLength,
+            });
+            if (!check.ok) {
+              throw Object.assign(new Error(check.reason), { userMsg: t('grid.compareFailed') });
+            }
+          };
+
+          const versionLabel = (entry) => entry.sha === snapS ? t('grid.markHistory') : t('grid.markCurrent');
+          await Promise.all(plan.toAdd.map((entry) => probeOne(entry, versionLabel(entry))));
+          if (!compareCtrl.isCurrent(token)) return;
+        }
+
+        const ticket = headTracker.begin();
+        const revRes = await api.getRevision({ signal, cache: 'no-store' });
+        if (!compareCtrl.isCurrent(token)) return;
+        if (revRes.status === 401) {
+          showRevisionBanner('reauth');
+          revisionPoller.stop();
+          return;
+        }
+        if (!revRes.ok) {
+          setCompareStatus(t('grid.compareFailed'), false);
+          return;
+        }
+        const revData = await revRes.json();
+        if (!compareCtrl.isCurrent(token)) return;
+        if (!headTracker.accept(ticket)) return;
+        const freshHead = revData && typeof revData.headSha === 'string' ? revData.headSha : null;
+        if (freshHead !== snapH) {
+          handleAcceptedHead(freshHead);
+          return;
+        }
+
+        if (snapSeq !== assetSeq || state.selectedSha !== snapS || state.headSha !== snapH) {
+          setCompareStatus('');
+          return;
+        }
+
+        const finalPlan = planGridAdd(grid.keys(), [pair.history, pair.current]);
+        if (finalPlan.reason === 'insufficient') {
+          setCompareStatus('');
+          showToast(t('grid.compareNeedSlots', { need: finalPlan.need, free: finalPlan.free }), 'warn');
+          return;
+        }
+
+        compareCtrl.finish(token);
+        setCompareStatus('');
+        if (finalPlan.toAdd.length === 0) {
+          state.compareMarks = { historyKey, currentKey };
+          renderGridMarks();
+          showToast(t('grid.compareBothPresent'), 'ok');
+          return;
+        }
+
+        const autoplay = shouldAutoplayNew(players.values());
+        const batch = [];
+        for (const item of finalPlan.toAdd) {
+          createGridPlayer(item, batch);
+        }
+        const commitRes = commitBatch({
+          grid,
+          table: players,
+          batch,
+          mountAll: mountGridBatch,
+          releaseOps: playerReleaseOps,
+        });
+        applyGridLayout();
+        if (!commitRes.ok) return;
+        state.compareMarks = { historyKey, currentKey };
+        renderGridMarks();
+        for (const cell of batch) {
+          if (autoplay) {
+            playGridCell(cell);
+          } else {
+            cell.userPaused = true;
+            cell.status = 'paused';
+          }
+        }
+        updateGridToolbar();
+      } catch (err) {
+        if (!compareCtrl.isCurrent(token)) return;
+        compareCtrl.finish(token);
+        if (err && err.name === 'AbortError') {
+          setCompareStatus('');
+          return;
+        }
+        if (err && err.code === 'UNAUTHORIZED') {
+          setCompareStatus('');
+          return;
+        }
+        const msg = err && err.userMsg ? err.userMsg : t('grid.compareFailed');
+        setCompareStatus(msg, false);
+      } finally {
+        if (compareCtrl.isCurrent(token)) {
+          compareCtrl.finish(token);
+        }
+      }
+    });
+
     $('pop-grid-add').addEventListener('click', () => {
       const btn = $('pop-grid-add');
       if (!btn || btn.disabled) return;
@@ -669,19 +963,28 @@
       const path = btn.dataset.path || '';
       const oid = btn.dataset.oid || '';
       if (!sha || !path || !oid) return;
-      const res = grid.add({ sha, path, oid });
-      if (!res.ok) {
-        if (res.reason === 'duplicate') {
-          showToast(t('grid.duplicate'), 'warn');
-        } else {
-          showToast(t('grid.full'), 'warn');
-        }
+      const plan = planGridAdd(grid.keys(), [{ sha, path, oid }]);
+      if (plan.reason === 'duplicate') {
+        showToast(t('grid.duplicate'), 'warn');
         return;
       }
-      const autoplay = shouldAutoplayNew(Array.from(gridCells.values()));
+      if (plan.reason === 'full') {
+        showToast(t('grid.full'), 'warn');
+        return;
+      }
+      const autoplay = shouldAutoplayNew(players.values());
       closePopover(false);
-      const cell = mountGridCell(res.item);
+      const batch = [];
+      const cell = createGridPlayer(plan.toAdd[0], batch);
+      const res = commitBatch({
+        grid,
+        table: players,
+        batch,
+        mountAll: mountGridBatch,
+        releaseOps: playerReleaseOps,
+      });
       applyGridLayout();
+      if (!res.ok) return;
       if (autoplay) {
         playGridCell(cell);
       } else {
@@ -691,7 +994,7 @@
       }
     });
     $('grid-toggle').addEventListener('click', () => {
-      const cells = Array.from(gridCells.values());
+      const cells = players.values();
       const actionKey = toggleLabelKey(cells);
       if (actionKey === 'grid.pauseAll') {
         for (const cell of cells) {
@@ -1410,6 +1713,7 @@
 
     async function selectCommit(sha, { user = false } = {}) {
       closePopover(false);
+      cancelCompare(true);
       const seq = ++assetSeq;
       state.selectedSha = sha;
       applyReleaseButton();
@@ -1423,8 +1727,8 @@
       wrap.append(el('div', { class: 'muted' }, t('loading.assets')));
       let res;
       let data;
+      const compareTo = state.headSha && sha !== state.headSha ? state.headSha : undefined;
       try {
-        const compareTo = state.headSha && sha !== state.headSha ? state.headSha : undefined;
         res = await api.getShow(sha, compareTo);
         data = await res.json();
       } catch (err) {
@@ -1442,6 +1746,16 @@
         return;
       }
       state.currentAssetsData = data;
+      state.listCtx = {
+        seq,
+        sha: data.sha || sha,
+        headSha: state.headSha || null,
+        compareTo: compareTo || null,
+      };
+      if (compareTo && state.headSha && compareTo === state.headSha) {
+        state.compareBlocked = false;
+      }
+      headTracker.markListLoaded();
       if (state.headSha && sha === state.headSha) {
         cart.reconcileDropsWithHead(sha, data.allAssets || []);
         renderCart();
@@ -2117,7 +2431,12 @@
     const revisionPoller = createRevisionPoller({
       intervalMs: 5000,
       getBaseline: () => graphRefresher.getBaseline(),
-      getRevision: () => api.getRevision(),
+      getRevision: () => api.getRevision({ cache: 'no-store' }),
+      beginHeadTicket: () => headTracker.begin(),
+      onHead: (headSha, ticket) => {
+        if (!headTracker.accept(ticket)) return;
+        handleAcceptedHead(headSha);
+      },
       onChanged: () => showRevisionBanner('changed'),
       onUnauthorized: () => showRevisionBanner('reauth'),
     });

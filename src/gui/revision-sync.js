@@ -110,6 +110,7 @@ export function createRevisionPoller(deps) {
   async function tick() {
     if (stoppedForAuth || inFlight || !isVisible()) return;
     inFlight = true;
+    const ticket = typeof deps.beginHeadTicket === 'function' ? deps.beginHeadTicket() : undefined;
     try {
       const res = await deps.getRevision();
       if (res && res.status === 401) {
@@ -125,6 +126,9 @@ export function createRevisionPoller(deps) {
         const baseline = deps.getBaseline();
         if (data && typeof data.revision === 'string') {
           if (stoppedForAuth) stoppedForAuth = false;
+          if (typeof deps.onHead === 'function') {
+            deps.onHead(data.headSha ?? null, ticket);
+          }
           if (baseline !== null && data.revision !== baseline) {
             if (typeof deps.onChanged === 'function') {
               deps.onChanged(data.revision);

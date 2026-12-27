@@ -81,6 +81,7 @@ const GUI_JS_ALLOWLIST = new Set([
   'readonly-view.js',
   'artifact-viewer.js',
   'grid-state.js',
+  'compare-state.js',
 ]);
 const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 
@@ -356,6 +357,12 @@ export async function startServer(
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Length', String(html.length));
         res.end(html);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/favicon.ico') {
+        res.statusCode = 204;
+        res.end();
         return;
       }
 

@@ -6,12 +6,27 @@ function postJson(path, body) {
   });
 }
 
+export function mediaUrl(sha, path, oid) {
+  return `/api/media?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}&oid=${encodeURIComponent(oid)}`;
+}
+
+export function probeMedia(url, opts = {}) {
+  return fetch(url, {
+    headers: { Range: 'bytes=0-0' },
+    cache: 'no-store',
+    signal: opts.signal,
+  });
+}
+
 export function getSnapshots() {
   return fetch('/api/snapshots');
 }
 
-export function getRevision() {
-  return fetch('/api/revision');
+export function getRevision(opts = {}) {
+  const init = {};
+  if (opts.signal) init.signal = opts.signal;
+  if (opts.cache) init.cache = opts.cache;
+  return fetch('/api/revision', init);
 }
 
 export function getShow(sha, compareTo) {

@@ -138,11 +138,19 @@ describe('v0.5.25 inline grid playback', () => {
     const html = fs.readFileSync(path.join(ROOT, 'src', 'gui', 'index.html'), 'utf8');
     assert.ok(html.includes('id="grid-panel"'), 'missing #grid-panel');
     assert.ok(html.includes('id="pop-grid-add"'), 'missing #pop-grid-add');
+    assert.ok(html.includes('id="pop-grid-compare"'), 'missing #pop-grid-compare');
+    assert.ok(html.includes('id="compare-status"'), 'missing #compare-status');
     assert.ok(html.includes("from '/gui/grid-state.js'"), 'missing grid-state.js import');
+    assert.ok(html.includes("from '/gui/compare-state.js'"), 'missing compare-state.js import');
     assert.ok(html.includes("video.setAttribute('muted', '')"), 'missing muted attribute on grid video');
     assert.ok(html.includes("video.setAttribute('playsinline', '')"), 'missing playsinline attribute on grid video');
 
-    const mediaMatches = html.match(/\/api\/media\?sha=/g) || [];
+    const guiDir = path.join(ROOT, 'src', 'gui');
+    const guiFiles = fs.readdirSync(guiDir).filter((f) => f.endsWith('.js') || f.endsWith('.html'));
+    const mediaMatches = guiFiles.flatMap((f) => {
+      const content = fs.readFileSync(path.join(guiDir, f), 'utf8');
+      return content.match(/\/api\/media\?sha=/g) || [];
+    });
     assert.equal(mediaMatches.length, 1, 'expected exactly one /api/media?sha= builder');
 
     const selectCommitMatch = html.match(/function selectCommit\([^)]*\)\s*\{[\s\S]*?\n    \}/);
@@ -162,6 +170,19 @@ describe('v0.5.25 inline grid playback', () => {
       'grid.full',
       'grid.cannotPlay',
       'grid.ariaLabel',
+      'grid.compare',
+      'grid.compareMissing',
+      'grid.compareChecking',
+      'grid.compareCancel',
+      'grid.compareBothPresent',
+      'grid.compareNeedSlots',
+      'grid.compareHeadChanged',
+      'grid.compareFailed',
+      'grid.compareObjectMissing',
+      'grid.compareObjectCorrupt',
+      'grid.compareAssetNotFound',
+      'grid.markHistory',
+      'grid.markCurrent',
     ];
     for (const k of gridKeys) {
       assert.ok(MESSAGES['zh-CN'][k], `missing zh-CN key ${k}`);
@@ -187,6 +208,12 @@ describe('v0.5.25 inline grid playback', () => {
       assert.match(res.headers.get('content-type') ?? '', /javascript/);
       const body = await res.text();
       assert.ok(body.includes('createGridState'));
+
+      const resCmp = await fetch(`${srv.url}/gui/compare-state.js`);
+      assert.equal(resCmp.status, 200);
+      assert.match(resCmp.headers.get('content-type') ?? '', /javascript/);
+      const bodyCmp = await resCmp.text();
+      assert.ok(bodyCmp.includes('buildComparePair'));
     } finally {
       await srv.close();
       fs.rmSync(tmpRepo, { recursive: true, force: true });
