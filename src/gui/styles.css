@@ -304,3 +304,27 @@ button.in-cart-drop { background: #2a1618; border-color: var(--danger); color: v
   font-size: 12px;
 }
 .grid-cell-error[hidden] { display: none; }
+
+#compare-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  background: #0f172a;
+  font-size: 12px;
+}
+#compare-status[hidden] { display: none; }
+.grid-cell-mark {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.grid-cell-mark.history { background: #334155; color: #e2e8f0; }
+.grid-cell-mark.current { background: #0f766e; color: #ccfbf1; }
+.grid-cell-mark[hidden] { display: none; }

@@ -138,7 +138,10 @@ describe('v0.5.25 inline grid playback', () => {
     const html = fs.readFileSync(path.join(ROOT, 'src', 'gui', 'index.html'), 'utf8');
     assert.ok(html.includes('id="grid-panel"'), 'missing #grid-panel');
     assert.ok(html.includes('id="pop-grid-add"'), 'missing #pop-grid-add');
+    assert.ok(html.includes('id="pop-grid-compare"'), 'missing #pop-grid-compare');
+    assert.ok(html.includes('id="compare-status"'), 'missing #compare-status');
     assert.ok(html.includes("from '/gui/grid-state.js'"), 'missing grid-state.js import');
+    assert.ok(html.includes("from '/gui/compare-state.js'"), 'missing compare-state.js import');
     assert.ok(html.includes("video.setAttribute('muted', '')"), 'missing muted attribute on grid video');
     assert.ok(html.includes("video.setAttribute('playsinline', '')"), 'missing playsinline attribute on grid video');
 
@@ -167,6 +170,19 @@ describe('v0.5.25 inline grid playback', () => {
       'grid.full',
       'grid.cannotPlay',
       'grid.ariaLabel',
+      'grid.compare',
+      'grid.compareMissing',
+      'grid.compareChecking',
+      'grid.compareCancel',
+      'grid.compareBothPresent',
+      'grid.compareNeedSlots',
+      'grid.compareHeadChanged',
+      'grid.compareFailed',
+      'grid.compareObjectMissing',
+      'grid.compareObjectCorrupt',
+      'grid.compareAssetNotFound',
+      'grid.markHistory',
+      'grid.markCurrent',
     ];
     for (const k of gridKeys) {
       assert.ok(MESSAGES['zh-CN'][k], `missing zh-CN key ${k}`);
