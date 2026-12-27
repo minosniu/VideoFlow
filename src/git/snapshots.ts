@@ -214,12 +214,18 @@ export function readSingleLfsAsset(
   return parseLfsPointer(contentRes.stdout);
 }
 
-export function readSnapshotPointers(
+interface SnapshotScanResult {
+  blobs: TreeBlob[];
+  attrs: Map<string, boolean>;
+  lfsBlobs: TreeBlob[];
+  contents: Map<string, string>;
+}
+
+function scanSnapshotBlobs(
   repoDir: string,
   sha: string,
   env?: NodeJS.ProcessEnv,
-  _opts?: { commonDir?: string },
-): Map<string, { oid: string; size: number }> {
+): SnapshotScanResult {
   const treeOut = runGit(['ls-tree', '-r', '-l', '-z', sha], { cwd: repoDir, env }).stdout;
   const blobs: TreeBlob[] = [];
   for (const entry of treeOut.split('\0')) {
@@ -244,7 +250,9 @@ export function readSnapshotPointers(
     env,
   );
 
-  const lfsBlobs = blobs.filter((b) => !b.path.startsWith('.videoflow/') && attrs.get(b.path) === true);
+  const lfsBlobs = blobs.filter(
+    (b) => !b.path.startsWith('.videoflow/') && attrs.get(b.path) === true,
+  );
   const pointerCandidates = lfsBlobs.filter((b) => b.blobSize > 0 && b.blobSize <= 1024);
   const contents = readBlobsBatch(
     repoDir,
@@ -252,8 +260,20 @@ export function readSnapshotPointers(
     env,
   );
 
+  return { blobs, attrs, lfsBlobs, contents };
+}
+
+export function readSnapshotPointers(
+  repoDir: string,
+  sha: string,
+  env?: NodeJS.ProcessEnv,
+  _opts?: { commonDir?: string },
+): Map<string, { oid: string; size: number }> {
+  const { lfsBlobs, contents } = scanSnapshotBlobs(repoDir, sha, env);
+
   const pointers = new Map<string, { oid: string; size: number }>();
-  for (const blob of pointerCandidates) {
+  for (const blob of lfsBlobs) {
+    if (blob.blobSize <= 0 || blob.blobSize > 1024) continue;
     const content = contents.get(blob.blobSha);
     if (content === undefined) continue;
     const pointer = parseLfsPointer(content);
@@ -269,37 +289,7 @@ export function readSnapshotAssets(
   env?: NodeJS.ProcessEnv,
   opts?: { commonDir?: string },
 ): SnapshotAssetsResult {
-  const treeOut = runGit(['ls-tree', '-r', '-l', '-z', sha], { cwd: repoDir, env }).stdout;
-  const blobs: TreeBlob[] = [];
-  for (const entry of treeOut.split('\0')) {
-    if (!entry) continue;
-    const tabIdx = entry.indexOf('\t');
-    if (tabIdx === -1) continue;
-    const meta = entry.slice(0, tabIdx).trim().split(/\s+/);
-    const filePath = entry.slice(tabIdx + 1);
-    const mode = meta[0] ?? '';
-    const type = meta[1] ?? '';
-    const blobSha = meta[2] ?? '';
-    const sizeRaw = meta[3] ?? '0';
-    if (type !== 'blob') continue;
-    const blobSize = sizeRaw === '-' ? 0 : Number(sizeRaw);
-    blobs.push({ path: filePath, mode, type, blobSha, blobSize });
-  }
-
-  const attrs = lfsAttr(
-    repoDir,
-    blobs.map((b) => b.path),
-    sha,
-    env,
-  );
-
-  const lfsBlobs = blobs.filter((b) => !b.path.startsWith('.videoflow/') && attrs.get(b.path) === true);
-  const pointerCandidates = lfsBlobs.filter((b) => b.blobSize > 0 && b.blobSize <= 1024);
-  const contents = readBlobsBatch(
-    repoDir,
-    pointerCandidates.map((b) => b.blobSha),
-    env,
-  );
+  const { blobs, attrs, lfsBlobs, contents } = scanSnapshotBlobs(repoDir, sha, env);
 
   const commonDir = opts?.commonDir ?? resolveGitCommonDir(repoDir, env);
   const allAssets: SnapshotAsset[] = [];
