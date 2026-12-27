@@ -341,6 +341,7 @@ describe('P1: pure UI state modules and asset kind', () => {
     const hydrated = createCartState({ storage });
     hydrated.hydrate('vf_cart_v1:r4-shared');
     assert.equal(hydrated.pendingCount(), 2);
+    assert.deepEqual(hydrated.pendingSourceShas(), [sha1]);
     assert.equal(hydrated.items()[0].localAvailable, null);
     assert.equal(hydrated.replaces()[0].localAvailable, null);
 
@@ -350,6 +351,7 @@ describe('P1: pure UI state modules and asset kind', () => {
     ]);
     assert.equal(updated, 2);
     assert.equal(hydrated.pendingCount(), 0);
+    assert.deepEqual(hydrated.pendingSourceShas(), []);
     assert.equal(hydrated.items()[0].localAvailable, true);
     assert.equal(hydrated.replaces()[0].localAvailable, false);
 

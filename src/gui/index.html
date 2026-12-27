@@ -2363,10 +2363,7 @@
       cartHydrated = true;
       cart.hydrate(`vf_cart_v1:${workspaceId}`);
       renderCart();
-      const shas = [...new Set([
-        ...cart.items(),
-        ...cart.replaces(),
-      ].filter((i) => i.localAvailable === null).map((i) => i.sourceSha))];
+      const shas = cart.pendingSourceShas();
       for (const sha of shas) {
         try {
           const res = await api.getShow(sha);
