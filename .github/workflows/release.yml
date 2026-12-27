@@ -46,6 +46,9 @@ jobs:
           mkdir -p artifacts
           npm pack --pack-destination artifacts
           npm run pack:skill
+          mkdir -p /tmp/vf-skill-verify && unzip -q artifacts/videoflow-skill-*.skill -d /tmp/vf-skill-verify
+          node scripts/release/verify-skill-bundle.mjs /tmp/vf-skill-verify/videoflow
+          rm -rf /tmp/vf-skill-verify
           cd artifacts && sha256sum videoflow-*.tgz videoflow-skill-*.skill > SHA256SUMS
 
       - name: Create or update GitHub Release
