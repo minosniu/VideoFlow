@@ -18,6 +18,8 @@ const BROWSER_ONLY_FEATURES = new Set(['grid', 'compare']);
 const ALL_FEATURES = new Set([...MIXED_FEATURES, ...BROWSER_ONLY_FEATURES]);
 
 const OLD_SOURCE_AND_TEST_PATHS = [
+  'src/gui/grid-state.js',
+  'src/gui/grid-player.js',
   'src/cart.ts',
   'src/gui/cart-state.js',
   'test/cart.test.ts',
@@ -72,7 +74,7 @@ const FORBIDDEN_FLAT_ALLOWLIST_KEYS = [
 ];
 
 const IMPORT_SPEC_RE =
-  /(?:\b(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?|\bimport\s*\(\s*)['"]([^'"]+)['"]/g;
+  /(?:\b(?:import|export)\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?|\bimport\s*\(\s*)['"]([^'"]+)['"]/g;
 
 function extractScriptBodies(html: string): string {
   const bodies: string[] = [];
@@ -326,6 +328,18 @@ describe('v0.5.29 feature boundaries (grid, cart, compare, graph)', () => {
     assert.equal(
       checkPublicEntryPoint([
         { path: 'src/cli.ts', content: "import { x } from './features/compare/index.js';" },
+      ]).length,
+      1,
+    );
+    assert.equal(
+      checkPublicEntryPoint([
+        { path: 'src/cli.ts', content: "export const a = 1;\nimport './features/cart/cart.js';" },
+      ]).length,
+      1,
+    );
+    assert.equal(
+      checkPublicEntryPoint([
+        { path: 'test/other.test.ts', content: "const p = path.join(ROOT, 'src', 'features', 'cart', 'gui', 'cart-state.js');" },
       ]).length,
       1,
     );
