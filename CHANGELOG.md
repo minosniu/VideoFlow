@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.29
+
+- **Cart, Compare, and Graph feature folders (PR #66)**: Moved Cart Node (`src/cart.ts`, `test/cart.test.ts`), Graph Node (`src/git/relations.ts`, `src/git/draft-branch.ts`, `test/relations.test.ts`, `test/draft-branch.test.ts`), and 5 browser modules (`cart-state.js`, `compare-state.js`, `graph-layout.js`, `graph-state.js`, `revision-sync.js`) plus their browser tests into `src/features/{cart,compare,graph}/` with separate Node (`index.ts`) and browser (`gui/index.js` or `index.js`) entry points; updated `src/gui/index.html`, `src/service/server.ts` allowlist, `scripts/build-gui.mjs` (mixed layout + stale cleanup), `test/feature-boundaries.test.ts` (Rules 1–6 across all four features), and `scripts/release/check-pack.mjs`.
+- **Release wrap-up**: Bumped version to `0.5.29`.
+
 ## 0.5.28
 
 - **Grid feature-folder pilot (PR #65)**: Moved `grid-state.js`, `grid-player.js`, `grid-state.test.ts` (from `test/v0526-grid.test.ts`), and `grid-ui.test.ts` (from `test/v0525-grid.test.ts`) into `src/features/grid/`; added explicit named-export entry point `src/features/grid/index.js`; removed `preview-state.js` re-export from `grid-state.js`; merged Grid imports in `src/gui/index.html` to `/gui/features/grid/index.js`; updated `scripts/build-gui.mjs`, `tsconfig.json`, and `tsconfig.test.json` to copy feature browser modules and exclude tests from `dist/`; updated `src/service/server.ts` allowlist to `features/grid/*` and return HTTP `404` on `ENOENT`/`ENOTDIR`; updated `test:core`/`test` scripts and `test/test-groups.test.ts`; added `test/feature-boundaries.test.ts` (Rules 1–7); tightened `scripts/release/check-pack.mjs`.
