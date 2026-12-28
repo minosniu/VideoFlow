@@ -5,19 +5,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { computeWorkspaceId } from '../src/cart.js';
-import { VideoFlowError } from '../src/errors.js';
+import { computeWorkspaceId } from '../cart/index.js';
+import { VideoFlowError } from '../../errors.js';
 import {
   buildReleaseGraph,
   compareNatural,
   SOURCES_MANIFEST_PATH,
   toMermaidReleaseGraph,
-} from '../src/git/relations.js';
-import { parseLfsPointer } from '../src/git/lfs.js';
-import { readSnapshotAssets } from '../src/git/snapshots.js';
-import { saveCartPlan, saveSnapshot } from '../src/save.js';
-import { buildSavePlan } from '../src/save-plan.js';
-import { startServer } from '../src/service/server.js';
+} from './relations.js';
+import { parseLfsPointer } from '../../git/lfs.js';
+import { readSnapshotAssets } from '../../git/snapshots.js';
+import { saveCartPlan, saveSnapshot } from '../../save.js';
+import { buildSavePlan } from '../../save-plan.js';
+import { startServer } from '../../service/server.js';
 
 function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, input?: string): string {
   return execFileSync('git', args, {

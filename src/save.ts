@@ -8,9 +8,9 @@ import {
   readAppliedRecords,
   removeAppliedRecordInstances,
 } from './apply-records.js';
-import { applyCartLocked, CartRollbackError } from './cart.js';
+import { applyCartLocked, CartRollbackError } from './features/cart/index.js';
 import { BlockedError, EXIT_CODE, SaveFailedError, VideoFlowError } from './errors.js';
-import { proposeDraftBranch, ZERO_OID } from './git/draft-branch.js';
+import { proposeDraftBranch, ZERO_OID } from './features/graph/index.js';
 import { gitStdout, runGit } from './git/exec.js';
 import { checkObject, hashFile, isSecretPath, lfsAttr, lfsObjectPath, parseLfsPointer } from './git/lfs.js';
 import { withWriteLock } from './git/lock.js';

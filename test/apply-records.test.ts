@@ -13,7 +13,7 @@ import {
   upsertAppliedRecords,
   writeAppliedRecords,
 } from '../src/apply-records.js';
-import { applyCart, computeWorkspaceId, planCart } from '../src/cart.js';
+import { applyCart, computeWorkspaceId, planCart } from '../src/features/cart/index.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 
 function git(cwd: string, args: string[]): string {

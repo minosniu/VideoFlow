@@ -4,18 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { computeWorkspaceId } from '../src/cart.js';
-import { SaveFailedError, VideoFlowError } from '../src/errors.js';
+import { computeWorkspaceId } from '../cart/index.js';
+import { SaveFailedError, VideoFlowError } from '../../errors.js';
 import {
   formatDraftBranch,
   isBranchNameFree,
   isDraftBranchName,
   proposeDraftBranch,
-} from '../src/git/draft-branch.js';
-import { runGit } from '../src/git/exec.js';
-import { hashFile } from '../src/git/lfs.js';
-import { PlanChangedError, saveCartPlan, saveSnapshot } from '../src/save.js';
-import { buildSavePlan } from '../src/save-plan.js';
+} from './draft-branch.js';
+import { runGit } from '../../git/exec.js';
+import { hashFile } from '../../git/lfs.js';
+import { PlanChangedError, saveCartPlan, saveSnapshot } from '../../save.js';
+import { buildSavePlan } from '../../save-plan.js';
 
 function git(cwd: string, args: string[]): string {
   return runGit(args, { cwd }).stdout.trim();

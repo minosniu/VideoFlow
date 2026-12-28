@@ -2,10 +2,10 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { computeWorkspaceId } from './cart.js';
+import { computeWorkspaceId } from './features/cart/index.js';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
 import { createReleaseTag, normalizeCommitSha } from './git/release.js';
-import { buildReleaseGraph, toMermaidReleaseGraph } from './git/relations.js';
+import { buildReleaseGraph, toMermaidReleaseGraph } from './features/graph/index.js';
 import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
 import { loadAccessToken, MAX_PUBLIC_ORIGINS, parsePublicOrigin } from './service/auth.js';

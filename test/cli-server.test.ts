@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { lfsObjectPath } from '../src/git/lfs.js';
-import { computeWorkspaceId } from '../src/cart.js';
+import { computeWorkspaceId } from '../src/features/cart/index.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 import { createBoundedSet, startServer } from '../src/service/server.js';
 
@@ -112,7 +112,7 @@ describe('P4: CLI and server', () => {
   });
 
   it('cart-state.js produces R2 counts 1, 0, 2, 0, 1', async () => {
-    const { createCartState } = await import(path.resolve('dist/gui/cart-state.js'));
+    const { createCartState } = await import(path.resolve('dist/gui/features/cart/index.js'));
     const cart = createCartState();
     const a = { sourceSha: 'a'.repeat(40), sourcePath: 'a.bin', oid: '1'.repeat(64) };
     const b = { sourceSha: 'a'.repeat(40), sourcePath: 'b.bin', oid: '2'.repeat(64) };
@@ -615,7 +615,7 @@ describe('P4: CLI and server', () => {
     }
   });
 
-  it('v0.5.19: cold-start /api/snapshots returns 200 with null headSha, detached HEAD returns null headRef, and /gui/graph-state.js serves JS', async () => {
+  it('v0.5.19: cold-start /api/snapshots returns 200 with null headSha, detached HEAD returns null headRef, and /gui/features/graph/index.js serves JS', async () => {
     const { startServer: startBuiltServer } = (await import(
       path.resolve('dist/service/server.js')
     )) as { startServer: typeof startServer };
@@ -643,7 +643,7 @@ describe('P4: CLI and server', () => {
       assert.deepEqual(snaps.edges, []);
       assert.equal(snaps.headSha, rev.headSha);
 
-      const jsRes = await fetch(`${srv.url}/gui/graph-state.js`);
+      const jsRes = await fetch(`${srv.url}/gui/features/graph/index.js`);
       assert.equal(jsRes.status, 200);
       assert.match(jsRes.headers.get('content-type') ?? '', /text\/javascript/);
     } finally {

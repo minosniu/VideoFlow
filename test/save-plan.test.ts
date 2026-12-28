@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { appliedRecordKey, readAppliedRecords } from '../src/apply-records.js';
-import { applyCart, computeWorkspaceId, releaseStaleAppliedRecords } from '../src/cart.js';
+import { applyCart, computeWorkspaceId, releaseStaleAppliedRecords } from '../src/features/cart/index.js';
 import { BlockedError, SaveFailedError, VideoFlowError } from '../src/errors.js';
 import { checkoutCommit } from '../src/git/checkout.js';
 import { lfsObjectPath } from '../src/git/lfs.js';

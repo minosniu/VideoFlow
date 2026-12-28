@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const loadGraphLayout = async () =>
-  import(pathToFileURL(path.resolve('src/gui/graph-layout.js')).href);
+  import(pathToFileURL(path.join(process.cwd(), 'src', 'features', 'graph', 'gui', 'index.js')).href);
 
 function parseFixture(filename: string) {
   const raw = fs.readFileSync(path.resolve('test/fixtures', filename), 'utf8').trim();
@@ -449,11 +449,14 @@ describe('v0.5.10 graph-layout', () => {
 
   it('v0.5.17 static guards: unified render path, no graphMode/releaseGraphToSnapshots, refreshGraph guards', () => {
     const guiDir = path.resolve(process.cwd(), 'src/gui');
-    for (const file of fs.readdirSync(guiDir)) {
-      if (!file.endsWith('.js') && !file.endsWith('.html')) continue;
-      const content = fs.readFileSync(path.join(guiDir, file), 'utf8');
-      assert.equal(content.includes('graphMode'), false, `${file} must not reference graphMode`);
-      assert.equal(content.includes('releaseGraphToSnapshots'), false, `${file} must not reference releaseGraphToSnapshots`);
+    const graphGuiDir = path.resolve(process.cwd(), 'src/features/graph/gui');
+    for (const dir of [guiDir, graphGuiDir]) {
+      for (const file of fs.readdirSync(dir)) {
+        if (!file.endsWith('.js') && !file.endsWith('.html')) continue;
+        const content = fs.readFileSync(path.join(dir, file), 'utf8');
+        assert.equal(content.includes('graphMode'), false, `${file} must not reference graphMode`);
+        assert.equal(content.includes('releaseGraphToSnapshots'), false, `${file} must not reference releaseGraphToSnapshots`);
+      }
     }
     const html = fs.readFileSync(path.join(guiDir, 'index.html'), 'utf8');
     const renderStart = html.indexOf('function renderGraph()');
@@ -474,7 +477,7 @@ describe('v0.5.10 graph-layout', () => {
     assert.equal(modal.includes('loadReleases'), false);
 
     assert.equal(html.includes('createGraphRefresher('), true, 'refreshGraph must use createGraphRefresher');
-    const revSync = fs.readFileSync(path.join(guiDir, 'revision-sync.js'), 'utf8');
+    const revSync = fs.readFileSync(path.join(graphGuiDir, 'revision-sync.js'), 'utf8');
     assert.equal(revSync.includes('if (mySeq !== seq)'), true, 'createGraphRefresher must check seq');
     const saveStart = html.indexOf("$('save-confirm').addEventListener");
     const saveEnd = html.indexOf('async function refreshGraph', saveStart);

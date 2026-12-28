@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { computeWorkspaceId } from '../cart.js';
+import { computeWorkspaceId } from '../features/cart/index.js';
 import { EXIT_CODE, GitError, ReleaseError, VideoFlowError } from '../errors.js';
 import { runGit } from './exec.js';
 import { lfsAttr, parseLfsPointer } from './lfs.js';
@@ -11,7 +11,7 @@ import {
   MAX_RELEASES,
   MAX_SOURCES_MANIFEST_BYTES,
   nearestUpstreamReleaseShas,
-} from './relations.js';
+} from '../features/graph/index.js';
 import { readBlobsBatch } from './snapshots.js';
 
 export const MAX_RELEASE_BODY_BYTES = 16 * 1024;
