@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.28
+
+- **Grid feature-folder pilot (PR #65)**: Moved `grid-state.js`, `grid-player.js`, `grid-state.test.ts` (from `test/v0526-grid.test.ts`), and `grid-ui.test.ts` (from `test/v0525-grid.test.ts`) into `src/features/grid/`; added explicit named-export entry point `src/features/grid/index.js`; removed `preview-state.js` re-export from `grid-state.js`; merged Grid imports in `src/gui/index.html` to `/gui/features/grid/index.js`; updated `scripts/build-gui.mjs`, `tsconfig.json`, and `tsconfig.test.json` to copy feature browser modules and exclude tests from `dist/`; updated `src/service/server.ts` allowlist to `features/grid/*` and return HTTP `404` on `ENOENT`/`ENOTDIR`; updated `test:core`/`test` scripts and `test/test-groups.test.ts`; added `test/feature-boundaries.test.ts` (Rules 1–7); tightened `scripts/release/check-pack.mjs`.
+- **Dead code cleanup (PR #60)**: Removed dead code from `src/save.ts`.
+- **Release wrap-up**: Bumped version to `0.5.28`.
+
 ## 0.5.27
 
 - **Core independence & workflow decoupling (T1–T7)**: Moved OpenMontage and Multica integration docs to `skills/videoflow/integrations/` with redirect stubs in `references/`; rewrote `SKILL.md` as a tool-neutral single entry with a task → document routing table; split `skill-docs` tests into core and integration suites and moved `cold-start-rehearsal`, `prompt-trace`, and its fixtures under `test/integrations/`; added `test:core`, `test:integration`, and `test/test-groups.test.ts`; added `scripts/release/verify-skill-bundle.mjs`, `test/skill-bundle.test.ts`, and `test/v0527-core-independence.test.ts`; added `footage/notes.txt` to forbidden artifact paths and `.skill` bundle verification in `.github/workflows/release.yml`; updated README, guides, and bumped version to `0.5.27`.
