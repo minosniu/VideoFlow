@@ -80,8 +80,9 @@ const GUI_JS_ALLOWLIST = new Set([
   'deep-link.js',
   'readonly-view.js',
   'artifact-viewer.js',
-  'grid-state.js',
-  'grid-player.js',
+  'features/grid/index.js',
+  'features/grid/grid-state.js',
+  'features/grid/grid-player.js',
   'compare-state.js',
 ]);
 const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
@@ -370,21 +371,39 @@ export async function startServer(
       if (method === 'GET' && pathname.startsWith('/gui/')) {
         const file = pathname.slice('/gui/'.length);
         if (GUI_JS_ALLOWLIST.has(file)) {
-          const js = fs.readFileSync(path.join(GUI_DIR, file));
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Content-Length', String(js.length));
-          res.end(js);
+          try {
+            const js = fs.readFileSync(path.join(GUI_DIR, file));
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Length', String(js.length));
+            res.end(js);
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+              sendJson(res, 404, { code: 'NOT_FOUND', error: `Not found: ${pathname}` });
+            } else {
+              throw err;
+            }
+          }
           return;
         }
         if (GUI_CSS_ALLOWLIST.has(file)) {
-          const css = fs.readFileSync(path.join(GUI_DIR, file));
-          res.statusCode = 200;
-          res.setHeader('Content-Type', 'text/css; charset=utf-8');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Content-Length', String(css.length));
-          res.end(css);
+          try {
+            const css = fs.readFileSync(path.join(GUI_DIR, file));
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/css; charset=utf-8');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.setHeader('Content-Length', String(css.length));
+            res.end(css);
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException)?.code;
+            if (code === 'ENOENT' || code === 'ENOTDIR') {
+              sendJson(res, 404, { code: 'NOT_FOUND', error: `Not found: ${pathname}` });
+            } else {
+              throw err;
+            }
+          }
           return;
         }
       }

@@ -174,15 +174,9 @@
     } from '/gui/graph-state.js';
     import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState, isInHoverBridge, placePopover } from '/gui/preview-state.js';
-    import { createGridPlayer as initGridPlayer } from '/gui/grid-player.js';
-    import { initReleaseModal } from '/gui/release-modal.js';
-    import {
-      artifactErrorMessage,
-      createArtifactViewerState,
-      formatArtifactContent,
-    } from '/gui/artifact-viewer.js';
     import {
       commitBatch,
+      createGridPlayer as initGridPlayer,
       createGridState,
       createPlayerTable,
       gridKey,
@@ -190,7 +184,13 @@
       planGridAdd,
       shouldAutoplayNew,
       toggleLabelKey,
-    } from '/gui/grid-state.js';
+    } from '/gui/features/grid/index.js';
+    import { initReleaseModal } from '/gui/release-modal.js';
+    import {
+      artifactErrorMessage,
+      createArtifactViewerState,
+      formatArtifactContent,
+    } from '/gui/artifact-viewer.js';
     import {
       buildComparePair,
       checkProbeResponse,

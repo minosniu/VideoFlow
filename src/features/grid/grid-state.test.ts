@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const ROOT = process.cwd();
-const gridStateUrl = pathToFileURL(path.join(ROOT, 'src', 'gui', 'grid-state.js')).href;
+const gridStateUrl = pathToFileURL(path.join(ROOT, 'src', 'features', 'grid', 'grid-state.js')).href;
 
 describe('v0.5.26 grid state (R1)', () => {
   it('single and batch add via planGridAdd without mutating state', async () => {

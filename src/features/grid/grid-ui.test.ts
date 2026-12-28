@@ -7,7 +7,8 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const ROOT = process.cwd();
-const gridStateUrl = pathToFileURL(path.join(ROOT, 'src', 'gui', 'grid-state.js')).href;
+const gridStateUrl = pathToFileURL(path.join(ROOT, 'src', 'features', 'grid', 'grid-state.js')).href;
+const previewStateUrl = pathToFileURL(path.join(ROOT, 'src', 'gui', 'preview-state.js')).href;
 const i18nUrl = pathToFileURL(path.join(ROOT, 'src', 'gui', 'i18n.js')).href;
 
 describe('v0.5.25 inline grid playback', () => {
@@ -105,7 +106,7 @@ describe('v0.5.25 inline grid playback', () => {
   });
 
   it('U5: isInHoverBridge handles below and above placements', async () => {
-    const { isInHoverBridge } = await import(gridStateUrl);
+    const { isInHoverBridge } = await import(previewStateUrl);
     const anchorBelow = { left: 100, right: 200, top: 100, bottom: 120 };
     const popBelow = { left: 120, right: 460, top: 126, bottom: 350 };
     assert.equal(isInHoverBridge({ x: 150, y: 123 }, anchorBelow, popBelow, 'below'), true);
@@ -119,7 +120,7 @@ describe('v0.5.25 inline grid playback', () => {
   });
 
   it('U6: placePopover flips above near bottom and stays within viewport margin', async () => {
-    const { placePopover } = await import(gridStateUrl);
+    const { placePopover } = await import(previewStateUrl);
     const viewport = { width: 1280, height: 720 };
     const popSize = { width: 340, height: 240 };
 
@@ -140,11 +141,13 @@ describe('v0.5.25 inline grid playback', () => {
     assert.ok(html.includes('id="pop-grid-add"'), 'missing #pop-grid-add');
     assert.ok(html.includes('id="pop-grid-compare"'), 'missing #pop-grid-compare');
     assert.ok(html.includes('id="compare-status"'), 'missing #compare-status');
-    assert.ok(html.includes("from '/gui/grid-state.js'"), 'missing grid-state.js import');
-    assert.ok(html.includes("from '/gui/grid-player.js'"), 'missing grid-player.js import');
+    assert.ok(html.includes("from '/gui/features/grid/index.js'"), 'missing grid index.js import');
+    assert.ok(!html.includes("from '/gui/grid-state.js'"), 'unexpected old grid-state.js import');
+    assert.ok(!html.includes("from '/gui/grid-player.js'"), 'unexpected old grid-player.js import');
+    assert.ok(html.includes('createGridPlayer as initGridPlayer'), 'missing createGridPlayer as initGridPlayer alias');
     assert.ok(html.includes("from '/gui/compare-state.js'"), 'missing compare-state.js import');
     assert.ok(html.includes("from '/gui/preview-state.js'"), 'missing preview-state.js import');
-    const gridPlayerSrc = fs.readFileSync(path.join(ROOT, 'src', 'gui', 'grid-player.js'), 'utf8');
+    const gridPlayerSrc = fs.readFileSync(path.join(ROOT, 'src', 'features', 'grid', 'grid-player.js'), 'utf8');
     assert.ok(gridPlayerSrc.includes("video.setAttribute('muted', '')"), 'missing muted attribute on grid video');
     assert.ok(gridPlayerSrc.includes("video.setAttribute('playsinline', '')"), 'missing playsinline attribute on grid video');
 
@@ -218,8 +221,7 @@ describe('v0.5.25 inline grid playback', () => {
         }
       }
 
-      assert.ok(queue.includes('/gui/grid-state.js'), 'index.html must import /gui/grid-state.js');
-      assert.ok(queue.includes('/gui/grid-player.js'), 'index.html must import /gui/grid-player.js');
+      assert.ok(queue.includes('/gui/features/grid/index.js'), 'index.html must import /gui/features/grid/index.js');
       assert.ok(queue.includes('/gui/preview-state.js'), 'index.html must import /gui/preview-state.js');
 
       while (queue.length > 0) {
@@ -247,8 +249,9 @@ describe('v0.5.25 inline grid playback', () => {
         }
       }
 
-      assert.ok(visited.has('/gui/grid-state.js'));
-      assert.ok(visited.has('/gui/grid-player.js'));
+      assert.ok(visited.has('/gui/features/grid/index.js'));
+      assert.ok(visited.has('/gui/features/grid/grid-state.js'));
+      assert.ok(visited.has('/gui/features/grid/grid-player.js'));
       assert.ok(visited.has('/gui/compare-state.js'));
       assert.ok(visited.has('/gui/preview-state.js'));
     } finally {
