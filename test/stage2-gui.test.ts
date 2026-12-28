@@ -61,7 +61,7 @@ describe('Stage 2 GUI modules and i18n', () => {
   });
 
   it('createGraphRefresher commits baseline only when all three succeed and seq is fresh', async () => {
-    const { createGraphRefresher } = await import(path.resolve('dist/gui/revision-sync.js'));
+    const { createGraphRefresher } = await import(path.resolve('dist/gui/features/graph/index.js'));
     const calls: string[] = [];
     const refresher = createGraphRefresher({
       getRevision: async () => {
@@ -95,7 +95,7 @@ describe('Stage 2 GUI modules and i18n', () => {
   });
 
   it('createRevisionPoller skips in-flight, pauses when hidden, and stops on 401', async () => {
-    const { createRevisionPoller } = await import(path.resolve('dist/gui/revision-sync.js'));
+    const { createRevisionPoller } = await import(path.resolve('dist/gui/features/graph/index.js'));
     let visible = true;
     let changed = '';
     let unauth = 0;
@@ -155,7 +155,7 @@ describe('Stage 2 GUI modules and i18n', () => {
   it('v0.5.21 S3: static checks on index.html and new i18n keys', async () => {
     const html = fs.readFileSync(path.resolve('src/gui/index.html'), 'utf8');
     // Uses createGraphRefresher
-    assert.match(html, /import\s*\{[^}]*createGraphRefresher[^}]*\}\s*from\s*'\/gui\/revision-sync\.js'/);
+    assert.match(html, /import\s*\{[^}]*createGraphRefresher[^}]*\}\s*from\s*'\/gui\/features\/graph\/index\.js'/);
     // reuse-popover Escape handler present
     assert.match(html, /reuse-popover['"]\)\.style\.display\s*===\s*'block'/);
     // Checkout button guard

@@ -145,7 +145,7 @@ describe('v0.5.25 inline grid playback', () => {
     assert.ok(!html.includes("from '/gui/grid-state.js'"), 'unexpected old grid-state.js import');
     assert.ok(!html.includes("from '/gui/grid-player.js'"), 'unexpected old grid-player.js import');
     assert.ok(html.includes('createGridPlayer as initGridPlayer'), 'missing createGridPlayer as initGridPlayer alias');
-    assert.ok(html.includes("from '/gui/compare-state.js'"), 'missing compare-state.js import');
+    assert.ok(html.includes("from '/gui/features/compare/index.js'"), 'missing compare feature import');
     assert.ok(html.includes("from '/gui/preview-state.js'"), 'missing preview-state.js import');
     const gridPlayerSrc = fs.readFileSync(path.join(ROOT, 'src', 'features', 'grid', 'grid-player.js'), 'utf8');
     assert.ok(gridPlayerSrc.includes("video.setAttribute('muted', '')"), 'missing muted attribute on grid video');
@@ -252,7 +252,7 @@ describe('v0.5.25 inline grid playback', () => {
       assert.ok(visited.has('/gui/features/grid/index.js'));
       assert.ok(visited.has('/gui/features/grid/grid-state.js'));
       assert.ok(visited.has('/gui/features/grid/grid-player.js'));
-      assert.ok(visited.has('/gui/compare-state.js'));
+      assert.ok(visited.has('/gui/features/compare/index.js'));
       assert.ok(visited.has('/gui/preview-state.js'));
     } finally {
       await srv.close();

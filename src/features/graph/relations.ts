@@ -1,8 +1,8 @@
-import { EXIT_CODE, VideoFlowError } from '../errors.js';
-import { gitStdout, runGit } from './exec.js';
-import { EXCLUDED_REF_ARGS } from './ref-scope.js';
-import { lfsAttr, parseLfsPointer } from './lfs.js';
-import { readBlobsBatch } from './snapshots.js';
+import { EXIT_CODE, VideoFlowError } from '../../errors.js';
+import { gitStdout, runGit } from '../../git/exec.js';
+import { EXCLUDED_REF_ARGS } from '../../git/ref-scope.js';
+import { lfsAttr, parseLfsPointer } from '../../git/lfs.js';
+import { readBlobsBatch } from '../../git/snapshots.js';
 
 export const SOURCES_MANIFEST_PATH = '.videoflow/sources.json';
 export const MAX_SOURCES_MANIFEST_BYTES = 256 * 1024;

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { computeWorkspaceId } from '../src/cart.js';
+import { computeWorkspaceId } from '../src/features/cart/index.js';
 import { LockedError, ReleaseError, VideoFlowError, EXIT_CODE } from '../src/errors.js';
 import {
   createReleaseTag,
@@ -14,7 +14,7 @@ import {
   ReleasePreviewError,
   validateReleaseRequest,
 } from '../src/git/release.js';
-import { buildReleaseGraph, MAX_RELEASES } from '../src/git/relations.js';
+import { buildReleaseGraph, MAX_RELEASES } from '../src/features/graph/index.js';
 import { listSnapshots } from '../src/git/snapshots.js';
 import { errorToStatus, startServer } from '../src/service/server.js';
 

@@ -7,12 +7,12 @@ import {
   removeAppliedRecords,
   upsertAppliedRecords,
   type AppliedRecordsMap,
-} from './apply-records.js';
-import { ConflictError, EXIT_CODE, InvalidPathError, VideoFlowError } from './errors.js';
-import { gitStdout, runGit } from './git/exec.js';
-import { checkObject, hashFile, lfsAttr, lfsObjectPath, parseLfsPointer } from './git/lfs.js';
-import { withWriteLock } from './git/lock.js';
-import { assertPosixRelativePath } from './paths.js';
+} from '../../apply-records.js';
+import { ConflictError, EXIT_CODE, InvalidPathError, VideoFlowError } from '../../errors.js';
+import { gitStdout, runGit } from '../../git/exec.js';
+import { checkObject, hashFile, lfsAttr, lfsObjectPath, parseLfsPointer } from '../../git/lfs.js';
+import { withWriteLock } from '../../git/lock.js';
+import { assertPosixRelativePath } from '../../paths.js';
 
 const SHA_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const OID_RE = /^[0-9a-f]{64}$/;

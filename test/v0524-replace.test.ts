@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { computeWorkspaceId } from '../src/cart.js';
+import { computeWorkspaceId } from '../src/features/cart/index.js';
 import { BlockedError } from '../src/errors.js';
 import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
 import { saveCartPlan } from '../src/save.js';

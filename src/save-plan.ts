@@ -10,9 +10,9 @@ import {
   probeCaseInsensitive,
   type CartItemInput,
   type PlannedCartItem,
-} from './cart.js';
+} from './features/cart/index.js';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
-import { proposeDraftBranch } from './git/draft-branch.js';
+import { proposeDraftBranch } from './features/graph/index.js';
 import { runGit } from './git/exec.js';
 import { hashFile, isSecretPath, lfsAttr, parseLfsPointer } from './git/lfs.js';
 import { headRef, headSha } from './git/snapshots.js';

@@ -11,7 +11,7 @@ import {
   planCart,
   releaseStaleAppliedRecords,
   validateCartRequest,
-} from '../cart.js';
+} from '../features/cart/index.js';
 import {
   checkoutCommit,
   MAX_CHECKOUT_BODY_BYTES,
@@ -28,7 +28,7 @@ import {
   validateReleaseRequest,
 } from '../git/release.js';
 import { checkObject, lfsObjectPath, resolveGitCommonDir } from '../git/lfs.js';
-import { buildReleaseGraph, buildSnapshotReuse } from '../git/relations.js';
+import { buildReleaseGraph, buildSnapshotReuse } from '../features/graph/index.js';
 import { runGit } from '../git/exec.js';
 import { isExcludedRef } from '../git/ref-scope.js';
 import {
@@ -67,23 +67,26 @@ export interface ServerHandle {
 
 const GUI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'gui');
 const GUI_JS_ALLOWLIST = new Set([
-  'cart-state.js',
-  'graph-layout.js',
-  'graph-state.js',
   'preview-state.js',
   'i18n.js',
   'checkout-state.js',
   'api-client.js',
   'release-state.js',
   'release-modal.js',
-  'revision-sync.js',
   'deep-link.js',
   'readonly-view.js',
   'artifact-viewer.js',
   'features/grid/index.js',
   'features/grid/grid-state.js',
   'features/grid/grid-player.js',
-  'compare-state.js',
+  'features/cart/index.js',
+  'features/cart/cart-state.js',
+  'features/compare/index.js',
+  'features/compare/compare-state.js',
+  'features/graph/index.js',
+  'features/graph/graph-layout.js',
+  'features/graph/graph-state.js',
+  'features/graph/revision-sync.js',
 ]);
 const GUI_CSS_ALLOWLIST = new Set(['styles.css']);
 

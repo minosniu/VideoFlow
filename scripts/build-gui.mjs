@@ -13,9 +13,25 @@ function shouldSkip(name) {
 
 fs.mkdirSync(guiOut, { recursive: true });
 
-// Remove stale moved Grid files without clearing dist/gui (preserve tsc output like range.js).
-for (const stale of ['grid-state.js', 'grid-player.js']) {
+// Remove stale moved browser files without clearing dist/gui (preserve tsc output like range.js).
+for (const stale of [
+  'grid-state.js',
+  'grid-player.js',
+  'cart-state.js',
+  'compare-state.js',
+  'graph-layout.js',
+  'graph-state.js',
+  'revision-sync.js',
+]) {
   fs.rmSync(path.join(guiOut, stale), { force: true });
+}
+
+// Remove stale moved Node outputs from dist/.
+const distOut = path.join(root, 'dist');
+for (const stem of ['cart', 'git/relations', 'git/draft-branch']) {
+  for (const suffix of ['.js', '.js.map', '.d.ts', '.d.ts.map']) {
+    fs.rmSync(path.join(distOut, `${stem}${suffix}`), { force: true });
+  }
 }
 
 // Rebuild dist/gui/features from scratch.
@@ -31,7 +47,8 @@ for (const entry of fs.readdirSync(guiSrc, { withFileTypes: true })) {
 if (fs.existsSync(featuresSrc)) {
   for (const feature of fs.readdirSync(featuresSrc, { withFileTypes: true })) {
     if (!feature.isDirectory()) continue;
-    const srcDir = path.join(featuresSrc, feature.name);
+    const guiSubdir = path.join(featuresSrc, feature.name, 'gui');
+    const srcDir = fs.existsSync(guiSubdir) ? guiSubdir : path.join(featuresSrc, feature.name);
     const outDir = path.join(featuresOut, feature.name);
     const files = fs
       .readdirSync(srcDir, { withFileTypes: true })

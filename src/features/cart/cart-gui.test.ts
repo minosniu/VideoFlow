@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { describe, it } from 'node:test';
-// @ts-expect-error -- plain JS GUI module
-import { createCartState } from '../../src/gui/cart-state.js';
-// @ts-expect-error -- plain JS GUI module
-import { assetRowActions, cartButtonState, filterAssets } from '../../src/gui/readonly-view.js';
+import { pathToFileURL } from 'node:url';
+
+const ROOT = process.cwd();
+const { createCartState } = await import(
+  pathToFileURL(path.join(ROOT, 'src', 'features', 'cart', 'gui', 'index.js')).href
+);
+const { assetRowActions, cartButtonState, filterAssets } = await import(
+  pathToFileURL(path.join(ROOT, 'src', 'gui', 'readonly-view.js')).href
+);
 
 function makeFakeStorage() {
   const map = new Map();

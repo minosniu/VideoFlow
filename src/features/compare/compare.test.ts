@@ -4,8 +4,8 @@ import { describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const ROOT = process.cwd();
-const compareStateUrl = pathToFileURL(path.join(ROOT, 'src', 'gui', 'compare-state.js')).href;
-const revisionSyncUrl = pathToFileURL(path.join(ROOT, 'src', 'gui', 'revision-sync.js')).href;
+const compareStateUrl = pathToFileURL(path.join(ROOT, 'src', 'features', 'compare', 'index.js')).href;
+const revisionSyncUrl = pathToFileURL(path.join(ROOT, 'src', 'features', 'graph', 'gui', 'index.js')).href;
 
 const SHA_S = 'a'.repeat(40);
 const SHA_H = 'b'.repeat(40);

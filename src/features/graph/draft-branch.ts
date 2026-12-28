@@ -1,5 +1,5 @@
-import { EXIT_CODE, VideoFlowError } from '../errors.js';
-import { runGit } from './exec.js';
+import { EXIT_CODE, VideoFlowError } from '../../errors.js';
+import { runGit } from '../../git/exec.js';
 
 const DRAFT_BRANCH_RE = /^draft\/\d{8}-\d{4}-[0-9a-f]{7}(-([2-9]|[1-9]\d))?$/;
 export const ZERO_OID = '0'.repeat(40);

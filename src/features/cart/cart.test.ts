@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { applyCart, CartRollbackError, computeWorkspaceId, planCart, validateCartRequest } from '../src/cart.js';
-import { lfsObjectPath } from '../src/git/lfs.js';
-import { readSnapshotAssets, resolveCommit } from '../src/git/snapshots.js';
+import { applyCart, CartRollbackError, computeWorkspaceId, planCart, validateCartRequest } from './cart.js';
+import { lfsObjectPath } from '../../git/lfs.js';
+import { readSnapshotAssets, resolveCommit } from '../../git/snapshots.js';
 
 function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, {

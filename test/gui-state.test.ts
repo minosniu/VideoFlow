@@ -7,6 +7,10 @@ import { assetKindFromPath } from '../src/git/snapshots.js';
 
 const loadGui = async (file: string) =>
   import(pathToFileURL(path.resolve('src/gui', file)).href);
+const loadCart = async () =>
+  import(pathToFileURL(path.resolve('src/features/cart/gui/index.js')).href);
+const loadGraph = async () =>
+  import(pathToFileURL(path.resolve('src/features/graph/gui/index.js')).href);
 
 describe('P1: pure UI state modules and asset kind', () => {
   it('assetKindFromPath maps image/video/audio/other', () => {
@@ -18,7 +22,7 @@ describe('P1: pure UI state modules and asset kind', () => {
   });
 
   it('layoutGraph handles merge (2 edges), octopus (3 edges), and missing parent stub', async () => {
-    const { layoutGraph } = await loadGui('graph-layout.js');
+    const { layoutGraph } = await loadGraph();
     const result = layoutGraph(
       [
         { sha: 'oct', parents: ['p1', 'p2', 'p3'] },
@@ -46,7 +50,7 @@ describe('P1: pure UI state modules and asset kind', () => {
   });
 
   it('cart-state tracks checked state, toggle, checkedItems, and removeMany', async () => {
-    const { createCartState } = await loadGui('cart-state.js');
+    const { createCartState } = await loadCart();
     const cart = createCartState();
     const a = { sourceSha: 's1', sourcePath: 'a.mp4', oid: 'o1' };
     const b = { sourceSha: 's2', sourcePath: 'b.png', oid: 'o2' };
@@ -117,7 +121,7 @@ describe('P1: pure UI state modules and asset kind', () => {
       tagClickKey,
       resolveTagCheckout,
     } = await loadGui('checkout-state.js');
-    const { resolveGraphView } = await loadGui('graph-layout.js');
+    const { resolveGraphView } = await loadGraph();
 
     let now = 1000;
     const ctrl = createGraphClickController({ windowMs: 400, now: () => now });
@@ -208,7 +212,7 @@ describe('P1: pure UI state modules and asset kind', () => {
       shouldAutoSelectHead,
       releaseButtonState,
       headStatusText,
-    } = await loadGui('graph-state.js');
+    } = await loadGraph();
 
     assert.equal(shouldShowMainlineHint({ commitCount: 0, effectiveFilter: 'all', mainlineConfirmed: false }), false);
     assert.equal(shouldShowMainlineHint({ commitCount: 2, effectiveFilter: 'all', mainlineConfirmed: false }), true);
@@ -244,7 +248,7 @@ describe('P1: pure UI state modules and asset kind', () => {
   });
 
   it('v0.5.21 S3: cart-state persistence, validation, and applyAvailability', async () => {
-    const { createCartState } = await loadGui('cart-state.js');
+    const { createCartState } = await loadCart();
     const store = new Map<string, string>();
     const storage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -303,7 +307,7 @@ describe('P1: pure UI state modules and asset kind', () => {
   });
 
   it('v0.5.26 R4: pendingCount and applyAvailability cover both add and replace items', async () => {
-    const { createCartState } = await loadGui('cart-state.js');
+    const { createCartState } = await loadCart();
     const store = new Map<string, string>();
     const storage = {
       getItem: (k: string) => store.get(k) ?? null,
@@ -420,7 +424,7 @@ describe('P1: pure UI state modules and asset kind', () => {
   });
 
   it('v0.5.23: cart-state add/drop management, legacy hydrate, and reconcileDropsWithHead', async () => {
-    const { createCartState } = await loadGui('cart-state.js');
+    const { createCartState } = await loadCart();
     const store = new Map<string, string>();
     const storage = {
       getItem: (k: string) => store.get(k) ?? null,

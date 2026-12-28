@@ -1,8 +1,41 @@
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
 
 const ALLOWED_EXACT = new Set(['package.json', 'README.md', 'LICENSE']);
+
+const REQUIRED_FEATURE_FILES = [
+  // Node feature files (5)
+  'dist/features/cart/index.js',
+  'dist/features/cart/cart.js',
+  'dist/features/graph/index.js',
+  'dist/features/graph/relations.js',
+  'dist/features/graph/draft-branch.js',
+  // Browser feature files (11)
+  'dist/gui/features/cart/index.js',
+  'dist/gui/features/cart/cart-state.js',
+  'dist/gui/features/compare/index.js',
+  'dist/gui/features/compare/compare-state.js',
+  'dist/gui/features/graph/index.js',
+  'dist/gui/features/graph/graph-layout.js',
+  'dist/gui/features/graph/graph-state.js',
+  'dist/gui/features/graph/revision-sync.js',
+  'dist/gui/features/grid/index.js',
+  'dist/gui/features/grid/grid-state.js',
+  'dist/gui/features/grid/grid-player.js',
+];
+
+const REQUIRED_FEATURE_SET = new Set(REQUIRED_FEATURE_FILES);
+
+const FORBIDDEN_OLD_PATHS = [
+  'dist/cart.js',
+  'dist/git/relations.js',
+  'dist/git/draft-branch.js',
+  'dist/gui/cart-state.js',
+  'dist/gui/compare-state.js',
+  'dist/gui/graph-layout.js',
+  'dist/gui/graph-state.js',
+  'dist/gui/revision-sync.js',
+];
 
 function isAllowedPackPath(filePath) {
   const normalized = filePath.replace(/\\/g, '/');
@@ -10,6 +43,9 @@ function isAllowedPackPath(filePath) {
   if (ALLOWED_EXACT.has(normalized)) return true;
   if (normalized.startsWith('dist/')) {
     if (normalized.endsWith('.map') || normalized.endsWith('.d.ts')) return false;
+    if (normalized.startsWith('dist/features/') || normalized.startsWith('dist/gui/features/')) {
+      return REQUIRED_FEATURE_SET.has(normalized);
+    }
     if (normalized.startsWith('dist/gui/')) {
       return normalized.endsWith('.js') || normalized.endsWith('.css') || normalized.endsWith('.html');
     }
@@ -18,6 +54,28 @@ function isAllowedPackPath(filePath) {
   }
   if (normalized.startsWith('skills/videoflow/')) return true;
   return false;
+}
+
+export function checkPackPaths(rawPaths) {
+  const paths = rawPaths.map((p) => String(p).replace(/\\/g, '/'));
+  const unexpected = paths.filter((p) => !isAllowedPackPath(p));
+  if (unexpected.length > 0) {
+    throw new Error(`Unexpected files in npm pack:\n  - ${unexpected.join('\n  - ')}`);
+  }
+
+  for (const oldPath of FORBIDDEN_OLD_PATHS) {
+    if (paths.includes(oldPath)) {
+      throw new Error(`Forbidden old path found in npm pack: ${oldPath}`);
+    }
+  }
+
+  for (const required of ['dist/cli.js', 'dist/gui/index.html', 'dist/gui/range.js', ...REQUIRED_FEATURE_FILES]) {
+    if (!paths.includes(required)) {
+      throw new Error(`Missing required ${required} in npm pack.`);
+    }
+  }
+
+  return paths;
 }
 
 export function checkPack(cwd = process.cwd()) {
@@ -32,27 +90,7 @@ export function checkPack(cwd = process.cwd()) {
     throw new Error('Unexpected npm pack --dry-run --json output.');
   }
 
-  const paths = pkgInfo.files.map((f) => String(f.path).replace(/\\/g, '/'));
-  const unexpected = paths.filter((p) => !isAllowedPackPath(p));
-  if (unexpected.length > 0) {
-    throw new Error(`Unexpected files in npm pack:\n  - ${unexpected.join('\n  - ')}`);
-  }
-
-  if (!paths.includes('dist/cli.js')) {
-    throw new Error('Missing required dist/cli.js in npm pack.');
-  }
-  if (!paths.includes('dist/gui/index.html')) {
-    throw new Error('Missing required dist/gui/index.html in npm pack.');
-  }
-  for (const required of [
-    'dist/gui/features/grid/index.js',
-    'dist/gui/features/grid/grid-state.js',
-    'dist/gui/features/grid/grid-player.js',
-  ]) {
-    if (!paths.includes(required)) {
-      throw new Error(`Missing required ${required} in npm pack.`);
-    }
-  }
+  const paths = checkPackPaths(pkgInfo.files.map((f) => f.path));
 
   return {
     name: pkgInfo.name,

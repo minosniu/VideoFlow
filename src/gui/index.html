@@ -148,7 +148,7 @@
 
   <script type="module">
     import * as api from '/gui/api-client.js';
-    import { createCartState } from '/gui/cart-state.js';
+    import { createCartState } from '/gui/features/cart/index.js';
     import {
       createGraphClickController,
       formatCompactTime,
@@ -159,19 +159,18 @@
     } from '/gui/checkout-state.js';
     import { buildDeepLinkSearch, parseDeepLink, resolveInitialSelection } from '/gui/deep-link.js';
     import { assetRowActions, canCheckout, cartButtonState, filterAssets, releaseModalView } from '/gui/readonly-view.js';
-    import { createGraphRefresher, createRevisionPoller } from '/gui/revision-sync.js';
     import {
       buildUnifiedGraph,
+      createGraphRefresher,
+      createRevisionPoller,
+      headStatusText,
       layoutGraph,
       layoutReuseCorridor,
-      resolveGraphView,
-    } from '/gui/graph-layout.js';
-    import {
-      headStatusText,
       releaseButtonState,
+      resolveGraphView,
       shouldAutoSelectHead,
       shouldShowMainlineHint,
-    } from '/gui/graph-state.js';
+    } from '/gui/features/graph/index.js';
     import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
     import { createPreviewState, isInHoverBridge, placePopover } from '/gui/preview-state.js';
     import {
@@ -198,7 +197,7 @@
       createCompareController,
       createHeadTracker,
       hasHeadChanged,
-    } from '/gui/compare-state.js';
+    } from '/gui/features/compare/index.js';
 
     const artifactViewer = createArtifactViewerState();
     let artifactRawContent = '';
