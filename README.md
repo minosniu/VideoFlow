@@ -1,4 +1,4 @@
-# VideoFlow v0.5.25
+# VideoFlow
 
 Lean Git/LFS snapshot browser and cart applicator for video projects. Zero runtime dependencies.
 
@@ -31,7 +31,7 @@ vf --version
 ```
 
 > **Options:**
-> - Pin a version: `curl -fsSL https://github.com/minosniu/VideoFlow/releases/latest/download/install.sh | sh -s -- --version v0.5.27` (or `VF_VERSION=v0.5.27`)
+> - Pin a version (**Template**): `curl -fsSL https://github.com/minosniu/VideoFlow/releases/latest/download/install.sh | sh -s -- --version <version>` (or `VF_VERSION=<version>`)
 > - Skip modifying shell profile: pass `--no-modify-path` (Windows: `-NoModifyPath`)
 > - Uninstall: `curl -fsSL https://github.com/minosniu/VideoFlow/releases/latest/download/install.sh | sh -s -- --uninstall` (Windows: `& ([scriptblock]::Create((irm https://github.com/minosniu/VideoFlow/releases/latest/download/install.ps1))) -Uninstall`)
 > - Re-running the installer upgrades `vf` atomically without touching existing versions.
@@ -43,10 +43,10 @@ npm i -g videoflow
 vf --version
 ```
 
-**From GitHub Release tarball:**
+**From GitHub Release tarball (Template):**
 
 ```bash
-npm i -g https://github.com/minosniu/VideoFlow/releases/download/v0.5.27/videoflow-0.5.27.tgz
+npm i -g https://github.com/minosniu/VideoFlow/releases/download/v<version>/videoflow-<version>.tgz
 vf --version
 ```
 
@@ -58,10 +58,7 @@ npm run build
 npm link          # makes `vf` available globally (optional; you can also run `node dist/cli.js`)
 ```
 
-> If you don't have a Git/LFS video repository handy, you can create a local demo repo first:
-> ```bash
-> bash scripts/acceptance/v0510-make-demo-repo.sh /tmp/vf-demo
-> ```
+> If you don't have a Git/LFS video repository handy, see [scripts/acceptance/](scripts/acceptance/) for the demo repository generator.
 
 ### 2. Start the web UI
 
@@ -122,7 +119,7 @@ vf release --repo <dir> --sha <full-sha> --tag <tag> [-m|--message <msg>] [--jso
 - `GET /api/release/preview?sha=<sha>` — strictly read-only release preview comparing `<sha>` against its nearest upstream annotated release tag(s), reporting `baseTags`, `multipleBaselines`, `added`, `modified`, `deleted`, `unchanged`, `reused`, and unmaterialized `missingObjects` (`422 PREVIEW_TOO_LARGE` when exceeding file/stat limits).
 - `POST /api/checkout` — safe checkout to a commit or branch tip (same-origin, 4 KB limit, 300 s git timeout for LFS smudge). Accepts `{ sha, ref?, expectedTagOid? }`; attaches to `ref` only when `refs/heads/<ref>` resolves to `sha` and `expectedTagOid` is absent, otherwise detaches HEAD. Returns `{ ok, headSha, headRef, previousRef, detached, changed }`. Error codes: `INVALID_REQUEST` (400), `INVALID_COMMIT` (400 malformed / 404 not found), `FORBIDDEN` (403), `PAYLOAD_TOO_LARGE` (413), `TAG_TARGET_MISMATCH` (409), `DIRTY_WORKTREE` (409, with `items` for tracked changes or untracked/ignored collisions), `LOCK_BUSY` (409).
 
-### Detached HEAD Save (v0.5.14)
+### Detached HEAD Save
 
 When saving from a detached HEAD (for example after double-clicking a historical commit), VideoFlow creates a new local draft branch named `draft/YYYYMMDD-HHmm-<sha7>` (with `-2` through `-99` collision suffixes) using create-only CAS, commits there without running `checkout`, and returns `createdBranch` and optional `warning` (`HEAD_ATTACH_FAILED` if HEAD moved before attaching).
 
@@ -136,11 +133,11 @@ npm test
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 
-## Unified Commit Graph (v0.5.17)
+## Unified Commit Graph
 
 The left column uses a single unified commit graph with a **Releases Only / All Commits** (`仅发布 / 全部提交`) filter toggle (`#graph-filter`). Release tags are displayed as interactive **tag pills** attached to their commit row (double-click a tag pill to checkout with `expectedTagOid`; double-click a commit row to checkout the branch or commit).
 
-## Release Relation Graph (v0.5.11)
+## Release Relation Graph
 
 `vf releases --repo <dir> [--mermaid|--json]` inspects annotated release tags and `.videoflow/sources.json` manifests in read-only mode (diagnostics are written to `stderr`).
 
@@ -185,12 +182,8 @@ On an empty repo, `/api/snapshots` returns `200` with `headSha: null`; the GUI s
 ### 3. Run the Turn 1–5 workflow (or offline rehearsal)
 
 - **Real Multica + OpenMontage workflow (Turn 1–5):** Follow [docs/guides/multica-openmontage-cold-start.md](docs/guides/multica-openmontage-cold-start.md) to run `S0 → S5` (V1 clinical cut → V2 warm cut → GUI cart cross-commit selection `K3` → V3 hybrid cut → `vf releases` graph verification).
-- **Offline rehearsal (no Multica or OpenMontage required; requires `ffmpeg`/`ffprobe`):**
-  ```bash
-  bash scripts/acceptance/v0519-cold-start-rehearsal.sh --duration 60 --keep
-  ```
-  Then open the printed repository path with `vf serve --repo <printed-repo> --port 4173` to inspect `V1 → V2 → V3` and the dashed reuse edge `V1 ⇢ V3`.
-- **Acceptance records:** See [skills/videoflow/integrations/acceptance-template.md](skills/videoflow/integrations/acceptance-template.md) for the real-environment acceptance tables (including v0.5.20 `T1–T8` results) and [docs/guides/v0.5.20-acceptance-steps.md](docs/guides/v0.5.20-acceptance-steps.md) for the step-by-step `T1–T8` natural-language acceptance guide (Given-When-Then). v0.5.21 (`docs/specs/v0.5.21.md`) 已于 2026-12-25 验收通过。
+- **Offline rehearsal (no Multica or OpenMontage required; requires `ffmpeg`/`ffprobe`):** See [scripts/acceptance/](scripts/acceptance/) for the cold-start rehearsal script, then open the printed repository path with `vf serve --repo <printed-repo> --port 4173` to inspect `V1 → V2 → V3` and the dashed reuse edge `V1 ⇢ V3`.
+- **Acceptance records:** See [skills/videoflow/integrations/acceptance-template.md](skills/videoflow/integrations/acceptance-template.md) for the real-environment acceptance tables (`T1–T8`) and [docs/guides/](docs/guides/) for the acceptance guides.
 
 ## Development Tests
 
@@ -203,7 +196,7 @@ On an empty repo, `/api/snapshots` returns `200` with `headSha: null`; the GUI s
 This project is developed with [Multica](https://github.com/multica-ai/multica).
 本项目使用 [Multica](https://github.com/multica-ai/multica) 开发。
 
-## v0.5.24 Notes
+## Add to Cart, Apply, Replace, and Save
 
 - **Three distinct actions**: *Add to cart* stages a selection in the browser/plan without modifying the repo; *Apply to worktree* writes selected new assets to disk (disabled with `HAS_REPLACE_OR_DROP` when any replace or drop is checked); *Save as new version* atomically commits the plan to Git.
 - **Safe retry (`syncStatus`)**: Journal v2 records `requestKey`, `fingerprint`, and per-step pre/post snapshots. Retrying a request with a different plan or message returns `REQUEST_MISMATCH` (HTTP 409 / CLI exit 30). Completed saves never re-sync worktree files, index, or `applied.json`; incomplete syncs return `syncStatus: "needs_review"`.

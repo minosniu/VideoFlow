@@ -1,4 +1,4 @@
-# Publish and Recovery (v0.5.18)
+# Publish and Recovery
 
 ## 主路径：预览 → `vf release`
 
@@ -22,4 +22,4 @@ git update-ref refs/videoflow/sources/<sha> <sha>
 
 ## 写锁异常处理
 
-v0.5.18 的写锁文件包含 `${pid}\n${ownerId}\n`。若遇到空文件、旧格式（仅 pid）或残留 `.reap` 锁文件，报错会包含锁文件路径。确认无其他任务运行后，按提示路径手动清理。
+写锁文件包含 `${pid}\n${ownerId}\n`。若遇到空文件、旧格式（仅 pid）或残留 `.reap` 锁文件，报错会包含锁文件路径。确认无其他任务运行后，按提示路径手动清理。

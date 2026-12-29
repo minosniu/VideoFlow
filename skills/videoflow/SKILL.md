@@ -1,9 +1,9 @@
 ---
 name: videoflow
-description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布（v0.5.23）。
+description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布。
 ---
 
-# VideoFlow Skill (v0.5.23)
+# VideoFlow Skill
 
 `/api/save/plan` 支持可选 `drops`（见 `examples/save-plan-request-drops.json`）。
 
@@ -41,7 +41,7 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 ### 4. 试剪导出（Cut）
 使用外部制作工具完成导出后，仅针对本轮改动路径执行 `vf save --repo <dir> --paths <paths...> --expect-head <sha> --expect-ref <ref> --message <msg> --json`。对照导出产物与清单文件双重校验。向用户交付审片结果时，同时提供代理 MP4 附件与不含 token 的 `<preview-url>/?sha=<fullSha>&filter=all` 链接（注意：`http://localhost:<port>` 仅在运行机器本机可访问）。如使用可选集成工具，请按下方路由表按需读取对应集成文档。
 
-### 5. 发布定义（Publish — 依据 v0.5.10 §7）
+### 5. 发布定义（Publish）
 发布是指为**用户已明确批准的试剪提交**创建**本地附注标签（annotated tag）**：
 - 不生成额外提交。
 - 不执行 `git push` 或任何外部上传。
@@ -69,23 +69,23 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 - [integrations/openmontage/prompt-routing.md](integrations/openmontage/prompt-routing.md) — 可选：OpenMontage 提示词路由、防漂移检查与反例禁令
 - [integrations/acceptance-template.md](integrations/acceptance-template.md) — 可选：联合验收记录模板
 
-## v0.5.11 Sources Manifest & Release Graph
+## 来源记录与发布图谱
 
 - `saveCartPlan` records reused LFS assets in `.videoflow/sources.json` (version 1, raw JSON via `--no-filters`, increment-only).
 - Untagged `sourceSha` commits not reachable from any `refs/tags` or `refs/heads` are pinned to `refs/videoflow/sources/<sha>`.
 - Use `vf releases --repo <dir> [--mermaid|--json]` or `GET /api/graph/releases` to inspect release ancestry (`-->`) and LFS asset reuse (`-.->`) read-only.
 - Use `GET /api/release/preview` (read-only) to inspect diff counts against nearest upstream annotated tags and unmaterialized local LFS objects before publishing.
 
-## v0.5.18 Remote Preview & Concurrency Safety
+## 远程预览与并发写入安全
 
 - `vf serve` supports repeatable `--public-origin <https://host>` (requires `VF_ACCESS_TOKEN`, min 16 bytes) and `--read-only`, with `POST /api/auth/login` cookie login and `GET /api/revision` polling.
 - `vf save --paths` supports `--expect-head <sha>` and `--expect-ref <HEAD|refs/heads/...>` to prevent HEAD drift under concurrent edits.
 - Pin failures emit `SOURCE_PIN_FAILED` warning without aborting manifest/index sync or record cleanup.
 
-## v0.5.21 Read-Only Artifact Viewer
+## 只读产物查看
 
 - `GET /api/show` includes `textArtifacts` (non-LFS text files under `artifacts/` and `.videoflow/sources.json`).
 - `GET /api/artifact?sha=<fullSha>&path=<p>` serves read-only text artifacts with `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
 
-## v0.5.24
+## Apply 与 Save
 Keep add-to-cart, apply, and save separate. `vf save --plan` returns `syncStatus` (`completed`|`needs_review`), `REQUEST_MISMATCH` (409/exit 30), and `REPLACE_PAIR_INVALID` (409). See `references/api-walkthrough.md`.
