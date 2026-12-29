@@ -4,10 +4,25 @@
 
 ## 1. 环境约束
 - 仅支持 `local_directory` + `in_place` 工作区模式。
-- Skill 安装（任选其一，始终指向具体 tag 而非 `main`）：
-  1. GitHub URL 导入（**模板**）：`multica skill import --url https://github.com/minosniu/VideoFlow/tree/v<version>/skills/videoflow --output json`
-  2. Release 归档导入（**模板**）：`multica skill import --file videoflow-skill-v<version>.skill --output json`
-  3. npm 本地安装导入：`multica skill import --dir "$(vf skill path)" --output json`
+- Skill 安装（任选其一，始终指向具体 tag 而非 `main`；并非所有助手都接受 `.skill` 归档）：
+  ```sh
+  # 1. GitHub URL 导入（模板）
+  multica skill import --url https://github.com/minosniu/VideoFlow/tree/v<version>/skills/videoflow --output json
+  # 2. Release 归档导入（模板）
+  multica skill import --file videoflow-skill-v<version>.skill --output json
+  # 3. npm 本地安装导入
+  multica skill import --dir "$(vf skill path)" --output json
+  ```
+  - 下载与校验 `.skill` 归档：
+    ```sh
+    version=<version>
+    base="https://github.com/minosniu/VideoFlow/releases/download/v${version}"
+    curl -fsSLO "$base/videoflow-skill-v${version}.skill"
+    curl -fsSLO "$base/SHA256SUMS"
+    grep "  videoflow-skill-v${version}.skill\$" SHA256SUMS | shasum -a 256 -c -
+    ```
+    看到 `videoflow-skill-v<version>.skill: OK` 后再执行导入。在 Linux 上也可以使用 `sha256sum -c -`。
+  - 离线环境：断网前先下载 `.skill` 归档和 `SHA256SUMS` 两个文件，拷到目标机器后先完成校验，再执行 `--file` 导入。
   - 绑定到 Agent：`multica agent skills add <agent-id> --skill-ids <skill-id>`，并用 `multica agent skills list <agent-id> --output json` 核验。
   - 升级 / 冲突处理：重新执行导入并附加 `--on-conflict overwrite`（仅创建者可执行，保留 skill ID 与已有 Agent 绑定；`skill refresh` 仅重拉原 tag URL，不会切换版本）。
 - 工具链：

@@ -58,10 +58,8 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
     const forbidden = /\bvf\s+(publish|remix|switch|init)\b/;
     assert.equal(forbidden.test(skill), false, 'SKILL.md must not mention removed vf subcommands');
     assert.equal(forbidden.test(readme), false, 'README.md must not mention removed vf subcommands');
-    if (fs.existsSync('README.zh-CN.md')) {
-      const readmeZh = fs.readFileSync('README.zh-CN.md', 'utf8');
-      assert.equal(forbidden.test(readmeZh), false, 'README.zh-CN.md must not mention removed vf subcommands');
-    }
+    const readmeZh = fs.readFileSync('README-zh-CN.md', 'utf8');
+    assert.equal(forbidden.test(readmeZh), false, 'README-zh-CN.md must not mention removed vf subcommands');
 
     assert.match(skill, /^name:\s*videoflow$/m);
     for (const phrase of ['找回上一版素材', '混用几次提交', '只换旁白', '另存试剪', '批准发布']) {
@@ -260,9 +258,8 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
       assert.deepEqual(findVersionLiterals(clean), [], `Expected scanner to ignore: ${clean}`);
     }
 
-    // Scan README.md, optional README.zh-CN.md, and all skills/videoflow/**/*.md
-    const targets = ['README.md'];
-    if (fs.existsSync('README.zh-CN.md')) targets.push('README.zh-CN.md');
+    // Scan README.md, README-zh-CN.md, and all skills/videoflow/**/*.md
+    const targets = ['README.md', 'README-zh-CN.md'];
     targets.push(...walkFiles(path.resolve('skills/videoflow')).filter((f) => f.endsWith('.md')));
     for (const file of targets) {
       let text = fs.readFileSync(file, 'utf8');
