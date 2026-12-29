@@ -19,10 +19,10 @@ git status -sb && git rev-parse HEAD
 - `GET /api/graph/releases` — 读取发布标签祖先图与复用关系。
 - `GET /api/release/preview?sha=<fullSha>` — 只读预览发布变更统计与未物化 LFS 对象。
 
-## 3. 登录鉴权（启用 `VF_ACCESS_TOKEN` 时）
+## 3. 登录鉴权边界（启用 `VF_ACCESS_TOKEN` 时）
 
-- `POST /api/auth/login` — 同源请求，请求体 `{ "token": "<VF_ACCESS_TOKEN>" }`；成功设置 `vf_auth_<port>` `HttpOnly; SameSite=Lax; Path=/` Cookie（`https:` origin 追加 `Secure`）。
-- 也可使用请求头 `Authorization: Bearer <token>`。
+- Agent 仅访问本机环回端口（`127.0.0.1` / `localhost`），**严禁读取、打印或在 HTTP 请求体、请求头、命令行或日志中传递 `VF_ACCESS_TOKEN` 或任何鉴权令牌**。
+- `POST /api/auth/login` 仅用于远程公网审片场景下，由**人类用户在浏览器登录页手工登录**并由服务端签发 `vf_auth_<port>` `HttpOnly; SameSite=Lax; Path=/` Cookie（`https:` origin 追加 `Secure`）；Agent 不得代为执行令牌登录。
 
 ## 4. 计划、应用与防漂移保存
 

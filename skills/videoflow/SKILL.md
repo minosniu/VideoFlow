@@ -19,7 +19,7 @@ min_vf_version: "0.5.24"
 | “找给我看” / “帮我找回上一版素材” | 只读查询 `/api/snapshots`、`/api/show`、`/api/media` | 不调用 `/api/save/plan`、不执行 `vf save`、不修改工作区 |
 | “用 B 做一版” / “混用几次提交” / “只换旁白，另存试剪” | 生成保存计划、提交试剪快照、调用 `vf save --paths` | 不自动打发布标签，不覆盖未授权路径 |
 | “批准试剪 2 发布为 V6” | 执行 `vf release --repo <dir> --sha <full-sha> --tag V6 [-m <msg>] --json` 创建本地附注标签（退出码 4/30/27/1；Ctrl-C 后须先核验再重试）；不可用时停止并汇报 | 不更改其他标签，不强制覆盖，不 push/上传 |
-| “继续” | 继续当前已授权步骤 | 不扩大权限范围，不自动从“试剪”升级到“发布” |
+| “继续” | 仅在用户明确放行时继续当前已授权步骤 | 修改意见或疑问须先修订并重新确认，不自动放行；不扩大权限范围，不自动从“试剪”升级到“发布” |
 
 ## 标准工作流
 
@@ -79,7 +79,7 @@ min_vf_version: "0.5.24"
 
 ## 远程预览与并发写入安全
 
-- `vf serve` supports repeatable `--public-origin <https://host>` (requires `VF_ACCESS_TOKEN`, min 16 bytes) and `--read-only`, with `POST /api/auth/login` cookie login and `GET /api/revision` polling.
+- `vf serve` supports repeatable `--public-origin <https://host>` (requires `VF_ACCESS_TOKEN`, min 16 bytes) and `--read-only`, with browser cookie login (`POST /api/auth/login`, for human reviewers only; agents must not read or transmit `VF_ACCESS_TOKEN`) and `GET /api/revision` polling.
 - `vf save --paths` supports `--expect-head <sha>` and `--expect-ref <HEAD|refs/heads/...>` to prevent HEAD drift under concurrent edits.
 - Pin failures emit `SOURCE_PIN_FAILED` warning without aborting manifest/index sync or record cleanup.
 

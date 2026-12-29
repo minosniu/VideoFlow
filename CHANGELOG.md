@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.31
+
+- **Skill security hardening (Snyk audit E004 / W007 / W011 / W012 / W013)**:
+  - Tightened `edit` approval gate rules in `skills/videoflow/integrations/openmontage/prompt-routing.md`, `cold-start.md`, and `SKILL.md` so only explicit approval replies advance `-continue`, while modification feedback requires revising and re-confirming at the gate (`E004`).
+  - Removed agent token-submission instructions (`VF_ACCESS_TOKEN` in request body / `Authorization: Bearer`) from `skills/videoflow/references/api-walkthrough.md` and clarified in `SKILL.md` that `/api/auth/login` is strictly for human browser login (`W007`).
+  - Added explicit trust-boundary and sender-authorization rules for external Multica issue comments in `prompt-routing.md` (`W011`).
+  - Removed remote GitHub `--url` import, `curl` download, and `--on-conflict overwrite` commands from `skills/videoflow/integrations/multica/setup.md`, restricting skill instructions to local `--dir` / verified `--file` paths and marking setup/config steps as human-admin-only (`W012`, `W013`).
+- **Release wrap-up**: Bumped version to `0.5.31` and synced skill doc security tests.
+
 ## 0.5.30
 
 - **Version-free user docs & CLI compatibility preflight (T1, PR #68)**: Removed VideoFlow release numbers from `README.md` and `skills/videoflow/**/*.md`; added `min_vf_version: "0.5.24"` to `SKILL.md` frontmatter with a numeric, `-rc.N`-aware preflight comparison; bundled `skills/videoflow/examples/save-plan-replace.json`; added `scripts/release/bump-version.mjs`, `test/bump-version.test.ts`, a dynamic `test/version.test.ts`, and updated `docs/guides/release-process.md`.

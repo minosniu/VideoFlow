@@ -48,4 +48,17 @@ describe('integration docs (OpenMontage & Multica)', () => {
     const guide = fs.readFileSync('docs/guides/multica-openmontage-cold-start.md', 'utf8');
     assert.ok(guide.includes('本片仅供健康科普，具体康复时机与方案请遵从神经科及康复医学科医师评估'));
   });
+
+  it('skill docs enforce Snyk security guardrails (E004, W007, W011, W012, W013)', () => {
+    const routing = fs.readFileSync('skills/videoflow/integrations/openmontage/prompt-routing.md', 'utf8');
+    assert.equal(routing.includes('或任何修改意见均归为对应'), false, 'E004: modification comments must not auto-continue past edit gate');
+    assert.ok(routing.includes('重新停在 `edit` 闸门'), 'E004: modification feedback must pause at edit gate for re-confirmation');
+    assert.ok(routing.includes('信任边界与来源校验'), 'W011: prompt-routing must define trust boundary for external issue comments');
+    assert.ok(routing.includes('不可信用户输入'), 'W011: prompt-routing must treat external comments as untrusted input');
+
+    const apiWalkthrough = fs.readFileSync('skills/videoflow/references/api-walkthrough.md', 'utf8');
+    assert.equal(apiWalkthrough.includes('"token": "<VF_ACCESS_TOKEN>"'), false, 'W007: api-walkthrough must not instruct sending VF_ACCESS_TOKEN in request body');
+    assert.equal(apiWalkthrough.includes('Authorization: Bearer'), false, 'W007: api-walkthrough must not instruct sending Authorization: Bearer header');
+    assert.ok(apiWalkthrough.includes('严禁读取、打印或在 HTTP 请求体、请求头、命令行或日志中传递 `VF_ACCESS_TOKEN`'), 'W007: api-walkthrough must prohibit agent token handling');
+  });
 });

@@ -40,7 +40,7 @@
 
 1. 核验 `HEAD === K3` 且 `git status` 干净；读取 `.videoflow/sources.json` 并核验各 `target` 的 LFS OID。
 2. 不修改、不重命名、不删除清单中的 `target` 文件；仅更新 `artifacts/asset_manifest.json`、`artifacts/edit_decisions.json` 与 `artifacts/subtitles.srt`，并用原生 `$OPENMONTAGE_DIR/schemas/` 校验 JSON。
-3. 在 `edit` 人工审批闸门向导演汇报替换镜头与入出点；获批后合成 `renders/output.mp4`，使用 `ffprobe` 与时间轴双重核验。
+3. 在 `edit` 人工审批闸门向已授权导演汇报替换镜头与入出点；**仅在收到明确放行指令后**才合成 `renders/output.mp4` 并使用 `ffprobe` 与时间轴双重核验（若收到修改意见，先修订并重新等待确认，不得自动放行）。
 4. 执行 `vf save --repo . --paths artifacts renders/output.mp4 checkpoint_edit.json checkpoint_compose.json --expect-head <K3> --expect-ref refs/heads/main -m "feat: V3 hybrid cut" --json` 保存 `K4`。
 5. 转码生成 720p 代理视频 `renders/proxy-k4.mp4`（不入库），在 Issue 回复代理视频附件与 `<preview-url>/?sha=<K4>&filter=all`。
 6. 导演批准后调用 `GET /api/release/preview?sha=<K4>` 核验。

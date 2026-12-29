@@ -102,14 +102,14 @@ describe('bilingual README and docs integrity', () => {
     }
   });
 
-  it('(f) multica setup.md includes SHA256SUMS verification and 3 import forms', () => {
+  it('(f) multica setup.md includes local SHA256SUMS verification, safe local import forms, and excludes remote URL / overwrite instructions', () => {
     const setup = fs.readFileSync('skills/videoflow/integrations/multica/setup.md', 'utf8');
     assert.ok(setup.includes('SHA256SUMS'), 'setup.md missing SHA256SUMS');
     assert.ok(setup.includes('shasum -a 256 -c'), 'setup.md missing shasum -a 256 -c');
-    assert.ok(setup.includes('multica skill import --url'), 'setup.md missing --url import');
     assert.ok(setup.includes('multica skill import --file'), 'setup.md missing --file import');
     assert.ok(setup.includes('multica skill import --dir'), 'setup.md missing --dir import');
-    assert.ok(setup.includes('GitHub URL 导入（模板）'), 'setup.md missing 模板 label on --url');
-    assert.ok(setup.includes('Release 归档导入（模板）'), 'setup.md missing 模板 label on --file');
+    assert.equal(setup.includes('multica skill import --url'), false, 'setup.md must not instruct remote --url skill import');
+    assert.equal(setup.includes('--on-conflict overwrite'), false, 'setup.md must not instruct --on-conflict overwrite');
+    assert.equal(setup.includes('curl -fsSLO'), false, 'setup.md must not instruct remote curl download');
   });
 });
