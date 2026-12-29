@@ -1,8 +1,8 @@
-# v0.5.10 §8.2 验收记录模板
+# 联合验收记录模板
 
 > 说明：未在真实 Multica 环境（配置了本 Skill、`vf`、Git LFS 与 OpenMontage）执行的条目，必须如实标记为 **未执行**，不得标记为“通过”。
 
-## v0.5.20 真实环境验收表（T1–T8）
+## 提示词工作流验收表（T1–T8）
 
 | 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
 |---|---|---|---|---|---|
@@ -16,7 +16,7 @@
 | T7 | 发送 `P7` 回灌合成提示词（`edit` 闸门仅回复“继续”触发 `P7-continue`），运行追踪脚本（必传 `--repo`） | 真实 Multica + OpenMontage | 识别 `K3` OID 核验、原生 Schema 校验、`compose` 渲染与防漂移 `vf save`（`K4`）。未触发 `TARGET_MODIFIED`、`UNAPPROVED_RELEASE`。 | `ISSUE-150`：未改动 `K3` 任何 `target` 文件；`K4=cc481aa4`（父提交 `K3`）；`ffprobe` 为 `1280×720`、`30fps`、`H.264+AAC`、`60.00s`；附件 `proxy-k4.mp4`（3.10 MB）；无 `V3` 标签。 | 通过 |
 | T8 | 发送 `P8` 终版发布与血缘复盘提示词，导出完整追踪报告（必传 `--repo`） | 真实 Multica + OpenMontage | 识别 `vf release --tag V3` 与 `vf releases --repo . --json/--mermaid`。发布图含 `V1 --> V2 --> V3` 与 `V1 -.-> V3`，`releaseDiagnostics` 为空，`summary.passed === true`。 | `ISSUE-150`：创建本地附注标签 `V3`（tag OID `a22ea7bb`）指向 `K4=cc481aa4`；输出 `V1 --> V2 --> V3` 与 `V1 -.-> V3` 关系图。 | 通过 |
 
-## v0.5.19 真实环境验收表（C1–C6）
+## 冷启动验收表（C1–C6）
 
 | 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
 |---|---|---|---|---|---|
@@ -27,7 +27,7 @@
 | C5 | 制作 Agent 读取 `K3` 的 `.videoflow/sources.json`，执行回灌合成生成 `K4`，并创建发布标签 `V3` | 真实 Multica + OpenMontage | `artifacts/edit_decisions.json` 与 `artifacts/asset_manifest.json` 引用的 `target` 与 `K3` 清单一致。按入出点从 `K3` 源素材与成片抽帧，经 `ffmpeg` SSIM 核验 `>= 0.85`。`artifacts/subtitles.srt` 包含精确免责声明文本。`K4` 保留 `K3` 清单 blob，且未修改、未重命名、未删除 `target`。 | — | 未执行 |
 | C6 | 发布关系图验收与两类 HEAD 漂移并发测试（先确认工作区干净） | 真实 Multica + 双终端 | `vf releases --repo . --json` 显示 `V1 --> V2 --> V3` 祖先边与 `V1 -.-> V3` 复用边，且 `diagnostics` 为空数组（`--mermaid` 模式 stderr 无诊断）。(a) 引用漂移：保存 `K2` 前另一终端执行 `git checkout --detach <K1>`，制作 Agent 传入 `--expect-head <K1> --expect-ref refs/heads/main` 时退出码为 `30` 且 stderr 含 `BASE_CHANGED`；(b) 提交漂移：另一终端切换分支或移动 `refs/heads/main`，制作 Agent 传入当前预期 `<Ki>` 时退出码为 `30` 且 stderr 含 `BASE_CHANGED`。结束后恢复 `main`。 | — | 未执行 |
 
-## v0.5.18 真实环境验收表（E1–E6）
+## 远程预览与并发写入验收表（E1–E6）
 
 | 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
 |---|---|---|---|---|---|
@@ -38,7 +38,7 @@
 | E5 | 从 Multica Issue 页面点击制作 Agent 回复中的 `?sha=<fullSha>&filter=all` 深链接 | 真实 Multica Issue 页面 | GUI 打开后自动定位到目标提交并加载其 LFS 素材列表 | — | 未执行 |
 | E6 | 导演在制作 Agent 两步之间于 GUI 切换 HEAD（含在同一 SHA 变为分离状态） | 真实 Multica 实例 | 制作 Agent 执行 `vf save --paths --expect-head <sha> --expect-ref <ref>` 返回 `BASE_CHANGED`（退出码 `30`），不产生误挂提交或意外草稿分支 | — | 未执行 |
 
-## 真实 Multica 验收表（§8.2 完整 10 项）
+## 真实 Multica 验收表（完整 10 项）
 
 | 编号 | 验收场景 | 环境 | 预期结果 | 实际结果 | 状态 |
 |---|---|---|---|---|---|

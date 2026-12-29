@@ -8,11 +8,22 @@ const ROOT = process.cwd();
 const CLI = path.join(ROOT, 'dist', 'cli.js');
 
 describe('version consistency', () => {
-  it('package.json, vf --version, --help, and index.html match 0.5.29', () => {
+  it('release files, vf --version, --help, and index.html match package.json version', async () => {
+    const bumpMod = (await import(
+      path.join(ROOT, 'scripts', 'release', 'bump-version.mjs')
+    )) as { VERSION_RE: RegExp };
+
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
       version: string;
     };
-    assert.equal(pkg.version, '0.5.29');
+    assert.match(pkg.version, bumpMod.VERSION_RE);
+
+    const lock = JSON.parse(fs.readFileSync(path.join(ROOT, 'package-lock.json'), 'utf8')) as {
+      version: string;
+      packages: Record<string, { version: string }>;
+    };
+    assert.equal(lock.version, pkg.version);
+    assert.equal(lock.packages['']?.version, pkg.version);
 
     const verRes = spawnSync(process.execPath, [CLI, '--version'], { encoding: 'utf8' });
     assert.equal(verRes.status, 0, verRes.stderr);

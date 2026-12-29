@@ -1,4 +1,4 @@
-# OpenMontage Cold-Start Workflow (v0.5.19)
+# OpenMontage Cold-Start Workflow
 
 本参考文档面向制作 Agent，说明如何在空仓库冷启动场景下配合 OpenMontage 纪录片管线完成 `S0 → S5` 全链路操作。
 

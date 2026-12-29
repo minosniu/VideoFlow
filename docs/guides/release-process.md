@@ -10,8 +10,16 @@ Maintainer runbook for publishing `videoflow` to npm and attaching release artif
 ## Steps
 
 1. **Bump version & update docs**
-   - Update `package.json`, `package-lock.json`, `src/gui/index.html`, `README.md`, `CHANGELOG.md`, `skills/videoflow/SKILL.md`, `skills/videoflow/references/api-walkthrough.md`, `skills/videoflow/integrations/multica/setup.md`, `test/version.test.ts`, and `test/skill-docs.test.ts`.
+   - For a release candidate: run `node scripts/release/bump-version.mjs X.Y.Z-rc.N`, add a `CHANGELOG.md` entry, commit, run `npm ci && npm test && node scripts/release/check-pack.mjs && npm run pack:skill`, and verify the tag with `test "$TAG" = "v$(node -p \"require('./package.json').version\")"`.
+   - For the final release: repeat with `node scripts/release/bump-version.mjs X.Y.Z`, update `CHANGELOG.md`, commit, run the same checks, and verify the tag with `test "$TAG" = "v$(node -p \"require('./package.json').version\")"`.
+   - Do not edit README or Skill prose for routine bumps.
    - Open a PR on branch `feat/vX.Y.Z` and wait for CI to pass.
+
+### `min_vf_version` policy
+
+| Skill capability | First CLI version |
+| --- | --- |
+| Replace pairs and `syncStatus`/`REQUEST_MISMATCH` in `vf save --plan` | 0.5.24 |
 
 2. **Cut a release candidate (optional / per D3)**
    - Push tag `vX.Y.Z-rc.1` on the PR head (with `package.json` version set to `X.Y.Z-rc.1`).
