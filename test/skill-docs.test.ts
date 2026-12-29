@@ -188,12 +188,13 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
 
     const readMinVfVersion = (skillText: string): string => {
       const fm = skillText.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-      assert.ok(fm, 'SKILL.md must start with YAML frontmatter');
+      assert.ok(fm && fm[1] !== undefined, 'SKILL.md must start with YAML frontmatter');
       const lines = fm[1].split(/\r?\n/).filter((l) => /^min_vf_version\s*:/.test(l));
       if (lines.length === 0) throw new Error('missing min_vf_version');
       if (lines.length > 1) throw new Error('duplicate min_vf_version');
-      const m = lines[0].match(/^min_vf_version:\s*"([^"]+)"\s*$/);
-      if (!m) throw new Error(`malformed min_vf_version line: ${lines[0]}`);
+      const firstLine = lines[0] ?? '';
+      const m = firstLine.match(/^min_vf_version:\s*"([^"]+)"\s*$/);
+      if (!m || m[1] === undefined) throw new Error(`malformed min_vf_version line: ${firstLine}`);
       const val = m[1];
       if (!bumpMod.VERSION_RE.test(val)) throw new Error(`invalid min_vf_version value: ${val}`);
       if (bumpMod.compareVersions(val, '0.5.24') < 0) {
@@ -213,7 +214,7 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
         let m: RegExpExecArray | null;
         while ((m = dottedRe.exec(line)) !== null) {
           const prefix = line.slice(0, m.index);
-          if (/Node(?:\.js)?\s*(?:≥|>=|v)?\s*$/i.test(prefix)) continue;
+          if (/Node(?:\.js)?`?\s*(?:≥|>=|v)?\s*$/i.test(prefix)) continue;
           hits.push(m[0]);
         }
         while ((m = compactRe.exec(line)) !== null) {

@@ -23,7 +23,7 @@ describe('version consistency', () => {
       packages: Record<string, { version: string }>;
     };
     assert.equal(lock.version, pkg.version);
-    assert.equal(lock.packages[''].version, pkg.version);
+    assert.equal(lock.packages['']?.version, pkg.version);
 
     const verRes = spawnSync(process.execPath, [CLI, '--version'], { encoding: 'utf8' });
     assert.equal(verRes.status, 0, verRes.stderr);

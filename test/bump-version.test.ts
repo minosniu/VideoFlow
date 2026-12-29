@@ -28,7 +28,7 @@ function makeFixture(): string {
   return dir;
 }
 
-function readAll(dir: string): Record<string, string> {
+function readAll(dir: string): { pkg: string; lock: string; html: string } {
   return {
     pkg: fs.readFileSync(path.join(dir, 'package.json'), 'utf8'),
     lock: fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8'),
@@ -55,7 +55,7 @@ describe('bump-version script', () => {
       };
       assert.equal(pkgRc.version, '0.5.30-rc.1');
       assert.equal(lockRc.version, '0.5.30-rc.1');
-      assert.equal(lockRc.packages[''].version, '0.5.30-rc.1');
+      assert.equal(lockRc.packages['']?.version, '0.5.30-rc.1');
       assert.equal(lockRc.packages['node_modules/typescript']?.version, tsVersionBefore);
       assert.ok(afterRc.html.includes('<title>VideoFlow v0.5.30-rc.1</title>'));
       assert.ok(afterRc.html.includes('<strong>VideoFlow v0.5.30-rc.1</strong>'));
@@ -70,7 +70,7 @@ describe('bump-version script', () => {
       };
       assert.equal(pkgFinal.version, '0.5.30');
       assert.equal(lockFinal.version, '0.5.30');
-      assert.equal(lockFinal.packages[''].version, '0.5.30');
+      assert.equal(lockFinal.packages['']?.version, '0.5.30');
       assert.equal(lockFinal.packages['node_modules/typescript']?.version, tsVersionBefore);
       assert.ok(afterFinal.html.includes('<title>VideoFlow v0.5.30</title>'));
       assert.ok(afterFinal.html.includes('<strong>VideoFlow v0.5.30</strong>'));
@@ -124,7 +124,9 @@ describe('bump-version script', () => {
         version: string;
         packages: Record<string, { version: string }>;
       };
-      lock.packages[''].version = '0.5.28';
+      const rootPkg = lock.packages[''];
+      assert.ok(rootPkg);
+      rootPkg.version = '0.5.28';
       fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + '\n', 'utf8');
       const before2 = readAll(dir2);
       assert.throws(() => mod.bumpVersion({ cwd: dir2, version: '0.5.30' }));

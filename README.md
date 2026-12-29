@@ -157,7 +157,7 @@ The left column uses a single unified commit graph with a **Releases Only / All 
 
 ## Multica + OpenMontage + VideoFlow Cold-Start Example
 
-VideoFlow supports starting directly from an empty Git/LFS repository (`local_directory` + `in_place` mode, no `vf init` command).
+VideoFlow supports starting directly from an empty Git/LFS repository (`local_directory` + `in_place` mode).
 
 ### 1. Initialize the project directory
 
