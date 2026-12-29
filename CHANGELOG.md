@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.30
+
+- **Version-free user docs & CLI compatibility preflight (T1, PR #68)**: Removed VideoFlow release numbers from `README.md` and `skills/videoflow/**/*.md`; added `min_vf_version: "0.5.24"` to `SKILL.md` frontmatter with a numeric, `-rc.N`-aware preflight comparison; bundled `skills/videoflow/examples/save-plan-replace.json`; added `scripts/release/bump-version.mjs`, `test/bump-version.test.ts`, a dynamic `test/version.test.ts`, and updated `docs/guides/release-process.md`.
+- **Bilingual editor guides & developer guide (T2, PR #69)**: Rewrote `README.md` as an English editor guide and added `README-zh-CN.md` (Simplified Chinese; renamed from the proposal's `README.zh-CN.md` per owner decision); moved developer content to `docs/developer.md`; added `.skill` download, `SHA256SUMS` verification, and offline steps to `skills/videoflow/integrations/multica/setup.md`; added `test/readme-docs.test.ts`.
+- **Release wrap-up**: Bumped version to `0.5.30`.
+
 ## 0.5.29
 
 - **Cart, Compare, and Graph feature folders (PR #66)**: Moved Cart Node (`src/cart.ts`, `test/cart.test.ts`), Graph Node (`src/git/relations.ts`, `src/git/draft-branch.ts`, `test/relations.test.ts`, `test/draft-branch.test.ts`), and 5 browser modules (`cart-state.js`, `compare-state.js`, `graph-layout.js`, `graph-state.js`, `revision-sync.js`) plus their browser tests into `src/features/{cart,compare,graph}/` with separate Node (`index.ts`) and browser (`gui/index.js` or `index.js`) entry points; updated `src/gui/index.html`, `src/service/server.ts` allowlist, `scripts/build-gui.mjs` (mixed layout + stale cleanup), `test/feature-boundaries.test.ts` (Rules 1–6 across all four features), and `scripts/release/check-pack.mjs`.
