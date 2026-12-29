@@ -2,29 +2,25 @@
 
 在 Multica Agent 环境中启用 VideoFlow Skill 的前提条件与部署拓扑：
 
-## 1. 环境约束
+## 1. 环境约束（人类管理员一次性运维）
+- 以下安装、绑定与 `.multica/environments.toml` 配置步骤均由**人类管理员在本地终端手动完成**；Agent 在运行时只消费已就绪的环境，**严禁自行安装、升级、覆写 skill 或修改服务配置**。
 - 仅支持 `local_directory` + `in_place` 工作区模式。
-- Skill 安装（任选其一，始终指向具体 tag 而非 `main`；并非所有助手都接受 `.skill` 归档）：
+- Skill 本地安装（任选其一，不从不可信远程 URL 直接导入；并非所有助手都接受 `.skill` 归档）：
   ```sh
-  # 1. GitHub URL 导入（模板）
-  multica skill import --url https://github.com/minosniu/VideoFlow/tree/v<version>/skills/videoflow --output json
-  # 2. Release 归档导入（模板）
-  multica skill import --file videoflow-skill-v<version>.skill --output json
-  # 3. npm 本地安装导入
+  # 1. npm 本地安装导入（推荐）
   multica skill import --dir "$(vf skill path)" --output json
+  # 2. 本地 Release 归档导入（模板，须先由管理员完成 SHA256 校验）
+  multica skill import --file videoflow-skill-v<version>.skill --output json
   ```
-  - 下载与校验 `.skill` 归档：
+  - 校验本地 `.skill` 归档：由人类管理员自行获取对应版本发布包与 `SHA256SUMS` 文件后，在本地执行完整性校验：
     ```sh
     version=<version>
-    base="https://github.com/minosniu/VideoFlow/releases/download/v${version}"
-    curl -fsSLO "$base/videoflow-skill-v${version}.skill"
-    curl -fsSLO "$base/SHA256SUMS"
     grep "  videoflow-skill-v${version}.skill\$" SHA256SUMS | shasum -a 256 -c -
     ```
-    看到 `videoflow-skill-v<version>.skill: OK` 后再执行导入。在 Linux 上也可以使用 `sha256sum -c -`。
-  - 离线环境：断网前先下载 `.skill` 归档和 `SHA256SUMS` 两个文件，拷到目标机器后先完成校验，再执行 `--file` 导入。
+    看到 `videoflow-skill-v<version>.skill: OK` 后再执行 `--file` 导入。在 Linux 上也可以使用 `sha256sum -c -`。
+  - 离线环境：由管理员提前准备 `.skill` 归档与 `SHA256SUMS`，拷贝至目标机器完成本地校验后，再执行 `--file` 导入。
   - 绑定到 Agent：`multica agent skills add <agent-id> --skill-ids <skill-id>`，并用 `multica agent skills list <agent-id> --output json` 核验。
-  - 升级 / 冲突处理：重新执行导入并附加 `--on-conflict overwrite`（仅创建者可执行，保留 skill ID 与已有 Agent 绑定；`skill refresh` 仅重拉原 tag URL，不会切换版本）。
+  - 升级 / 冲突处理：由人类管理员在终端手动移除或更新旧版本后重新执行本地导入（Agent 不得自行执行覆盖安装）。
 - 工具链：
   - `node` >= 22.13.0
   - `git` 与 `git-lfs`
