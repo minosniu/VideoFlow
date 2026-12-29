@@ -55,9 +55,13 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
     const readme = fs.readFileSync('README.md', 'utf8');
     const serverSrc = fs.readFileSync('src/service/server.ts', 'utf8');
 
-    const forbidden = /\bvf\s+(publish|remix|switch)\b/;
+    const forbidden = /\bvf\s+(publish|remix|switch|init)\b/;
     assert.equal(forbidden.test(skill), false, 'SKILL.md must not mention removed vf subcommands');
     assert.equal(forbidden.test(readme), false, 'README.md must not mention removed vf subcommands');
+    if (fs.existsSync('README.zh-CN.md')) {
+      const readmeZh = fs.readFileSync('README.zh-CN.md', 'utf8');
+      assert.equal(forbidden.test(readmeZh), false, 'README.zh-CN.md must not mention removed vf subcommands');
+    }
 
     assert.match(skill, /^name:\s*videoflow$/m);
     for (const phrase of ['找回上一版素材', '混用几次提交', '只换旁白', '另存试剪', '批准发布']) {
@@ -82,7 +86,8 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
     });
     assert.equal(/\bvf\s+init\b/.test(cliHelp), false, 'vf --help must not contain init subcommand');
 
-    assert.ok(skill.includes('v0.5.23'), 'SKILL.md must mention v0.5.23');
+    assert.match(skill, /^description:/m);
+    assert.ok(skill.includes('### 1. 环境预检（Preflight）'), 'SKILL.md must contain Preflight heading');
     assert.ok(skill.includes('integrations/openmontage/cold-start.md'), 'SKILL.md must link integrations/openmontage/cold-start.md');
     assert.ok(skill.includes('integrations/openmontage/prompt-routing.md'), 'SKILL.md must link integrations/openmontage/prompt-routing.md');
 
@@ -132,6 +137,9 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
     const preflightBody = preflightMatch?.[1] ?? '';
     assert.ok(preflightBody.length > 0, 'SKILL.md must contain Preflight section');
     assert.equal(/openmontage|multica/i.test(preflightBody), false, 'Preflight must not require OpenMontage or Multica');
+    for (const token of ['min_vf_version', 'vf --version', '-rc.N', '数值', '停止']) {
+      assert.ok(preflightBody.includes(token), `Preflight missing required token: ${token}`);
+    }
 
     // (e) approval and authorization phrases are present
     for (const phrase of ['继续', '明确批准', 'vf release', 'git push', '-f']) {
@@ -168,6 +176,115 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
       assert.ok(content.includes(expectedTarget), `Stub ${oldRel} must link to ${expectedTarget}`);
       assert.ok(content.split('\n').length <= 5, `Stub ${oldRel} must not contain operating instructions`);
     }
+  });
+
+  it('min_vf_version frontmatter, comparator, version scanner, and bundled replace example', async () => {
+    const bumpMod = (await import(path.resolve('scripts/release/bump-version.mjs'))) as {
+      VERSION_RE: RegExp;
+      parseVersion: (s: string) => { major: number; minor: number; patch: number; rc: number | null };
+      compareVersions: (a: string, b: string) => number;
+    };
+    const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8')) as { version: string };
+
+    const readMinVfVersion = (skillText: string): string => {
+      const fm = skillText.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      assert.ok(fm, 'SKILL.md must start with YAML frontmatter');
+      const lines = fm[1].split(/\r?\n/).filter((l) => /^min_vf_version\s*:/.test(l));
+      if (lines.length === 0) throw new Error('missing min_vf_version');
+      if (lines.length > 1) throw new Error('duplicate min_vf_version');
+      const m = lines[0].match(/^min_vf_version:\s*"([^"]+)"\s*$/);
+      if (!m) throw new Error(`malformed min_vf_version line: ${lines[0]}`);
+      const val = m[1];
+      if (!bumpMod.VERSION_RE.test(val)) throw new Error(`invalid min_vf_version value: ${val}`);
+      if (bumpMod.compareVersions(val, '0.5.24') < 0) {
+        throw new Error(`min_vf_version below supported floor: ${val}`);
+      }
+      if (bumpMod.compareVersions(val, pkg.version) > 0) {
+        throw new Error(`min_vf_version above package.json version: ${val}`);
+      }
+      return val;
+    };
+
+    const findVersionLiterals = (text: string): string[] => {
+      const hits: string[] = [];
+      const dottedRe = /(?<![\d.])v?\d+\.\d+\.\d+(?:-rc\.\d+)?(?!\.?\d)/g;
+      const compactRe = /\bv\d{4,}\b/g;
+      for (const line of text.split(/\r?\n/)) {
+        let m: RegExpExecArray | null;
+        while ((m = dottedRe.exec(line)) !== null) {
+          const prefix = line.slice(0, m.index);
+          if (/Node(?:\.js)?\s*(?:≥|>=|v)?\s*$/i.test(prefix)) continue;
+          hits.push(m[0]);
+        }
+        while ((m = compactRe.exec(line)) !== null) {
+          hits.push(m[0]);
+        }
+      }
+      return hits;
+    };
+
+    // Real SKILL.md check
+    const skill = fs.readFileSync('skills/videoflow/SKILL.md', 'utf8');
+    assert.equal(readMinVfVersion(skill), '0.5.24');
+
+    // Inline fixture failures for readMinVfVersion
+    assert.throws(() => readMinVfVersion('---\nname: videoflow\n---\n'));
+    assert.throws(() => readMinVfVersion('---\nmin_vf_version: "0.5.24"\nmin_vf_version: "0.5.24"\n---\n'));
+    for (const badLine of [
+      'min_vf_version: 0.5.24',
+      'min_vf_version: "v0.5.24"',
+      'min_vf_version: "0.5"',
+      'min_vf_version: "01.5.24"',
+      'min_vf_version: "0.5.24-rc.0"',
+      'min_vf_version: "0.5.23"',
+      'min_vf_version: "99.0.0"',
+    ]) {
+      assert.throws(() => readMinVfVersion(`---\n${badLine}\n---\n`), badLine);
+    }
+
+    // Comparator checks
+    assert.ok(bumpMod.compareVersions('0.5.9', '0.5.24') < 0);
+    assert.ok(bumpMod.compareVersions('0.5.24-rc.1', '0.5.24') < 0);
+    assert.ok(bumpMod.compareVersions('0.5.24-rc.2', '0.5.24-rc.10') < 0);
+
+    // Preflight body must contain no version literals
+    const preflightMatch = skill.match(/### 1\. 环境预检（Preflight）([\s\S]*?)(?=### 2\.)/);
+    assert.deepEqual(findVersionLiterals(preflightMatch?.[1] ?? ''), []);
+
+    // Scanner fixture checks
+    for (const flagged of ['v0.5.23', '0.5.23', '…/tree/v0.5.23/skills/videoflow', 'save-plan-replace-v0524.json']) {
+      assert.ok(findVersionLiterals(flagged).length > 0, `Expected scanner to flag: ${flagged}`);
+    }
+    for (const clean of ['Node.js ≥ 22.13.0', '127.0.0.1:<port>', 'Git ≥ 2.40', 'V1', 'v<version>', '<version>']) {
+      assert.deepEqual(findVersionLiterals(clean), [], `Expected scanner to ignore: ${clean}`);
+    }
+
+    // Scan README.md, optional README.zh-CN.md, and all skills/videoflow/**/*.md
+    const targets = ['README.md'];
+    if (fs.existsSync('README.zh-CN.md')) targets.push('README.zh-CN.md');
+    targets.push(...walkFiles(path.resolve('skills/videoflow')).filter((f) => f.endsWith('.md')));
+    for (const file of targets) {
+      let text = fs.readFileSync(file, 'utf8');
+      if (path.resolve(file) === path.resolve('skills/videoflow/SKILL.md')) {
+        text = text.replace(/^min_vf_version:\s*"[^"]+"\s*$/m, '');
+      }
+      assert.deepEqual(
+        findVersionLiterals(text),
+        [],
+        `Unexpected version literal(s) in ${file}`,
+      );
+    }
+
+    // Bundled example JSON check
+    const bundled = JSON.parse(fs.readFileSync('skills/videoflow/examples/save-plan-replace.json', 'utf8'));
+    const origPath = 'examples/save-plan-replace-v0524.json';
+    assert.ok(fs.existsSync(origPath), 'original replace example must remain');
+    const original = JSON.parse(fs.readFileSync(origPath, 'utf8'));
+    assert.deepEqual(bundled, original);
+
+    const apiDoc = fs.readFileSync('skills/videoflow/references/api-walkthrough.md', 'utf8');
+    assert.ok(apiDoc.includes('[Replace example](../examples/save-plan-replace.json)'));
+    assert.equal(apiDoc.includes('save-plan-replace-v0524'), false);
   });
 
   it('example JSON files satisfy save-plan validators and computePlanHash', () => {

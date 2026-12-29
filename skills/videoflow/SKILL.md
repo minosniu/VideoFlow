@@ -1,6 +1,7 @@
 ---
 name: videoflow
 description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布。
+min_vf_version: "0.5.24"
 ---
 
 # VideoFlow Skill
@@ -23,7 +24,7 @@ description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混�
 ## 标准工作流
 
 ### 1. 环境预检（Preflight）
-确认仓库路径、当前分支、`HEAD`、`vf`、`git` 与 `git-lfs` 均可用。`vf --version` 必须 ≥ 当前 Skill 版本，否则立即停止并汇报。若已有可用的 `vf serve` URL，直接复用。每次写入前重新核对工作区、分支、预期 `HEAD` 与目标路径。
+确认仓库路径、当前分支、`HEAD`、`vf`、`git` 与 `git-lfs` 均可用。读取本文件 frontmatter 的 `min_vf_version`，并运行 `vf --version`。两者都必须是 `X.Y.Z` 或 `X.Y.Z-rc.N`（不带 `v`）。任一缺失或格式无法识别时，在任何写入前停止并汇报。按主、次、修订号逐段做数值比较，不得按字符串比较。基础版本相同时，`-rc.N` 早于正式版；候选号按数值比较。已安装版本低于 `min_vf_version` 时停止，并汇报所需版本和已安装版本。若已有可用的 `vf serve` URL，直接复用。每次写入前重新核对工作区、分支、预期 `HEAD` 与目标路径。
 
 ### 2. 只读检索（Lookup）
 1. `GET /api/snapshots` 获取提交列表与 `headSha` / `headRef` / `workspaceId`。
