@@ -110,11 +110,10 @@ describe('bump-version script', () => {
     const dir2 = makeFixture();
     try {
       const htmlPath = path.join(dir1, 'src', 'gui', 'index.html');
-      fs.writeFileSync(
-        htmlPath,
-        fs.readFileSync(htmlPath, 'utf8').replace('<strong>VideoFlow v0.5.29</strong>', '<strong>VideoFlow</strong>'),
-        'utf8',
-      );
+      const originalHtml = fs.readFileSync(htmlPath, 'utf8');
+      const mutatedHtml = originalHtml.replace(/<strong>VideoFlow v[^<]*<\/strong>/, '<strong>VideoFlow</strong>');
+      assert.notEqual(mutatedHtml, originalHtml);
+      fs.writeFileSync(htmlPath, mutatedHtml, 'utf8');
       const before1 = readAll(dir1);
       assert.throws(() => mod.bumpVersion({ cwd: dir1, version: '0.5.30' }));
       assert.deepEqual(readAll(dir1), before1);
