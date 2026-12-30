@@ -1,5 +1,37 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
+
+const SHEBANG = '#!/usr/bin/env node\n';
+
+export function checkCliEntry(cwd = process.cwd()) {
+  const cliPath = path.join(cwd, 'dist', 'cli.js');
+  const stat = fs.lstatSync(cliPath);
+  if (!stat.isFile()) {
+    throw new Error(`CLI entry ${cliPath} must be a regular file.`);
+  }
+
+  const fd = fs.openSync(cliPath, 'r');
+  let header;
+  try {
+    const buf = Buffer.alloc(SHEBANG.length);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    header = buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  if (header !== SHEBANG) {
+    throw new Error(`CLI entry ${cliPath} must start with exact shebang ${JSON.stringify(SHEBANG)}.`);
+  }
+
+  if (process.platform !== 'win32') {
+    const mode = stat.mode & 0o777;
+    if (mode !== 0o755) {
+      throw new Error(`CLI entry ${cliPath} must have mode 0755, got 0${mode.toString(8)}.`);
+    }
+  }
+}
 
 const ALLOWED_EXACT = new Set(['package.json', 'README.md', 'LICENSE']);
 
@@ -91,6 +123,7 @@ export function checkPack(cwd = process.cwd()) {
   }
 
   const paths = checkPackPaths(pkgInfo.files.map((f) => f.path));
+  checkCliEntry(cwd);
 
   return {
     name: pkgInfo.name,

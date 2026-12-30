@@ -55,7 +55,7 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
     const readme = fs.readFileSync('README.md', 'utf8');
     const serverSrc = fs.readFileSync('src/service/server.ts', 'utf8');
 
-    const forbidden = /\bvf\s+(publish|remix|switch|init)\b/;
+    const forbidden = /\bvf\s+(publish|remix|switch)\b/;
     assert.equal(forbidden.test(skill), false, 'SKILL.md must not mention removed vf subcommands');
     assert.equal(forbidden.test(readme), false, 'README.md must not mention removed vf subcommands');
     const readmeZh = fs.readFileSync('README-zh-CN.md', 'utf8');
@@ -82,7 +82,10 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
     const cliHelp = execFileSync(process.execPath, [path.resolve('dist/cli.js'), '--help'], {
       encoding: 'utf8',
     });
-    assert.equal(/\bvf\s+init\b/.test(cliHelp), false, 'vf --help must not contain init subcommand');
+    assert.ok(/\bvf\s+init\b/.test(cliHelp), 'vf --help must contain init subcommand');
+    assert.ok(cliHelp.includes('--dry-run'), 'vf --help must contain --dry-run');
+    assert.ok(/\bvf\s+init\b/.test(skill), 'SKILL.md must mention vf init');
+    assert.ok(skill.includes('--dry-run'), 'SKILL.md must mention --dry-run');
 
     assert.match(skill, /^description:/m);
     assert.ok(skill.includes('### 1. 环境预检（Preflight）'), 'SKILL.md must contain Preflight heading');
@@ -224,7 +227,7 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
 
     // Real SKILL.md check
     const skill = fs.readFileSync('skills/videoflow/SKILL.md', 'utf8');
-    assert.equal(readMinVfVersion(skill), '0.5.24');
+    assert.equal(readMinVfVersion(skill), '0.5.32');
 
     // Inline fixture failures for readMinVfVersion
     assert.throws(() => readMinVfVersion('---\nname: videoflow\n---\n'));

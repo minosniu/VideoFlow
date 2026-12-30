@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.32
+
+- **Executable CLI build & pack check (T1)**: Added `scripts/build-cli.mjs` to validate `dist/cli.js` (regular file, exact shebang, POSIX `0755` mode) after `tsc`; exported `checkCliEntry` in `scripts/release/check-pack.mjs`; added `test/v0532-cli-exec.test.ts`.
+- **Shared Git LFS policy & Save checks (T2)**: Added pure `src/git/lfs-policy.ts` and streaming `src/git/blob-sample.ts`; added `--strict-lfs`, `--lfs-threshold`, and `--lfs-ext` to `vf save --paths`; fixed the `>1 MiB` raw blob bypass in `verifyLfsFilesInTree` by checking blob size via `ls-tree -r -l -z` before reading; added `test/v0532-lfs-policy.test.ts`, `test/v0532-save-lfs.test.ts`, and `test/v0532-other-assets.test.ts`.
+- **`vf init` command (T3)**: Added `src/init/*` supporting `--dry-run`, `--layout openmontage|minimal`, `--branch`, `--lfs-threshold`, `--lfs-ext`, `--multica`, and `--json`, with exclusive project locking (`withWriteLock` for existing repos, `.videoflow-init.lock` for new repos), re-check under the lock, streaming SHA-256 verification on moves, rollback with retained backups on incomplete recovery, secret non-leakage, dirty-repo blocking, and idempotent re-runs.
+- **Docs & release wrap-up (T4)**: Updated `skills/videoflow/SKILL.md` (`min_vf_version: "0.5.32"`), `integrations/multica/setup.md`, `integrations/openmontage/cold-start.md`, `README.md`, `README-zh-CN.md`, and `docs/developer.md`; bumped version to `0.5.32`.
+
 ## 0.5.31
 
 - **Skill security hardening (Snyk audit E004 / W007 / W011 / W012 / W013)**:

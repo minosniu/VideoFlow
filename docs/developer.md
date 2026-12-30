@@ -170,3 +170,10 @@ Inspect `V1 → V2 → V3` and the dashed reuse edge `V1 ⇢ V3` in the browser.
 - Guides directory: [guides/](guides/)
 - Design specifications: [specs/](specs/)
 - Release history: [CHANGELOG.md](../CHANGELOG.md)
+
+## v0.5.32 Notes (`vf init`, LFS policy, executable CLI)
+
+- `scripts/build-cli.mjs` enforces that `dist/cli.js` is a regular file starting with `#!/usr/bin/env node\n` and has mode `0755` on POSIX. `scripts/release/check-pack.mjs` exports `checkCliEntry` to verify without repairing.
+- `src/git/lfs-policy.ts` is pure (no `fs` or `git` calls) and shared by `vf init` and `vf save --paths`. `src/git/blob-sample.ts` streams at most 8192 bytes from `git cat-file blob`.
+- `vf save --paths` supports `--strict-lfs`, `--lfs-threshold`, and repeatable `--lfs-ext`. Save requires a Git version supporting `check-attr --source=<tree>`.
+- `vf init` (`src/init/*`) uses `withWriteLock` for existing repositories and `.videoflow-init.lock` for new ones, re-checks under the lock, streams SHA-256 hashes during moves, and rolls back on failure while retaining temp backups if recovery is incomplete.

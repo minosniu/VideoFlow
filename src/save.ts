@@ -11,8 +11,17 @@ import {
 import { applyCartLocked, CartRollbackError } from './features/cart/index.js';
 import { BlockedError, EXIT_CODE, SaveFailedError, VideoFlowError } from './errors.js';
 import { proposeDraftBranch, ZERO_OID } from './features/graph/index.js';
+import { readBlobSample } from './git/blob-sample.js';
 import { gitStdout, runGit } from './git/exec.js';
 import { checkObject, hashFile, isSecretPath, lfsAttr, lfsObjectPath, parseLfsPointer } from './git/lfs.js';
+import {
+  classifyCandidate,
+  compareRepoPaths,
+  isPolicyExcluded,
+  makeLfsPolicy,
+  repoExtension,
+  type CandidateReason,
+} from './git/lfs-policy.js';
 import { withWriteLock } from './git/lock.js';
 import { assetKindFromPath, headRef, headSha } from './git/snapshots.js';
 import { assertPosixRelativePath } from './paths.js';
@@ -25,6 +34,17 @@ export interface SaveOptions extends SaveCheckOptions {
   env?: NodeJS.ProcessEnv;
   expectHead?: string;
   expectRef?: string;
+  strictLfs?: boolean;
+  lfsThreshold?: number;
+  lfsExtensions?: string[];
+  beforeClassify?: () => void | Promise<void>;
+}
+
+export interface LfsWarning {
+  code: 'UNTRACKED_LFS_BINARY';
+  path: string;
+  reason: CandidateReason;
+  hint: string;
 }
 
 export type SyncStatus = 'completed' | 'needs_review';
@@ -47,6 +67,7 @@ export interface SaveResult {
   syncStatus?: SyncStatus;
   pendingSteps?: PendingSyncStep[];
   warning?: 'INDEX_SYNC_FAILED' | 'WORKTREE_SYNC_FAILED' | 'HEAD_ATTACH_FAILED' | 'SOURCE_PIN_FAILED';
+  warnings?: LfsWarning[];
   hint?: string;
 }
 
@@ -405,6 +426,47 @@ export function getSaveRequestStatus(
   };
 }
 
+interface TreeEntry {
+  mode: string;
+  oid: string;
+  size: number;
+  path: string;
+}
+
+function listTreeEntries(
+  repoDir: string,
+  tree: string,
+  relPaths: string[],
+  env?: NodeJS.ProcessEnv,
+): Map<string, TreeEntry> {
+  const entries = new Map<string, TreeEntry>();
+  if (relPaths.length === 0) return entries;
+  const out = runGit(['ls-tree', '-r', '-l', '-z', tree, '--', ...relPaths], {
+    cwd: repoDir,
+    env,
+    allowFail: true,
+  });
+  if (out.status !== 0) return entries;
+  for (const record of out.stdout.split('\0')) {
+    if (!record) continue;
+    const tab = record.indexOf('\t');
+    if (tab < 0) continue;
+    const meta = record.slice(0, tab).trim().split(/\s+/);
+    const filePath = record.slice(tab + 1);
+    const mode = meta[0] ?? '';
+    const type = meta[1] ?? '';
+    const oid = meta[2] ?? '';
+    const sizeRaw = meta[3] ?? '';
+    if (type !== 'blob') continue;
+    const size = /^\d+$/.test(sizeRaw) ? Number(sizeRaw) : -1;
+    if (size < 0) continue;
+    entries.set(filePath, { mode, oid, size, path: filePath });
+  }
+  return entries;
+}
+
+const MAX_LFS_POINTER_BYTES = 1024;
+
 async function verifyLfsFilesInTree(
   repoDir: string,
   newTree: string,
@@ -413,10 +475,18 @@ async function verifyLfsFilesInTree(
   opts: { skipWorktreeHash?: ReadonlySet<string> } = {},
 ): Promise<string[]> {
   const attrs = lfsAttr(repoDir, relPaths, newTree, env);
+  const treeEntries = listTreeEntries(repoDir, newTree, relPaths, env);
   const badLfs: string[] = [];
   for (const relPath of relPaths) {
     if (!attrs.get(relPath)) continue;
-    const blobRes = runGit(['cat-file', '-p', `${newTree}:${relPath}`], {
+    const entry = treeEntries.get(relPath);
+    if (!entry) continue;
+    if (entry.mode !== '100644' && entry.mode !== '100755') continue;
+    if (entry.size > MAX_LFS_POINTER_BYTES) {
+      badLfs.push(`${relPath}:invalid-pointer`);
+      continue;
+    }
+    const blobRes = runGit(['cat-file', 'blob', entry.oid], {
       cwd: repoDir,
       env,
       allowFail: true,
@@ -445,6 +515,12 @@ async function verifyLfsFilesInTree(
     }
   }
   return badLfs;
+}
+
+function lfsWarningHint(repoDir: string, relPath: string, reason: CandidateReason): string {
+  const ext = repoExtension(relPath);
+  const pattern = reason === 'extension' && ext !== '' ? `*.${ext}` : relPath;
+  return `Run: vf init --repo ${repoDir} --dry-run, or: git lfs track "${pattern}"`;
 }
 
 export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<SaveResult> {
@@ -524,19 +600,67 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
         return { status: 'no_change' };
       }
 
-      const changedRaw = headTree
-        ? runGit(['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', headTree, newTree], {
-            cwd: repoDir,
-            env: opts.env,
-          }).stdout
-        : runGit(['ls-tree', '-r', '--name-only', '-z', newTree], {
-            cwd: repoDir,
-            env: opts.env,
-          }).stdout;
-      const changedFiles = changedRaw.split('\0').filter(Boolean);
+      let changedFiles: string[];
+      if (headTree) {
+        const diffRaw = runGit(
+          ['diff-tree', '--no-commit-id', '--no-renames', '--name-status', '-r', '-z', headTree, newTree],
+          { cwd: repoDir, env: opts.env },
+        ).stdout;
+        const parts = diffRaw.split('\0').filter(Boolean);
+        changedFiles = [];
+        for (let i = 0; i + 1 < parts.length; i += 2) {
+          const status = parts[i] ?? '';
+          const filePath = parts[i + 1] ?? '';
+          if (status.startsWith('D')) continue;
+          if (filePath) changedFiles.push(filePath);
+        }
+      } else {
+        changedFiles = runGit(['ls-tree', '-r', '--name-only', '-z', newTree], {
+          cwd: repoDir,
+          env: opts.env,
+        })
+          .stdout.split('\0')
+          .filter(Boolean);
+      }
+
       const badLfs = await verifyLfsFilesInTree(repoDir, newTree, changedFiles, opts.env);
       if (badLfs.length > 0) {
         throw new BlockedError('LFS_INTEGRITY_FAILED', badLfs);
+      }
+
+      if (opts.beforeClassify) {
+        await opts.beforeClassify();
+      }
+      const policy = makeLfsPolicy({
+        ...(opts.lfsThreshold !== undefined ? { threshold: opts.lfsThreshold } : {}),
+        ...(opts.lfsExtensions !== undefined ? { extensions: opts.lfsExtensions } : {}),
+      });
+      const attrs = lfsAttr(repoDir, changedFiles, newTree, opts.env);
+      const treeEntries = listTreeEntries(repoDir, newTree, changedFiles, opts.env);
+      const warnings: LfsWarning[] = [];
+      for (const relPath of changedFiles) {
+        if (attrs.get(relPath)) continue;
+        if (isPolicyExcluded(relPath)) continue;
+        const entry = treeEntries.get(relPath);
+        if (!entry) continue;
+        if (entry.mode !== '100644' && entry.mode !== '100755') continue;
+        const { sample, atEof } = await readBlobSample(repoDir, entry.oid, undefined, opts.env);
+        const reason = classifyCandidate(relPath, entry.size, sample, atEof, policy);
+        if (reason) {
+          warnings.push({
+            code: 'UNTRACKED_LFS_BINARY',
+            path: relPath,
+            reason,
+            hint: lfsWarningHint(repoDir, relPath, reason),
+          });
+        }
+      }
+      warnings.sort((a, b) => compareRepoPaths(a.path, b.path));
+      if (opts.strictLfs && warnings.length > 0) {
+        throw new BlockedError(
+          'UNTRACKED_LFS_BINARY',
+          warnings.map((w) => w.path),
+        );
       }
 
       const commitArgs = ['commit-tree', newTree];
@@ -600,6 +724,7 @@ export async function saveSnapshot(repoDir: string, opts: SaveOptions): Promise<
         sha: newSha,
         ...(createdBranch ? { createdBranch, detachedFrom: currentHead! } : {}),
         ...(warning ? { warning, hint } : {}),
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
