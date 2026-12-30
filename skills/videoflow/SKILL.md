@@ -1,6 +1,6 @@
 ---
 name: videoflow
-description: 在 Git/LFS 视频项目中协助用户找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布。
+description: 在 Git/LFS 视频项目中协助用户初始化仓库、建库、整理项目目录、找回上一版素材、混用几次提交、只换旁白、另存试剪、批准发布。
 min_vf_version: "0.5.32"
 ---
 
@@ -10,13 +10,14 @@ min_vf_version: "0.5.32"
 
 本 Skill 使用 VideoFlow 现有命令集（`vf init`、`vf serve`、`vf save`、`vf releases`、`vf release`）。若 `vf release` 不可用，立即停止并汇报。
 
-触发词：开新片、换风格试剪、对比找回、混编回灌、查版本血缘。
+触发词：初始化仓库、建库、整理项目目录、开新片、换风格试剪、对比找回、混编回灌、查版本血缘。
 
 ## 权限边界（Scopes）
 
 | 用户指令示例 | 允许操作 | 禁止操作（反例） |
 |---|---|---|
 | “找给我看” / “帮我找回上一版素材” | 只读查询 `/api/snapshots`、`/api/show`、`/api/media` | 不调用 `/api/save/plan`、不执行 `vf save`、不修改工作区 |
+| “初始化仓库” / “建库” / “整理项目目录” | 任意目标均可只读预览；仅在起始不在 Git 内的项目中，按 [references/repo-init.md](references/repo-init.md) 对移动、初始化、额外 LFS 规则和首次提交分别审批后写入 | 不写入已有仓库（含 unborn）；不覆盖或删除文件；不手工编辑文档、媒体、清单、Git 元数据、hooks 或标准规则（§5 经审批的 `.gitattributes` 追加除外）；不改身份或全局配置；不 push、打标签或上传 |
 | “用 B 做一版” / “混用几次提交” / “只换旁白，另存试剪” | 生成保存计划、提交试剪快照、调用 `vf save --paths` | 不自动打发布标签，不覆盖未授权路径 |
 | “批准试剪 2 发布为 V6” | 执行 `vf release --repo <dir> --sha <full-sha> --tag V6 [-m <msg>] --json` 创建本地附注标签（退出码 4/30/27/1；Ctrl-C 后须先核验再重试）；不可用时停止并汇报 | 不更改其他标签，不强制覆盖，不 push/上传 |
 | “继续” | 仅在用户明确放行时继续当前已授权步骤 | 修改意见或疑问须先修订并重新确认，不自动放行；不扩大权限范围，不自动从“试剪”升级到“发布” |
@@ -24,7 +25,7 @@ min_vf_version: "0.5.32"
 ## 标准工作流
 
 ### 1. 环境预检（Preflight）
-确认仓库路径、当前分支、`HEAD`、`vf`、`git` 与 `git-lfs` 均可用。新项目或未配置 LFS/忽略规则的旧项目可先运行 `vf init --repo <dir> --dry-run` 预览布局与规则变更，确认无阻塞项后再执行 `vf init --repo <dir>`；`vf init` 不会执行 `git add`、提交或迁移历史。读取本文件 frontmatter 的 `min_vf_version`，并运行 `vf --version`。两者都必须是 `X.Y.Z` 或 `X.Y.Z-rc.N`（不带 `v`）。任一缺失或格式无法识别时，在任何写入前停止并汇报。按主、次、修订号逐段做数值比较，不得按字符串比较。基础版本相同时，`-rc.N` 早于正式版；候选号按数值比较。已安装版本低于 `min_vf_version` 时停止，并汇报所需版本和已安装版本。若已有可用的 `vf serve` URL，直接复用。每次写入前重新核对工作区、分支、预期 `HEAD` 与目标路径。
+确认仓库路径、当前分支、`HEAD`、`vf`、`git` 与 `git-lfs` 均可用。初始化仓库或整理项目目录时，按 [references/repo-init.md](references/repo-init.md) 执行（先 `vf init --dry-run --json` 预览，逐步审批）；新项目尚无分支或 `HEAD`，不适用下述分支/`HEAD` 检查。读取本文件 frontmatter 的 `min_vf_version`，并运行 `vf --version`。两者都必须是 `X.Y.Z` 或 `X.Y.Z-rc.N`（不带 `v`）。任一缺失或格式无法识别时，在任何写入前停止并汇报。按主、次、修订号逐段做数值比较，不得按字符串比较。基础版本相同时，`-rc.N` 早于正式版；候选号按数值比较。已安装版本低于 `min_vf_version` 时停止，并汇报所需版本和已安装版本。若已有可用的 `vf serve` URL，直接复用。每次写入前重新核对工作区、分支、预期 `HEAD` 与目标路径。
 
 ### 2. 只读检索（Lookup）
 1. `GET /api/snapshots` 获取提交列表与 `headSha` / `headRef` / `workspaceId`。
@@ -55,6 +56,7 @@ min_vf_version: "0.5.32"
 
 | 用户任务 | 需要读取的文档（相对于 `skills/videoflow/`） |
 | --- | --- |
+| 初始化仓库、整理项目目录、首次提交 | 读取 [references/repo-init.md](references/repo-init.md) |
 | 检索、预览、选材和保存 | 按需读取 [references/api-walkthrough.md](references/api-walkthrough.md) |
 | 发布、回读和异常恢复 | 按需读取 [references/publish-and-recovery.md](references/publish-and-recovery.md) |
 | OpenMontage 制作 | 读取 [integrations/openmontage/cold-start.md](integrations/openmontage/cold-start.md)；处理制作提示词时，再读取 [integrations/openmontage/prompt-routing.md](integrations/openmontage/prompt-routing.md) |
@@ -63,6 +65,7 @@ min_vf_version: "0.5.32"
 
 ## 参考文档
 
+- [repo-init.md](references/repo-init.md) — 建库流程：预览、移动、初始化、首次提交与核验
 - [api-walkthrough.md](references/api-walkthrough.md) — 完整 HTTP API 与 CLI 调用步骤
 - [publish-and-recovery.md](references/publish-and-recovery.md) — 6 个关键节点记录模板、发布步骤与异常处理表
 - [integrations/multica/setup.md](integrations/multica/setup.md) — 可选：Multica Agent 部署与依赖清单
