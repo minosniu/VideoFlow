@@ -133,6 +133,6 @@ vf init --repo <dir> --dry-run
 vf init --repo <dir>
 ```
 
-Options: `--layout openmontage|minimal`, `--branch <name>` (new repositories only), `--lfs-threshold <bytes>` (default `262144`), repeatable `--lfs-ext <ext>`, `--multica`, and `--json`. `vf init` only runs `git init` and `git lfs install --local` when needed; it never runs `git add`, commits, or migrates history. After applying, review and stage moved files and rules together (for example, `git status`).
+Options: `--layout openmontage|minimal`, `--branch <name>` (new repositories only), `--lfs-threshold <bytes>` (default `262144`), repeatable `--lfs-ext <ext>`, `--multica`, and `--json`. `vf init` only runs `git init` and `git lfs install --local` when needed; it never runs `git add`, commits, or migrates history. After applying, review and stage moved files and rules together (for example, `git status`). You can also use the `videoflow` skill to guide repository initialization ("初始化仓库/建库") via [`skills/videoflow/references/repo-init.md`](skills/videoflow/references/repo-init.md).
 
 `vf save --paths` accepts `--strict-lfs`, `--lfs-threshold <bytes>`, and repeatable `--lfs-ext <ext>`. By default, uncovered LFS candidates emit `UNTRACKED_LFS_BINARY` warnings to stderr; with `--strict-lfs`, Save exits with code `28` before committing.
