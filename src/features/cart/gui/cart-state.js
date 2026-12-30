@@ -111,6 +111,18 @@ export function createCartState({ storage, storageKey } = {}) {
   const dropKey = (entry) => `drop\0${entry.path}\0${entry.expectedOid}`;
   const replaceKey = (p) => `replace\0${p}`;
 
+  function* sourceEntries() {
+    yield* addsByKey.values();
+    yield* replacesByKey.values();
+  }
+
+  function checkTarget(entry, byPath) {
+    const oid = byPath.get(entry.path);
+    if (oid === undefined) return 'PATH_MISSING';
+    if (oid !== entry.expectedOid) return 'OID_MISMATCH';
+    return null;
+  }
+
   function persist() {
     if (!persistEnabled || !storage || !activeKey || typeof storage.setItem !== 'function') {
       return;
@@ -292,37 +304,16 @@ export function createCartState({ storage, storageKey } = {}) {
       let total = 0;
       let valid = 0;
       let invalid = 0;
-      for (const d of dropsByKey.values()) {
+      for (const entry of [...dropsByKey.values(), ...replacesByKey.values()]) {
         total += 1;
-        const oid = byPath.get(d.path);
-        if (oid === undefined) {
-          d.invalid = true;
-          d.invalidReason = 'PATH_MISSING';
-          invalid += 1;
-        } else if (oid !== d.expectedOid) {
-          d.invalid = true;
-          d.invalidReason = 'OID_MISMATCH';
+        const reason = checkTarget(entry, byPath);
+        if (reason !== null) {
+          entry.invalid = true;
+          entry.invalidReason = reason;
           invalid += 1;
         } else {
-          d.invalid = false;
-          d.invalidReason = null;
-          valid += 1;
-        }
-      }
-      for (const r of replacesByKey.values()) {
-        total += 1;
-        const oid = byPath.get(r.path);
-        if (oid === undefined) {
-          r.invalid = true;
-          r.invalidReason = 'PATH_MISSING';
-          invalid += 1;
-        } else if (oid !== r.expectedOid) {
-          r.invalid = true;
-          r.invalidReason = 'OID_MISMATCH';
-          invalid += 1;
-        } else {
-          r.invalid = false;
-          r.invalidReason = null;
+          entry.invalid = false;
+          entry.invalidReason = null;
           valid += 1;
         }
       }
@@ -506,31 +497,36 @@ export function createCartState({ storage, storageKey } = {}) {
         }
       }
       let updated = 0;
-      for (const entry of addsByKey.values()) {
+      for (const entry of sourceEntries()) {
         if (entry.sourceSha !== sourceSha) continue;
         entry.localAvailable = availSet.has(`${entry.sourcePath}\0${entry.oid}`);
-        updated += 1;
-      }
-      for (const r of replacesByKey.values()) {
-        if (r.sourceSha !== sourceSha) continue;
-        r.localAvailable = availSet.has(`${r.sourcePath}\0${r.oid}`);
         updated += 1;
       }
       return updated;
     },
     pendingSourceShas() {
       const shas = new Set();
-      for (const entry of [...addsByKey.values(), ...replacesByKey.values()]) {
+      for (const entry of sourceEntries()) {
         if (entry.localAvailable === null) shas.add(entry.sourceSha);
       }
       return [...shas];
     },
     pendingCount() {
       let n = 0;
-      for (const entry of [...addsByKey.values(), ...replacesByKey.values()]) {
+      for (const entry of sourceEntries()) {
         if (entry.localAvailable === null) n += 1;
       }
       return n;
+    },
+    checkedSources() {
+      const out = [];
+      for (const entry of addsByKey.values()) {
+        if (entry.checked) out.push(entry);
+      }
+      for (const entry of replacesByKey.values()) {
+        if (entry.checked && !entry.invalid) out.push(entry);
+      }
+      return out;
     },
     items() {
       return [...addsByKey.values()];

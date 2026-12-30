@@ -1652,7 +1652,7 @@
       const replaces = cart.replaces();
       const checkedReplaces = cart.checkedReplaces();
       const invalidDrops = [...drops, ...replaces].filter((d) => d.invalid);
-      const hasMissing = checked.some((i) => i.localAvailable === false) || checkedReplaces.some((r) => r.localAvailable === false);
+      const hasMissing = cart.checkedSources().some((e) => e.localAvailable === false);
       const pendingCount = cart.pendingCount();
       const btns = cartButtonState({
         checkedCount: checked.length,
