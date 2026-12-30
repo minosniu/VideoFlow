@@ -24,7 +24,7 @@ export interface GitBufferResult {
 
 export const DEFAULT_GIT_MAX_BUFFER = 64 * 1024 * 1024;
 
-function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function gitEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   return {
     ...base,
     GIT_TERMINAL_PROMPT: '0',
