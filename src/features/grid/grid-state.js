@@ -204,7 +204,7 @@ export function toggleLabelKey(cells) {
   return anyPlaying ? 'grid.pauseAll' : 'grid.playAll';
 }
 
-export const GRID_SPEEDS = [0.5, 1, 1.5, 2];
+export const GRID_SPEEDS = [0.25, 0.5, 1, 1.5, 2];
 export const GRID_STEP_SECONDS = 1 / 30;
 
 function isValidDuration(d) {

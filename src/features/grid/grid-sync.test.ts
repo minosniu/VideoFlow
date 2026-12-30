@@ -62,6 +62,10 @@ describe('v0.5.34 T1: grid sync', () => {
     assert.equal(shortV.playedCount, 0);
     assert.equal(longV.playedCount, 1);
 
+    sync.setSpeed(0.25);
+    assert.equal(shortV.playbackRate, 0.25);
+    assert.equal(longV.playbackRate, 0.25);
+
     sync.setSpeed(2);
     assert.equal(cells[0]!.video, shortV);
     assert.equal(cells[1]!.video, longV);
