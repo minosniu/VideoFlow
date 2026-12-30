@@ -30,7 +30,7 @@
     "vf": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/build-gui.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/build-gui.mjs && node scripts/build-cli.mjs",
     "prepack": "rm -rf dist && npm run build",
     "pack:skill": "node scripts/release/pack-skill.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
