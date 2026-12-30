@@ -44,9 +44,16 @@ ttl = "24h"
 - Agent 调用：使用 `GET http://localhost:<port>/api/revision` 与 `/api/snapshots`，写请求携带同源 `Origin: http://localhost:<port>` 和 `Content-Type: application/json`。
 - 注意：`http://localhost:<port>` 仅在运行 daemon 的本机可访问；向远端用户交付审片结果时，必须附带 720p proxy MP4 附件。
 
-### 2.1 冷启动仓库初始化（不使用 `vf init`）
+### 2.1 冷启动仓库初始化（推荐使用 `vf init`）
 
-VideoFlow 当前 CLI **不存在 `vf init` 子命令**（仅支持 `serve`、`save`、`releases`、`release`）。请使用原生 Git 与 Git LFS 命令完成冷启动初始化：
+先使用 `--dry-run` 预览布局与规则变更，确认无阻塞项后再执行写入；如需创建 `.multica/environments.toml`，添加 `--multica`。`vf init` 仅在必要时调用 `git init` 与 `git lfs install --local`，不会执行 `git add`、提交或历史迁移：
+
+```bash
+vf init --repo <project-dir> --multica --dry-run
+vf init --repo <project-dir> --multica
+```
+
+若需手动初始化，也可使用原生 Git 与 Git LFS 命令：
 
 ```bash
 mkdir -p <project-dir> && cd <project-dir>

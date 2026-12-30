@@ -140,7 +140,8 @@ export function planManifestRewrites(
   }
 
   const trailingNewline = rawText.endsWith('\n') ? '\n' : '';
-  const indent = detectIndent(rawText);
+  const isSingleLine = !rawText.trimEnd().includes('\n');
+  const indent = isSingleLine ? undefined : detectIndent(rawText);
   const newContent = `${JSON.stringify(data, null, indent)}${trailingNewline}`;
   return { newContent, rewrites, manualRefChecks };
 }

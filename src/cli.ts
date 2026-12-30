@@ -319,7 +319,7 @@ async function main(): Promise<void> {
 
   if (cmd === 'init') {
     const opts = parseInitArgs(rest);
-    const report = applyInit(opts);
+    const report = await applyInit(opts);
     if (opts.json) {
       process.stdout.write(`${JSON.stringify(report)}\n`);
     } else {

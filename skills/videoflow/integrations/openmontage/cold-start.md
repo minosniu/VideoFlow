@@ -9,7 +9,7 @@
 - `$OPENMONTAGE_DIR` 已配置，且原生 `$OPENMONTAGE_DIR/schemas/artifacts/*.schema.json` 可读（禁止在项目仓库或 VideoFlow 仓库创建 `schemas/` 副本）。
 - `git`、`git-lfs`、`node`、`ffmpeg`、`ffprobe` 与 `vf` 均可用。
 - 当前工作区为 `local_directory` + `in_place` 模式。
-- 冷启动初始化不使用 `vf init`；使用 [multica/setup.md](../multica/setup.md) §2.1 中的原生命令创建 `.gitattributes`、`.gitignore` 与 `.multica/environments.toml`。
+- 冷启动初始化优先使用 `vf init --repo <project-dir> --multica --dry-run` 预览后再执行 `vf init --repo <project-dir> --multica`（`vf init` 不会执行 `git add`、提交或迁移历史）；手动方式见 [multica/setup.md](../multica/setup.md) §2.1。
 
 ## 2. K1 / K2 试剪提交流程
 
