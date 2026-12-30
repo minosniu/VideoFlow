@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { computeWorkspaceId } from './features/cart/index.js';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
+import { doctorExitCode, renderDoctorText, runDoctor } from './doctor/index.js';
 import { applyInit, parseInitArgs, renderHumanReport } from './init/index.js';
 import { normalizeLfsExt, parseLfsThreshold } from './git/lfs-policy.js';
 import { createReleaseTag, normalizeCommitSha } from './git/release.js';
@@ -12,6 +13,7 @@ import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
 import { loadAccessToken, MAX_PUBLIC_ORIGINS, parsePublicOrigin } from './service/auth.js';
 import { startServer } from './service/server.js';
+import { runShare } from './service/share.js';
 import { resolveSkillPath } from './skill-path.js';
 
 function readPackageVersion(): string {
@@ -29,6 +31,8 @@ const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
   vf serve --repo <dir> [--port <n>] [--public-origin <https://host>] [--read-only]
+  vf share --repo <dir> [--port <n>] [--allow-write] [--json]
+  vf doctor --repo <dir> [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--json]
   vf init --repo <dir> [--dry-run] [--layout openmontage|minimal] [--branch <name>] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--multica] [--json]
   vf save --repo <dir> --paths <paths...> [--message <msg>] [--expect-head <sha>] [--expect-ref <ref>] [--strict-lfs] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--json] [--project <id> --budget-cap-millionths <n>]
   vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
@@ -458,6 +462,71 @@ async function main(): Promise<void> {
     } finally {
       process.removeListener('SIGINT', onSigint);
     }
+  }
+
+  if (cmd === 'doctor') {
+    let repo = '';
+    let json = false;
+    let lfsThreshold: number | undefined;
+    const lfsExtSet = new Set<string>();
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i]!;
+      if (arg === '--repo' && i + 1 < rest.length) {
+        repo = rest[++i]!;
+      } else if (arg === '--json') {
+        json = true;
+      } else if (arg === '--lfs-threshold' && i + 1 < rest.length) {
+        lfsThreshold = parseLfsThreshold(rest[++i]!);
+      } else if (arg === '--lfs-ext' && i + 1 < rest.length) {
+        lfsExtSet.add(normalizeLfsExt(rest[++i]!));
+      } else {
+        die(`Unknown flag for doctor: ${arg}`, EXIT_CODE.VALIDATION);
+      }
+    }
+    if (!repo) {
+      die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
+    }
+    const report = runDoctor({
+      repo: path.resolve(repo),
+      ...(lfsThreshold !== undefined ? { lfsThreshold } : {}),
+      ...(lfsExtSet.size > 0 ? { lfsExtensions: [...lfsExtSet] } : {}),
+    });
+    if (json) {
+      process.stdout.write(`${JSON.stringify(report)}\n`);
+    } else {
+      process.stdout.write(renderDoctorText(report));
+    }
+    process.exit(doctorExitCode(report));
+  }
+
+  if (cmd === 'share') {
+    let repo = '';
+    let port = 0;
+    let allowWrite = false;
+    let json = false;
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i]!;
+      if (arg === '--repo' && i + 1 < rest.length) {
+        repo = rest[++i]!;
+      } else if (arg === '--port' && i + 1 < rest.length) {
+        const n = Number(rest[++i]);
+        if (!Number.isInteger(n) || n < 0 || n > 65535) {
+          die('Invalid --port value.', EXIT_CODE.VALIDATION);
+        }
+        port = n;
+      } else if (arg === '--allow-write') {
+        allowWrite = true;
+      } else if (arg === '--json') {
+        json = true;
+      } else {
+        die(`Unknown flag for share: ${arg}`, EXIT_CODE.VALIDATION);
+      }
+    }
+    if (!repo) {
+      die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
+    }
+    const code = await runShare({ repo: path.resolve(repo), port, allowWrite, json });
+    process.exit(code);
   }
 
   if (cmd === 'skill') {
