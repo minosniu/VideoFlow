@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { computeWorkspaceId } from './features/cart/index.js';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
+import { applyInit, parseInitArgs, renderHumanReport } from './init/index.js';
 import { normalizeLfsExt, parseLfsThreshold } from './git/lfs-policy.js';
 import { createReleaseTag, normalizeCommitSha } from './git/release.js';
 import { buildReleaseGraph, toMermaidReleaseGraph } from './features/graph/index.js';
@@ -28,6 +29,7 @@ const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
   vf serve --repo <dir> [--port <n>] [--public-origin <https://host>] [--read-only]
+  vf init --repo <dir> [--dry-run] [--layout openmontage|minimal] [--branch <name>] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--multica] [--json]
   vf save --repo <dir> --paths <paths...> [--message <msg>] [--expect-head <sha>] [--expect-ref <ref>] [--strict-lfs] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--json] [--project <id> --budget-cap-millionths <n>]
   vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf releases --repo <dir> [--mermaid|--json]
@@ -314,6 +316,20 @@ async function main(): Promise<void> {
 
   const cmd = args[0]!;
   const rest = args.slice(1);
+
+  if (cmd === 'init') {
+    const opts = parseInitArgs(rest);
+    const report = applyInit(opts);
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(report)}\n`);
+    } else {
+      process.stdout.write(renderHumanReport(report));
+    }
+    if (report.blockers.length > 0) {
+      process.exit(EXIT_CODE.BLOCKED);
+    }
+    return;
+  }
 
   if (cmd === 'serve') {
     const parsed = parseServeArgs(rest);

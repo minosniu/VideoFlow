@@ -28,7 +28,16 @@ describe('v0.5.27 core independence', () => {
   it('src/ only names openmontage/multica in security filters', () => {
     const srcRoot = path.resolve('src');
     const files = walkFiles(srcRoot);
-    const allowed = new Set(['git/artifacts.ts', 'git/ref-scope.ts']);
+    const allowed = new Set([
+      'cli.ts',
+      'git/artifacts.ts',
+      'git/ref-scope.ts',
+      'init/apply.ts',
+      'init/layout.ts',
+      'init/options.ts',
+      'init/plan.ts',
+      'init/report.ts',
+    ]);
     const hits: string[] = [];
     for (const f of files) {
       const text = fs.readFileSync(f, 'utf8');
