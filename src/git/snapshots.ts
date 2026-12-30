@@ -124,12 +124,37 @@ export function resolveCommit(
   return gitStdout(['rev-parse', '--verify', `${ref}^{commit}`], { cwd: repoDir, env });
 }
 
-interface TreeBlob {
+export interface TreeBlob {
   path: string;
   mode: string;
   type: string;
   blobSha: string;
   blobSize: number;
+}
+
+export function listTreeBlobs(
+  repoDir: string,
+  sha: string,
+  env?: NodeJS.ProcessEnv,
+): TreeBlob[] {
+  const raw = runGitBuffer(['ls-tree', '-r', '-l', '-z', sha], { cwd: repoDir, env }).stdout;
+  const treeOut = raw.toString('utf8');
+  const blobs: TreeBlob[] = [];
+  for (const entry of treeOut.split('\0')) {
+    if (!entry) continue;
+    const tabIdx = entry.indexOf('\t');
+    if (tabIdx === -1) continue;
+    const meta = entry.slice(0, tabIdx).trim().split(/\s+/);
+    const filePath = entry.slice(tabIdx + 1);
+    const mode = meta[0] ?? '';
+    const type = meta[1] ?? '';
+    const blobSha = meta[2] ?? '';
+    const sizeRaw = meta[3] ?? '0';
+    if (type !== 'blob') continue;
+    const blobSize = sizeRaw === '-' ? 0 : Number(sizeRaw);
+    blobs.push({ path: filePath, mode, type, blobSha, blobSize });
+  }
+  return blobs;
 }
 
 export function readBlobsBatch(
@@ -214,11 +239,21 @@ export function readSingleLfsAsset(
   return parseLfsPointer(contentRes.stdout);
 }
 
+interface ScannedPointerEntry {
+  blob: TreeBlob;
+  pointer: { oid: string; size: number };
+}
+
+interface ScannedAnomalyEntry {
+  blob: TreeBlob;
+  anomaly: 'INVALID_POINTER' | 'BLOB_MISSING';
+}
+
 interface SnapshotScanResult {
   blobs: TreeBlob[];
   attrs: Map<string, boolean>;
-  lfsBlobs: TreeBlob[];
-  contents: Map<string, string>;
+  pointers: ScannedPointerEntry[];
+  anomalies: ScannedAnomalyEntry[];
 }
 
 function scanSnapshotBlobs(
@@ -226,22 +261,7 @@ function scanSnapshotBlobs(
   sha: string,
   env?: NodeJS.ProcessEnv,
 ): SnapshotScanResult {
-  const treeOut = runGit(['ls-tree', '-r', '-l', '-z', sha], { cwd: repoDir, env }).stdout;
-  const blobs: TreeBlob[] = [];
-  for (const entry of treeOut.split('\0')) {
-    if (!entry) continue;
-    const tabIdx = entry.indexOf('\t');
-    if (tabIdx === -1) continue;
-    const meta = entry.slice(0, tabIdx).trim().split(/\s+/);
-    const filePath = entry.slice(tabIdx + 1);
-    const mode = meta[0] ?? '';
-    const type = meta[1] ?? '';
-    const blobSha = meta[2] ?? '';
-    const sizeRaw = meta[3] ?? '0';
-    if (type !== 'blob') continue;
-    const blobSize = sizeRaw === '-' ? 0 : Number(sizeRaw);
-    blobs.push({ path: filePath, mode, type, blobSha, blobSize });
-  }
+  const blobs = listTreeBlobs(repoDir, sha, env);
 
   const attrs = lfsAttr(
     repoDir,
@@ -260,7 +280,28 @@ function scanSnapshotBlobs(
     env,
   );
 
-  return { blobs, attrs, lfsBlobs, contents };
+  const pointers: ScannedPointerEntry[] = [];
+  const anomalies: ScannedAnomalyEntry[] = [];
+
+  for (const blob of lfsBlobs) {
+    if (blob.blobSize <= 0 || blob.blobSize > 1024) {
+      anomalies.push({ blob, anomaly: 'INVALID_POINTER' });
+      continue;
+    }
+    const content = contents.get(blob.blobSha);
+    if (content === undefined) {
+      anomalies.push({ blob, anomaly: 'BLOB_MISSING' });
+      continue;
+    }
+    const pointer = parseLfsPointer(content);
+    if (!pointer) {
+      anomalies.push({ blob, anomaly: 'INVALID_POINTER' });
+      continue;
+    }
+    pointers.push({ blob, pointer: { oid: pointer.oid, size: pointer.size } });
+  }
+
+  return { blobs, attrs, pointers, anomalies };
 }
 
 export function readSnapshotPointers(
@@ -269,18 +310,12 @@ export function readSnapshotPointers(
   env?: NodeJS.ProcessEnv,
   _opts?: { commonDir?: string },
 ): Map<string, { oid: string; size: number }> {
-  const { lfsBlobs, contents } = scanSnapshotBlobs(repoDir, sha, env);
-
-  const pointers = new Map<string, { oid: string; size: number }>();
-  for (const blob of lfsBlobs) {
-    if (blob.blobSize <= 0 || blob.blobSize > 1024) continue;
-    const content = contents.get(blob.blobSha);
-    if (content === undefined) continue;
-    const pointer = parseLfsPointer(content);
-    if (!pointer) continue;
-    pointers.set(blob.path, { oid: pointer.oid, size: pointer.size });
+  const { pointers } = scanSnapshotBlobs(repoDir, sha, env);
+  const map = new Map<string, { oid: string; size: number }>();
+  for (const entry of pointers) {
+    map.set(entry.blob.path, entry.pointer);
   }
-  return pointers;
+  return map;
 }
 
 export function readSnapshotAssets(
@@ -289,27 +324,16 @@ export function readSnapshotAssets(
   env?: NodeJS.ProcessEnv,
   opts?: { commonDir?: string },
 ): SnapshotAssetsResult {
-  const { blobs, attrs, lfsBlobs, contents } = scanSnapshotBlobs(repoDir, sha, env);
+  const { blobs, attrs, pointers, anomalies } = scanSnapshotBlobs(repoDir, sha, env);
 
   const commonDir = opts?.commonDir ?? resolveGitCommonDir(repoDir, env);
   const allAssets: SnapshotAsset[] = [];
-  const invalid: InvalidAsset[] = [];
+  const invalid: InvalidAsset[] = anomalies.map((entry) => ({
+    path: entry.blob.path,
+    reason: entry.anomaly,
+  }));
 
-  for (const blob of lfsBlobs) {
-    if (blob.blobSize <= 0 || blob.blobSize > 1024) {
-      invalid.push({ path: blob.path, reason: 'INVALID_POINTER' });
-      continue;
-    }
-    const content = contents.get(blob.blobSha);
-    if (content === undefined) {
-      invalid.push({ path: blob.path, reason: 'BLOB_MISSING' });
-      continue;
-    }
-    const pointer = parseLfsPointer(content);
-    if (!pointer) {
-      invalid.push({ path: blob.path, reason: 'INVALID_POINTER' });
-      continue;
-    }
+  for (const { blob, pointer } of pointers) {
     const objPath = lfsObjectPath(repoDir, pointer.oid, env, commonDir);
     let localAvailable = false;
     try {
