@@ -43,6 +43,7 @@ const requiredFiles = [
   'SKILL.md',
   'references/api-walkthrough.md',
   'references/publish-and-recovery.md',
+  'references/repo-init.md',
   'integrations/openmontage/cold-start.md',
   'integrations/openmontage/prompt-routing.md',
   'integrations/multica/setup.md',

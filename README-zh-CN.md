@@ -133,6 +133,6 @@ vf init --repo <dir> --dry-run
 vf init --repo <dir>
 ```
 
-支持参数：`--layout openmontage|minimal`、`--branch <name>`（仅新仓库）、`--lfs-threshold <bytes>`（默认 `262144`）、可重复 `--lfs-ext <ext>`、`--multica` 和 `--json`。`vf init` 仅在需要时执行 `git init` 与 `git lfs install --local`，不会执行 `git add`、提交或迁移历史。应用后请一并检查并暂存移动后的文件与规则文件。
+支持参数：`--layout openmontage|minimal`、`--branch <name>`（仅新仓库）、`--lfs-threshold <bytes>`（默认 `262144`）、可重复 `--lfs-ext <ext>`、`--multica` 和 `--json`。`vf init` 仅在需要时执行 `git init` 与 `git lfs install --local`，不会执行 `git add`、提交或迁移历史。应用后请一并检查并暂存移动后的文件与规则文件。也可以通过 `videoflow` skill 引导“初始化仓库/建库”，详见 [`skills/videoflow/references/repo-init.md`](skills/videoflow/references/repo-init.md)。
 
 `vf save --paths` 支持 `--strict-lfs`、`--lfs-threshold <bytes>` 与可重复 `--lfs-ext <ext>`。默认情况下，缺少 LFS 规则的候选文件会在 stderr 输出 `UNTRACKED_LFS_BINARY` 警告；加上 `--strict-lfs` 则在提交前以退出码 `28` 阻断。
