@@ -429,6 +429,7 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
     const scopesSlice = skill.match(/## 权限边界（Scopes）([\s\S]*?)(?=## )/)?.[1] ?? '';
     assert.ok(scopesSlice.includes('初始化仓库'), 'Scopes section missing 初始化仓库');
     assert.ok(scopesSlice.includes('不写入已有仓库'), 'Scopes section missing existing-repo stop rule');
+    assert.ok(scopesSlice.includes('§3A'), 'Scopes section missing §3A');
 
     const routingSlice = skill.match(/## 按需加载路由([\s\S]*?)(?=## )/)?.[1] ?? '';
     assert.ok(routingSlice.includes('references/repo-init.md'), 'Routing table missing references/repo-init.md');
@@ -474,6 +475,12 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
       'artifacts/qa/',
       'REFERENCED',
       'DELIVERY',
+      'keep (REFERENCED)',
+      '§3A',
+      'diff -u',
+      'shasum -a 256 -c',
+      'approved new digest',
+      '不编辑媒体或二进制文件',
     ]) {
       assert.ok(repoInit.includes(anchor), `repo-init.md missing required anchor: ${anchor}`);
     }
