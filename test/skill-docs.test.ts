@@ -70,6 +70,7 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
       'skills/videoflow/SKILL.md',
       'skills/videoflow/references/api-walkthrough.md',
       'skills/videoflow/references/publish-and-recovery.md',
+      'skills/videoflow/references/repo-init.md',
     ];
     for (const f of coreRefFiles) {
       const text = fs.readFileSync(f, 'utf8');
@@ -400,6 +401,95 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
     } finally {
       if (srv) await srv.close();
       repo.cleanup();
+    }
+  });
+
+  it('v0.5.33 repo-init route, scope, and reference', () => {
+    const skill = fs.readFileSync('skills/videoflow/SKILL.md', 'utf8');
+    const repoInit = fs.readFileSync('skills/videoflow/references/repo-init.md', 'utf8');
+
+    // Description triggers (3 new + 5 existing)
+    const descMatch = skill.match(/^description:\s*(.+)$/m);
+    assert.ok(descMatch && descMatch[1], 'SKILL.md must have a frontmatter description');
+    const desc = descMatch[1];
+    for (const phrase of [
+      '初始化仓库',
+      '建库',
+      '整理项目目录',
+      '找回上一版素材',
+      '混用几次提交',
+      '只换旁白',
+      '另存试剪',
+      '批准发布',
+    ]) {
+      assert.ok(desc.includes(phrase), `SKILL.md description missing phrase: ${phrase}`);
+    }
+
+    // Section-scoped checks
+    const scopesSlice = skill.match(/## 权限边界（Scopes）([\s\S]*?)(?=## )/)?.[1] ?? '';
+    assert.ok(scopesSlice.includes('初始化仓库'), 'Scopes section missing 初始化仓库');
+    assert.ok(scopesSlice.includes('不写入已有仓库'), 'Scopes section missing existing-repo stop rule');
+
+    const routingSlice = skill.match(/## 按需加载路由([\s\S]*?)(?=## )/)?.[1] ?? '';
+    assert.ok(routingSlice.includes('references/repo-init.md'), 'Routing table missing references/repo-init.md');
+
+    const refsSlice = skill.match(/## 参考文档([\s\S]*?)(?=## )/)?.[1] ?? '';
+    assert.ok(
+      refsSlice.includes('[repo-init.md](references/repo-init.md)'),
+      '参考文档 section missing [repo-init.md](references/repo-init.md)',
+    );
+
+    // Preflight checks
+    const preflightSlice = skill.match(/### 1\. 环境预检（Preflight）([\s\S]*?)(?=### 2\.)/)?.[1] ?? '';
+    assert.ok(preflightSlice.includes('references/repo-init.md'), 'Preflight missing references/repo-init.md');
+    assert.equal(
+      preflightSlice.includes('再执行 `vf init --repo <dir>`'),
+      false,
+      'Preflight must not contain the old vf init apply shortcut',
+    );
+    assert.equal(
+      /openmontage|multica/i.test(preflightSlice),
+      false,
+      'Preflight must not mention openmontage or multica',
+    );
+
+    // repo-init.md positive anchors
+    for (const anchor of [
+      'min_vf_version',
+      '--dry-run --json',
+      'git.exists',
+      'lfs.addedRules',
+      'manifestRewrites',
+      'manualRefChecks',
+      'FORBIDDEN_LOCAL_SCHEMAS',
+      'UNIGNORED_PROXY_OR_SECRET',
+      'MANIFEST_PARSE_ERROR',
+      'git check-attr filter --',
+      '--strict-lfs',
+      'no_change',
+      'git ls-tree -r -z --name-only HEAD',
+      'git lfs ls-files --name-only HEAD',
+    ]) {
+      assert.ok(repoInit.includes(anchor), `repo-init.md missing required anchor: ${anchor}`);
+    }
+
+    // repo-init.md negative anchors in fenced code blocks only
+    const fencedBlocks = [...repoInit.matchAll(/```[\s\S]*?```/g)].map((m) => m[0]);
+    const forbiddenInCode: RegExp[] = [
+      /\bgit\s+add\b/,
+      /\bgit\s+commit\b/,
+      /\bgit\s+push\b/,
+      /\bgit\s+tag\b/,
+      /\brm\s+-rf\b/,
+      /--global\b/,
+      /--system\b/,
+      /\bgit\s+config\s+user\./,
+      /(?:^|\s)(?:-f|--force)(?:\s|$)/,
+    ];
+    for (const block of fencedBlocks) {
+      for (const re of forbiddenInCode) {
+        assert.equal(re.test(block), false, `repo-init.md code block contains forbidden pattern ${re}: ${block}`);
+      }
     }
   });
 });
