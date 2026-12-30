@@ -469,9 +469,19 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
       'no_change',
       'git ls-tree -r -z --name-only HEAD',
       'git lfs ls-files --name-only HEAD',
+      'assets/images/',
+      'assets/audio/',
+      'artifacts/qa/',
+      'REFERENCED',
+      'DELIVERY',
     ]) {
       assert.ok(repoInit.includes(anchor), `repo-init.md missing required anchor: ${anchor}`);
     }
+    assert.equal(
+      repoInit.includes('若 CLI 预览的 `moves` 已覆盖所有需要移动的文件，跳过本节。'),
+      false,
+      'repo-init.md must not contain the old vague §3 skip sentence',
+    );
 
     // repo-init.md negative anchors in fenced code blocks only
     const fencedBlocks = [...repoInit.matchAll(/```[\s\S]*?```/g)].map((m) => m[0]);

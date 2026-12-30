@@ -54,14 +54,36 @@ vf init --repo <dir> [init-options] --dry-run --json
 
 ## 3. 移动非标准文件（如需要）
 
-若 CLI 预览的 `moves` 已覆盖所有需要移动的文件，跳过本节。
+首次预览后，列出项目根目录下的**所有**顶层条目（包含隐藏目录/文件），排除 `.git`、`.gitattributes`、`.gitignore`、`.multica`、`assets/`、`artifacts/`、`renders/` 以及已被 CLI `moves` 完整处理的项。为每一项给出唯一决策：`move → <target>`、`keep (<reason>)` 或 `ask`。**仅当该遗留列表为空时**才可跳过本节；严禁对任何条目不作说明。
 
-1. 列出每一条待移动的源路径 → 目标路径（例如仅当 CLI 未接管时提议 `art/layers/title.psd` → `assets/images/title.psd`）。保留根目录交付文件（如 `README.md`、`Git-versions.txt`、`SHA256SUMS.txt`）在原位。
-2. 对完整移动清单执行冲突检查：重复目标路径、已存在的目标文件、与 CLI `moves` 的重叠、以及对旧路径的引用。CLI 无法报告它未计划的移动所影响的引用；若存在依赖旧路径的引用或影响未知，不得移动。
-3. 仅创建必需的目标目录。使用不会覆盖目标的移动命令（例如 `mv -n`），但不得仅信任退出码——移动后必须校验源路径已消失且目标文件 SHA-256 与清单一致。若当前平台无法保证不覆盖（no-clobber），立即停止。
-4. 仅对已审批且已为空的旧目录执行 `rmdir`；禁止使用 `rm`、`rm -rf` 或 `git mv`。
-5. 将当前文件与 §1 的清单及已审批映射逐项核对：每个源文件应对应唯一目标文件且字节数与 SHA-256 一致，其余所有项目文件保持不变；发现任何差异立即停止。
-6. **丢弃旧预览**，使用完全相同的选项重新执行 §2 的预览，展示全部差异（含新增 `moves` 与引用变化），并重新适用全部停止条件。
+1. **OpenMontage 默认映射表**（来源：`$OPENMONTAGE_DIR/AGENT_GUIDE.md`；保留旧顶层目录下的相对子路径 `<sub>`）：
+
+| 遗留来源 | 默认决策 |
+| --- | --- |
+| 非标准目录中的图片与设计稿（如 `art/**`：png/jpg/psd/tif/svg/ai/exr） | `move → assets/images/<sub>` |
+| 配音与音效（如 `audio/**`：wav/mp3/flac/m4a/aac/ogg） | `move → assets/audio/<sub>`（仅用户标明为音乐时用 `assets/music/`） |
+| 不在根目录的视频片段 | `move → assets/video/<sub>` |
+| 3D/DCC 工程（如 `blender/**`） | `ask`，默认 `keep`（`.blend` 内部链接无法扫描；如批准则整棵子树移至 `assets/blender/<sub>`，保持内部结构不变） |
+| CLI 未匹配的剧本/分镜草稿（`script*.md`、`storyboard*`） | `move → artifacts/<name>` |
+| QA 报告与抽帧（`qa/**`） | `move → artifacts/qa/<sub>` |
+| 代码（`src/`、根目录 `*.py` / `*.ts` / `*.js`、`package.json`） | `keep (CODE)` |
+| 工具与 Agent 配置目录（`.pi/`、`.vscode/` 等） | `keep (TOOL_CONFIG)`（询问是否排除在首次提交之外） |
+| `README*`、`Git-versions.txt`、`SHA256SUMS.txt` | `keep (DELIVERY)` |
+| 其他未归类项 | `ask`，默认 `keep` |
+
+2. **冲突与引用扫描：** 对完整移动清单检查重复目标路径、已存在的目标文件、以及与 CLI `moves` 的重叠。对每条待移动的旧相对路径，在除 `.git` 外的所有文本文件（含代码、`SHA256SUMS.txt`、清单和文档）中执行固定字符串检索：
+
+```bash
+grep -rnF '<old-path>' <dir>
+```
+
+   - 任何命中 → 决策改为 `keep (REFERENCED)`，并在报告中点名引用它的文件。
+   - 二进制工程文件（`.blend`、`.aep`、`.prproj`、`.drp`、外链 `.psd`）影响未知 → 决策为 `ask`。
+3. **`vf init` 前暂停：** 若任一条目最终状态为 `REFERENCED` 或 `ask`，必须在执行 §4（`vf init`）**之前**告知用户：一旦完成 `vf init`，本项目将成为已有 Git 仓库，本 Skill 将不再允许写入或补移文件。询问用户是否先暂停修复引用；若用户修复引用，则从 §2 重新预览开始。
+4. 仅创建必需的目标目录。使用不会覆盖目标的移动命令（例如 `mv -n`），但不得仅信任退出码——移动后必须校验源路径已消失且目标文件 SHA-256 与清单一致。若当前平台无法保证不覆盖（no-clobber），立即停止。
+5. 仅对已审批且已为空的旧目录执行 `rmdir`；禁止使用 `rm`、`rm -rf` 或 `git mv`。
+6. 将当前文件与 §1 的清单及已审批映射逐项核对：每个源文件应对应唯一目标文件且字节数与 SHA-256 一致，其余所有项目文件保持不变；发现任何差异立即停止。
+7. **丢弃旧预览**，使用完全相同的选项重新执行 §2 的预览，展示全部差异（含新增 `moves` 与引用变化），并重新适用全部停止条件。
 
 **审批点：** 批准上述非标准文件移动清单（含必需的空目录 `rmdir`）。
 
@@ -129,12 +151,13 @@ vf save --repo <dir> --paths <file...> --strict-lfs [lfs-options] --message "cho
 在目标仓库根目录运行检查，并将「初始化」与「首次提交」作为两个独立结果汇报：
 
 1. 展示 `git status --short`、实际移动结果、inventory 核对结果、规则变更、告警以及未决引用检查项，明确区分已审批排除项与意外变更。
-2. **未执行首次提交时：** 明确汇报仅完成初始化、无提交；严禁运行 `git log -1` 或宣称文件已存入 LFS。
-3. **已执行首次提交时：**
+2. 附上**最终布局说明表**，列出每个顶层条目的最终决策与保留/移动原因（如 `move → assets/images/...`、`keep (CODE)`、`keep (TOOL_CONFIG)`、`keep (DELIVERY)`、`keep (REFERENCED)`），让按设计保留的项一目了然。
+3. **未执行首次提交时：** 明确汇报仅完成初始化、无提交；严禁运行 `git log -1` 或宣称文件已存入 LFS。
+4. **已执行首次提交时：**
    - 核对 `git rev-parse HEAD` 等于 `vf save` 返回的 `sha`。
    - 核对 `git rev-list --parents -n1 HEAD` 无父提交（根提交）。
    - 执行 `git ls-tree -r -z --name-only HEAD`，要求与已审批文件列表完全一致。
    - 使用 `git show HEAD:.gitattributes` 与 `git show HEAD:.gitignore` 核对已提交内容与已审批版本一致。
    - 执行 `git lfs ls-files --name-only HEAD`，与预期 LFS 路径集合比对并汇报数量与任何差异。
    - 仅在以上核验全部通过后，再展示 `git log -1 --oneline`。
-4. **失败或中断时：** 停止并列出已完成操作、当前残留状态和无法核验的部分；不得假定 CLI 回滚了此前的 Skill 移动，不得自动回滚、自动重试提交或宣称成功。
+5. **失败或中断时：** 停止并列出已完成操作、当前残留状态和无法核验的部分；不得假定 CLI 回滚了此前的 Skill 移动，不得自动回滚、自动重试提交或宣称成功。
