@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { computeWorkspaceId } from './features/cart/index.js';
 import { EXIT_CODE, VideoFlowError } from './errors.js';
+import { normalizeLfsExt, parseLfsThreshold } from './git/lfs-policy.js';
 import { createReleaseTag, normalizeCommitSha } from './git/release.js';
 import { buildReleaseGraph, toMermaidReleaseGraph } from './features/graph/index.js';
 import { saveCartPlan, saveSnapshot } from './save.js';
@@ -27,7 +28,7 @@ const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
   vf serve --repo <dir> [--port <n>] [--public-origin <https://host>] [--read-only]
-  vf save --repo <dir> --paths <paths...> [--message <msg>] [--expect-head <sha>] [--expect-ref <ref>] [--json] [--project <id> --budget-cap-millionths <n>]
+  vf save --repo <dir> --paths <paths...> [--message <msg>] [--expect-head <sha>] [--expect-ref <ref>] [--strict-lfs] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--json] [--project <id> --budget-cap-millionths <n>]
   vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
   vf releases --repo <dir> [--mermaid|--json]
   vf release --repo <dir> --sha <sha> --tag <tag> [-m|--message <msg>] [--json]
@@ -101,10 +102,16 @@ function parseSaveArgs(args: string[]): {
   budgetCapMillionths?: number;
   expectHead?: string;
   expectRef?: string;
+  strictLfs: boolean;
+  lfsThreshold?: number;
+  lfsExtensions?: string[];
 } {
   let repo = '';
   let message = 'snapshot';
   let json = false;
+  let strictLfs = false;
+  let lfsThreshold: number | undefined;
+  const lfsExtSet = new Set<string>();
   let planFile: string | undefined;
   let requestId: string | undefined;
   let projectId: string | undefined;
@@ -121,6 +128,20 @@ function parseSaveArgs(args: string[]): {
     }
     if (arg === '--json') {
       json = true;
+    } else if (arg === '--strict-lfs') {
+      strictLfs = true;
+    } else if (arg === '--lfs-threshold' && i + 1 < args.length) {
+      try {
+        lfsThreshold = parseLfsThreshold(args[++i]!);
+      } catch (err) {
+        die(err instanceof Error ? err.message : String(err), EXIT_CODE.VALIDATION);
+      }
+    } else if (arg === '--lfs-ext' && i + 1 < args.length) {
+      try {
+        lfsExtSet.add(normalizeLfsExt(args[++i]!));
+      } catch (err) {
+        die(err instanceof Error ? err.message : String(err), EXIT_CODE.VALIDATION);
+      }
     } else if (arg === '--repo' && i + 1 < args.length) {
       repo = args[++i]!;
     } else if ((arg === '-m' || arg === '--message') && i + 1 < args.length) {
@@ -174,6 +195,9 @@ function parseSaveArgs(args: string[]): {
   if (planFile && (expectHead !== undefined || expectRef !== undefined)) {
     die('--expect-head and --expect-ref cannot be used with --plan.', EXIT_CODE.VALIDATION);
   }
+  if (planFile && (strictLfs || lfsThreshold !== undefined || lfsExtSet.size > 0)) {
+    die('--strict-lfs, --lfs-threshold, and --lfs-ext cannot be used with --plan.', EXIT_CODE.VALIDATION);
+  }
   if (!planFile && paths.length === 0) {
     die('Missing required --paths <paths> or --plan <file>.', EXIT_CODE.VALIDATION);
   }
@@ -188,6 +212,9 @@ function parseSaveArgs(args: string[]): {
     ...(budgetCapMillionths !== undefined ? { budgetCapMillionths } : {}),
     ...(expectHead !== undefined ? { expectHead } : {}),
     ...(expectRef !== undefined ? { expectRef } : {}),
+    strictLfs,
+    ...(lfsThreshold !== undefined ? { lfsThreshold } : {}),
+    ...(lfsExtSet.size > 0 ? { lfsExtensions: [...lfsExtSet] } : {}),
   };
 }
 
@@ -337,6 +364,11 @@ async function main(): Promise<void> {
       }
       if (result.syncStatus) {
         process.stderr.write(`SYNC_STATUS: ${result.syncStatus}\n`);
+      }
+      if (result.warnings) {
+        for (const w of result.warnings) {
+          process.stderr.write(`${w.code}: ${w.path} (${w.reason}). ${w.hint}\n`);
+        }
       }
       if (result.warning) {
         process.stderr.write(`${result.warning}: ${result.hint ?? ''}\n`);
