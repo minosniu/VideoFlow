@@ -481,6 +481,8 @@ describe('v0.5.10 skill docs & local rehearsal (core)', () => {
       'shasum -a 256 -c',
       'approved new digest',
       '不编辑媒体或二进制文件',
+      'grep -rnIE',
+      '及（如启用 §3A）文本引用改写计划',
     ]) {
       assert.ok(repoInit.includes(anchor), `repo-init.md missing required anchor: ${anchor}`);
     }
