@@ -36,7 +36,12 @@ test('2 MB raw blob under filter=lfs blocks with LFS_INTEGRITY_FAILED', async ()
     execFileSync('git', ['config', '--local', 'filter.lfs.required', 'false'], { cwd: repo });
 
     await assert.rejects(
-      () => saveSnapshot(repo, { message: 'raw big', paths: ['scenes'], env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }),
+      () =>
+        saveSnapshot(repo, {
+          message: 'raw big',
+          paths: ['scenes'],
+          env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+        }),
       (err: unknown) =>
         err instanceof BlockedError &&
         err.reasonCode === 'LFS_INTEGRITY_FAILED' &&
