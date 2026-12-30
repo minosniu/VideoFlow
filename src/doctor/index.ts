@@ -8,6 +8,7 @@ import {
   doctorEnv,
   doctorExitCode,
   loadDoctorTreeBlobs,
+  parseGitVersion,
   type DoctorCheckResult,
   type DoctorContext,
   type DoctorOptions,
@@ -16,7 +17,7 @@ import {
 } from './checks.js';
 
 export type { DoctorCheckResult, DoctorContext, DoctorOptions, DoctorReport, DoctorSummary };
-export { doctorExitCode };
+export { doctorExitCode, parseGitVersion };
 
 function summarize(checks: DoctorCheckResult[]): DoctorSummary {
   const summary: DoctorSummary = { pass: 0, warn: 0, fail: 0, skip: 0 };
