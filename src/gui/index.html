@@ -71,7 +71,18 @@
     <div id="grid-toolbar">
       <strong data-i18n="grid.title">网格播放</strong>
       <div class="grid-toolbar-actions">
+        <button id="grid-step-prev" type="button" data-i18n="grid.stepPrev" data-i18n-aria-label="grid.stepPrevAria" aria-label="Step back (approximate)">‹</button>
         <button id="grid-toggle" type="button" data-i18n="grid.playAll">全部播放</button>
+        <button id="grid-step-next" type="button" data-i18n="grid.stepNext" data-i18n-aria-label="grid.stepNextAria" aria-label="Step forward (approximate)">›</button>
+        <input id="grid-timeline" type="range" min="0" max="0" step="0.01" value="0" data-i18n-aria-label="grid.timelineAria" aria-label="Grid timeline" />
+        <output id="grid-time" for="grid-timeline" data-i18n-aria-label="grid.timeAria" aria-label="Grid time">0.00s</output>
+        <select id="grid-speed" data-i18n-aria-label="grid.speedAria" aria-label="Playback speed">
+          <option value="0.5">0.5x</option>
+          <option value="1" selected>1x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2x</option>
+        </select>
+        <span class="grid-step-hint" data-i18n="grid.stepApprox">约 1/30s</span>
         <button id="grid-close" type="button" data-i18n="grid.close">关闭网格</button>
       </div>
     </div>
@@ -808,9 +819,6 @@
       } else {
         for (const cell of cells) {
           if (cell.status === 'error') continue;
-          if (cell.video.ended) {
-            try { cell.video.currentTime = 0; } catch {}
-          }
           cell.userPaused = false;
           playGridCell(cell);
         }
