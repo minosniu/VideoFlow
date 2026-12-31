@@ -15,8 +15,6 @@ extraResources:
     to: licenses
 mac:
   category: public.app-category.video
-  arch:
-    - arm64
   target:
     - target: dmg
       arch:
