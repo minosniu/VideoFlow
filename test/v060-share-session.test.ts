@@ -131,41 +131,47 @@ describe('v0.6.0 startShareSession', () => {
   });
 
   it('reports TIMEOUT_URL and TIMEOUT_REGISTER cleanly', async () => {
-    const child1 = new FakeChild();
-    const s1 = startShareSession(
-      { repoDir: os.tmpdir(), readOnly: true, cloudflaredPath: '/fake/cloudflared' },
-      {
-        timeoutMs: 40,
-        graceMs: 40,
-        startServer: async (_dir, opts) => {
-          opts?.onOriginRegistrar?.(() => {});
-          return createFakeServerHandle().handle;
+    // Keep the event loop alive while awaiting the unref'd startupTimer with fake child processes.
+    const keepAlive = setInterval(() => {}, 1_000);
+    try {
+      const child1 = new FakeChild();
+      const s1 = startShareSession(
+        { repoDir: os.tmpdir(), readOnly: true, cloudflaredPath: '/fake/cloudflared' },
+        {
+          timeoutMs: 40,
+          graceMs: 40,
+          startServer: async (_dir, opts) => {
+            opts?.onOriginRegistrar?.(() => {});
+            return createFakeServerHandle().handle;
+          },
+          spawn: fakeSpawn(child1),
         },
-        spawn: fakeSpawn(child1),
-      },
-    );
-    const done1 = await s1.done;
-    assert.equal(done1.reason, 'failed');
-    assert.equal(done1.code, 'TIMEOUT_URL');
+      );
+      const done1 = await s1.done;
+      assert.equal(done1.reason, 'failed');
+      assert.equal(done1.code, 'TIMEOUT_URL');
 
-    const child2 = new FakeChild();
-    const s2 = startShareSession(
-      { repoDir: os.tmpdir(), readOnly: true, cloudflaredPath: '/fake/cloudflared' },
-      {
-        timeoutMs: 60,
-        graceMs: 40,
-        startServer: async (_dir, opts) => {
-          opts?.onOriginRegistrar?.(() => {});
-          return createFakeServerHandle().handle;
+      const child2 = new FakeChild();
+      const s2 = startShareSession(
+        { repoDir: os.tmpdir(), readOnly: true, cloudflaredPath: '/fake/cloudflared' },
+        {
+          timeoutMs: 60,
+          graceMs: 40,
+          startServer: async (_dir, opts) => {
+            opts?.onOriginRegistrar?.(() => {});
+            return createFakeServerHandle().handle;
+          },
+          spawn: fakeSpawn(child2),
         },
-        spawn: fakeSpawn(child2),
-      },
-    );
-    await new Promise((r) => setTimeout(r, 10));
-    child2.stderr.write('https://wait-reg.trycloudflare.com\n');
-    const done2 = await s2.done;
-    assert.equal(done2.reason, 'failed');
-    assert.equal(done2.code, 'TIMEOUT_REGISTER');
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      child2.stderr.write('https://wait-reg.trycloudflare.com\n');
+      const done2 = await s2.done;
+      assert.equal(done2.reason, 'failed');
+      assert.equal(done2.code, 'TIMEOUT_REGISTER');
+    } finally {
+      clearInterval(keepAlive);
+    }
   });
 
   it('handles early and late exit and redacts token in diagnostics', async () => {
