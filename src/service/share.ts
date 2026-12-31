@@ -213,7 +213,6 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
           exited.then(() => false),
           new Promise<boolean>((resolve) => {
             graceTimer = setTimeout(() => resolve(true), graceMs);
-            graceTimer.unref?.();
           }),
         ]);
         if (graceTimer) clearTimeout(graceTimer);
