@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.34
+
+- **Linked grid controls (T1)**: Added `GRID_SPEEDS`, `GRID_STEP_SECONDS`, `selectClock`, `clampTime`, `seekTargetFor`, `stepTime`, `shouldHandleGridKey`, and `createGridSync` in `src/features/grid/grid-state.js` (re-exported via `src/features/grid/index.js`). Added `#grid-timeline`, `#grid-time`, `#grid-speed`, `#grid-step-prev`, `#grid-step-next`, and approximate-step labels in `src/gui/index.html` and `src/gui/i18n.js` (`zh-CN` and `en-US`). Removed the `currentTime = 0` reset on ended videos in Play All.
+- **`vf doctor` command (T2)**: Added read-only `src/doctor/checks.ts` and `src/doctor/index.ts` (`tools`, `repo`, `locks`, `coverage`, `blobs`, `objects`) with `GIT_NO_LAZY_FETCH=1`, `-c core.fsmonitor=false -c core.untrackedCache=false`, partial-clone safety guard on Git `< 2.44`, and size-only local object verification (no hashing). Extracted `readFileSample` into `src/git/blob-sample.ts` and reused it in `src/init/plan.ts`.
+- **`vf share` command (T3)**: Added `src/service/share.ts` (`parseQuickTunnelOrigin`, `findExecutable`, `runShare`) with strict `*.trycloudflare.com` parsing, TTY check (`SHARE_REQUIRES_TTY`), ephemeral token printed once to stderr, pipe draining, and memoized cleanup. Added one-shot `onOriginRegistrar`, `stopAccepting()`, and `forceCloseConnections()` in `src/service/server.ts`.
+- **Snapshot & cart refactor (T4)**: Extended `scanSnapshotBlobs` in `src/git/snapshots.ts` to classify LFS candidates once and exported `listTreeBlobs` using `runGitBuffer` (`DEFAULT_GIT_MAX_BUFFER`). Shared `sourceEntries()`, `checkTarget()`, and `checkedSources()` in `src/features/cart/gui/cart-state.js` and updated `src/gui/index.html`.
+- **Release wrap-up (T5)**: Added `scripts/acceptance/v0534-make-demo-repo.sh`, updated CLI `--help`, added unit tests (`grid-sync.test.ts`, `v0534-doctor.test.ts`, `v0534-share.test.ts`), and bumped version to `0.5.34`.
+
 ## 0.5.33
 
 - **Repository initialization skill procedure (T1)**: Added `skills/videoflow/references/repo-init.md` documenting the reviewed `vf init` + optional first-commit workflow (target/tool check, `--dry-run --json` preview with stop matrix, non-standard file moves with digest verification, approved apply, optional `.gitattributes` LFS rule appends verified by `git check-attr filter --`, first commit via `vf save --paths --strict-lfs`, and post-check reporting) without changing `src/` logic, CLI, or HTTP API.

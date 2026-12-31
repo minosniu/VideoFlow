@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EXIT_CODE, VideoFlowError } from '../errors.js';
 import { runGit } from '../git/exec.js';
+import { readFileSample } from '../git/blob-sample.js';
 import {
   classifyCandidate,
   compareRepoPaths,
@@ -9,7 +10,6 @@ import {
   isPolicySecret,
   makeLfsPolicy,
   repoExtension,
-  SAMPLE_BYTES,
 } from '../git/lfs-policy.js';
 import {
   checkGitEnvOverrides,
@@ -41,18 +41,6 @@ export interface InitPlan {
   nextGitignore: string | null;
   manifestContents: Map<string, string>;
   writeMultica: boolean;
-}
-
-function readFileSample(absPath: string, maxBytes = SAMPLE_BYTES): { sample: Uint8Array; atEof: boolean } {
-  const fd = fs.openSync(absPath, 'r');
-  try {
-    const buf = Buffer.alloc(maxBytes);
-    const n = fs.readSync(fd, buf, 0, maxBytes, 0);
-    const stat = fs.fstatSync(fd);
-    return { sample: buf.subarray(0, n), atEof: n >= stat.size };
-  } finally {
-    fs.closeSync(fd);
-  }
 }
 
 export function isLfsInstalledLocal(repoDir: string, env: NodeJS.ProcessEnv = process.env): boolean {

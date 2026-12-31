@@ -1,10 +1,26 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { gitEnv } from './exec.js';
 import { SAMPLE_BYTES } from './lfs-policy.js';
 
 export interface BlobSample {
   sample: Uint8Array;
   atEof: boolean;
+}
+
+export function readFileSample(
+  absPath: string,
+  maxBytes = SAMPLE_BYTES,
+): BlobSample {
+  const fd = fs.openSync(absPath, 'r');
+  try {
+    const buf = Buffer.alloc(maxBytes);
+    const n = fs.readSync(fd, buf, 0, maxBytes, 0);
+    const stat = fs.fstatSync(fd);
+    return { sample: buf.subarray(0, n), atEof: n >= stat.size };
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**

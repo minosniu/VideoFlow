@@ -63,6 +63,8 @@ export interface ServerHandle {
   url: string;
   port: number;
   close: () => Promise<void>;
+  stopAccepting: () => Promise<void>;
+  forceCloseConnections: () => void;
 }
 
 const GUI_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'gui');
@@ -254,6 +256,7 @@ export async function startServer(
     publicOrigins?: string[];
     accessToken?: string;
     readOnly?: boolean;
+    onOriginRegistrar?: (register: (origin: string) => void) => void;
   } = {},
 ): Promise<ServerHandle> {
   const verifiedOids = createBoundedSet(4096);
@@ -887,9 +890,39 @@ export async function startServer(
     });
   });
 
+  let originRegistered = false;
+  if (options.onOriginRegistrar) {
+    options.onOriginRegistrar((rawOrigin: string) => {
+      if (originRegistered) {
+        throw new Error('Origin has already been registered for this server.');
+      }
+      const parsed = parsePublicOrigin(rawOrigin);
+      allowed.set(parsed.host, parsed.origin);
+      originRegistered = true;
+    });
+  }
+
+  let closePromise: Promise<void> | undefined;
+  const closeServer = (): Promise<void> => {
+    if (!closePromise) {
+      closePromise = new Promise((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      );
+    }
+    return closePromise;
+  };
+
   return {
     url: `http://127.0.0.1:${listenPort}`,
     port: listenPort,
-    close: () => new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+    close: closeServer,
+    stopAccepting: () => {
+      const p = closeServer();
+      server.closeIdleConnections?.();
+      return p;
+    },
+    forceCloseConnections: () => {
+      server.closeAllConnections?.();
+    },
   };
 }

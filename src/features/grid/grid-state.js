@@ -203,3 +203,174 @@ export function toggleLabelKey(cells) {
   const anyPlaying = (cells || []).some((c) => c && c.status === 'playing');
   return anyPlaying ? 'grid.pauseAll' : 'grid.playAll';
 }
+
+export const GRID_SPEEDS = [0.25, 0.5, 1, 1.5, 2];
+export const GRID_STEP_SECONDS = 1 / 30;
+
+function isValidDuration(d) {
+  return typeof d === 'number' && Number.isFinite(d) && d > 0;
+}
+
+export function selectClock(cells) {
+  let best = null;
+  let bestDuration = 0;
+  for (const cell of cells || []) {
+    if (!cell || cell.status === 'error' || !cell.video) continue;
+    const d = cell.video.duration;
+    if (!isValidDuration(d)) continue;
+    if (d > bestDuration) {
+      bestDuration = d;
+      best = cell;
+    }
+  }
+  return best;
+}
+
+export function clampTime(t, max) {
+  if (typeof t !== 'number' || !Number.isFinite(t) || t < 0) return 0;
+  if (typeof max !== 'number' || !Number.isFinite(max) || max <= 0) return 0;
+  return Math.min(t, max);
+}
+
+export function seekTargetFor(t, duration) {
+  if (!isValidDuration(duration)) return 0;
+  return clampTime(t, duration);
+}
+
+export function stepTime(t, dir, max) {
+  const step = dir < 0 ? -GRID_STEP_SECONDS : GRID_STEP_SECONDS;
+  return clampTime((Number.isFinite(t) ? t : 0) + step, max);
+}
+
+export function shouldHandleGridKey(event, ctx = {}) {
+  if (!event) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  if (event.isComposing) return false;
+  if (ctx.dialogOpen) return false;
+  const tag = String(ctx.tagName || (event.target && event.target.tagName) || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
+  if (ctx.isContentEditable || (event.target && event.target.isContentEditable)) return false;
+  return event.key === ',' || event.key === '.';
+}
+
+export function createGridSync({ getCells, isLive = () => true, render = () => {} }) {
+  let clockKey = null;
+  let maxDuration = 0;
+  let currentTime = 0;
+  let speed = 1;
+  let scrubbing = false;
+
+  function emit() {
+    render({ clockKey, maxDuration, currentTime, speed, scrubbing });
+  }
+
+  function applySpeedToCell(cell) {
+    if (!cell || !cell.video) return;
+    cell.video.defaultPlaybackRate = speed;
+    cell.video.playbackRate = speed;
+  }
+
+  function applyTimeToCell(cell) {
+    if (!cell || !cell.video || cell.status === 'error') return;
+    cell.video.currentTime = seekTargetFor(currentTime, cell.video.duration);
+  }
+
+  function recompute() {
+    const live = Array.from(getCells() || []).filter((c) => c && isLive(c.key, c));
+    const clock = selectClock(live);
+    clockKey = clock ? clock.key : null;
+    maxDuration = clock && isValidDuration(clock.video.duration) ? clock.video.duration : 0;
+    currentTime = clampTime(currentTime, maxDuration);
+    emit();
+  }
+
+  function setTime(t) {
+    currentTime = clampTime(t, maxDuration);
+    for (const cell of getCells() || []) {
+      if (!cell || !isLive(cell.key, cell) || cell.status === 'error' || !cell.video) continue;
+      cell.video.currentTime = seekTargetFor(currentTime, cell.video.duration);
+    }
+    emit();
+  }
+
+  function setSpeed(nextSpeed) {
+    if (!GRID_SPEEDS.includes(nextSpeed)) return;
+    speed = nextSpeed;
+    for (const cell of getCells() || []) {
+      if (!cell || !isLive(cell.key, cell) || !cell.video) continue;
+      applySpeedToCell(cell);
+    }
+    emit();
+  }
+
+  function setScrubbing(flag) {
+    scrubbing = Boolean(flag);
+    emit();
+  }
+
+  function onTimeUpdate(cell) {
+    if (!cell || !isLive(cell.key, cell) || cell.key !== clockKey || scrubbing) return;
+    const t = cell.video && typeof cell.video.currentTime === 'number' ? cell.video.currentTime : 0;
+    currentTime = clampTime(t, maxDuration);
+    emit();
+  }
+
+  function playAll(playCell) {
+    const cells = Array.from(getCells() || []).filter((c) => c && isLive(c.key, c) && c.status !== 'error');
+    for (const cell of cells) {
+      applySpeedToCell(cell);
+      const dur = cell.video ? cell.video.duration : NaN;
+      if (isValidDuration(dur) && currentTime >= dur) {
+        // Skip ended cells so browsers do not restart them from 0.
+        continue;
+      }
+      cell.userPaused = false;
+      if (typeof playCell === 'function') {
+        playCell(cell);
+      } else if (cell.video && typeof cell.video.play === 'function') {
+        cell.video.play();
+      }
+    }
+    emit();
+  }
+
+  function pauseAll() {
+    for (const cell of getCells() || []) {
+      if (!cell || !isLive(cell.key, cell)) continue;
+      cell.userPaused = true;
+      if (cell.video && typeof cell.video.pause === 'function') {
+        try { cell.video.pause(); } catch {}
+      }
+    }
+    emit();
+  }
+
+  function step(dir) {
+    pauseAll();
+    setTime(stepTime(currentTime, dir, maxDuration));
+  }
+
+  function reset() {
+    clockKey = null;
+    maxDuration = 0;
+    currentTime = 0;
+    speed = 1;
+    scrubbing = false;
+    emit();
+  }
+
+  return {
+    getState: () => ({ clockKey, maxDuration, currentTime, speed, scrubbing }),
+    applySpeedToCell,
+    applyTimeToCell,
+    recompute,
+    setTime,
+    setSpeed,
+    setScrubbing,
+    onTimeUpdate,
+    playAll,
+    pauseAll,
+    step,
+    reset,
+  };
+}

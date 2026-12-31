@@ -1,4 +1,4 @@
-import { gridKey, gridLayout, toggleLabelKey } from './grid-state.js';
+import { createGridSync, gridKey, gridLayout, toggleLabelKey } from './grid-state.js';
 
 export function createGridPlayer({
   grid,
@@ -20,6 +20,36 @@ export function createGridPlayer({
     clearSrc: (inst) => { if (inst.video) inst.video.removeAttribute('src'); },
     load: (inst) => { if (inst.video) inst.video.load(); },
   };
+
+  function renderGridSync(state) {
+    const timeline = getElementById('grid-timeline');
+    const timeOut = getElementById('grid-time');
+    const speedSel = getElementById('grid-speed');
+    const stepPrev = getElementById('grid-step-prev');
+    const stepNext = getElementById('grid-step-next');
+    const disabled = !(state.maxDuration > 0);
+    if (timeline) {
+      timeline.max = String(disabled ? 0 : state.maxDuration);
+      timeline.disabled = disabled;
+      if (!state.scrubbing) {
+        timeline.value = String(state.currentTime);
+      }
+    }
+    if (stepPrev) stepPrev.disabled = disabled;
+    if (stepNext) stepNext.disabled = disabled;
+    if (timeOut) {
+      timeOut.textContent = `${state.currentTime.toFixed(2)}s`;
+    }
+    if (speedSel && String(speedSel.value) !== String(state.speed)) {
+      speedSel.value = String(state.speed);
+    }
+  }
+
+  const sync = createGridSync({
+    getCells: () => players.values(),
+    isLive: (key, cell) => players.isLive(key, cell),
+    render: renderGridSync,
+  });
 
   function updateGridToolbar() {
     const btn = getElementById('grid-toggle');
@@ -87,6 +117,7 @@ export function createGridPlayer({
       grid.remove(key);
     }
     applyGridLayout();
+    sync.recompute();
   }
 
   function clearGrid() {
@@ -94,6 +125,7 @@ export function createGridPlayer({
     clearCompareMarks();
     players.releaseAll(players.values(), playerReleaseOps);
     grid.clear();
+    sync.reset();
     applyGridLayout();
   }
 
@@ -202,7 +234,22 @@ export function createGridPlayer({
       if (!players.isLive(key, cell)) return;
       cell.status = 'error';
       errorOverlay.hidden = false;
+      sync.recompute();
       updateGridToolbar();
+    };
+    const onMetadata = () => {
+      if (!players.isLive(key, cell)) return;
+      sync.applySpeedToCell(cell);
+      sync.applyTimeToCell(cell);
+      sync.recompute();
+    };
+    const onDurationChange = () => {
+      if (!players.isLive(key, cell)) return;
+      sync.recompute();
+    };
+    const onTimeUpdate = () => {
+      if (!players.isLive(key, cell)) return;
+      sync.onTimeUpdate(cell);
     };
 
     video.addEventListener('play', onPlay);
@@ -210,12 +257,18 @@ export function createGridPlayer({
     video.addEventListener('pause', onPause);
     video.addEventListener('ended', onEnded);
     video.addEventListener('error', onError);
+    video.addEventListener('loadedmetadata', onMetadata);
+    video.addEventListener('durationchange', onDurationChange);
+    video.addEventListener('timeupdate', onTimeUpdate);
     cell.detach = () => {
       video.removeEventListener('play', onPlay);
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('error', onError);
+      video.removeEventListener('loadedmetadata', onMetadata);
+      video.removeEventListener('durationchange', onDurationChange);
+      video.removeEventListener('timeupdate', onTimeUpdate);
     };
 
     return cell;
@@ -229,9 +282,11 @@ export function createGridPlayer({
       cell.mounted = true;
     }
     cellsEl.append(frag);
+    sync.recompute();
   }
 
   return {
+    sync,
     playerReleaseOps,
     updateGridToolbar,
     applyGridLayout,
