@@ -1,0 +1,6 @@
+{
+  "name": "videoflow-desktop",
+  "version": "0.5.35",
+  "private": true,
+  "description": "VideoFlow macOS desktop app (Electron wrapper around VideoFlow core)"
+}

@@ -1,6 +1,6 @@
 # VideoFlow
 
-English | [简体中文](README-zh-CN.md)
+English | [简体中文](https://github.com/minosniu/VideoFlow/blob/main/README-zh-CN.md)
 
 **Visual version history for video projects — without cloud lock-in or `final_v3_really_final.mp4`.**
 
@@ -85,7 +85,7 @@ vf init --repo <your-project>
 ### 3. Launch VideoFlow
 
 ```sh
-vf serve --repo <your-project>
+vf serve [--repo <your-project>]
 ```
 
 Open the printed local URL in your browser. Click any commit in the history graph to preview media — **browsing and previewing never modify your working files.**
@@ -107,7 +107,7 @@ Open the printed local URL in your browser. Click any commit in the history grap
 2. Choose **Replace current** (overwrite the same path) or **Save copy** (add alongside it).
 3. Click **Apply** to copy new additions into your workspace, or **Save (n)** to apply replacements/removals and record a new snapshot.
 
-*(If HEAD is detached, Save automatically creates a `draft/...` branch; see the [Developer guide](docs/developer.md).)*
+*(If HEAD is detached, Save automatically creates a `draft/...` branch; see the [Developer guide](https://github.com/minosniu/VideoFlow/blob/main/docs/developer.md).)*
 
 ### Tag an approved cut
 Click **Release** in the UI, or run:
@@ -123,10 +123,10 @@ Requires [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connec
 
 ```sh
 git clone https://github.com/minosniu/VideoFlow.git
-scripts/share-cloudflare.sh --repo <your-project>
+scripts/share-cloudflare.sh --repo <project>
 ```
 
-Sharing is **read-only by default**. Send the URL and access token through separate channels, and press `Ctrl+C` to stop. See the [Remote sharing guide (Chinese)](docs/guides/remote-sharing-cloudflare.md).
+Sharing is **read-only by default**. Send the URL and access token through separate channels, and press `Ctrl+C` to stop. See the [Remote sharing guide (Chinese)](https://github.com/minosniu/VideoFlow/blob/main/docs/guides/remote-sharing-cloudflare.md).
 
 ### Work with an AI assistant (optional Skill)
 You can ask an AI assistant things like:
@@ -146,9 +146,9 @@ Start a new assistant session and confirm `videoflow` appears in its skill list.
 
 ## More Information
 
-- [Developer guide](docs/developer.md) — architecture, CLI flags (including `vf init` and `vf save --strict-lfs`), and detached-HEAD behavior
-- [Changelog](CHANGELOG.md)
-- [Remote sharing guide (Chinese)](docs/guides/remote-sharing-cloudflare.md)
+- [Developer guide](https://github.com/minosniu/VideoFlow/blob/main/docs/developer.md) — architecture, CLI flags (including `vf init` and `vf save --strict-lfs`), and detached-HEAD behavior
+- [Changelog](https://github.com/minosniu/VideoFlow/blob/main/CHANGELOG.md)
+- [Remote sharing guide (Chinese)](https://github.com/minosniu/VideoFlow/blob/main/docs/guides/remote-sharing-cloudflare.md)
 
 ## Attribution
 

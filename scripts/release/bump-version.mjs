@@ -58,10 +58,21 @@ export function bumpVersion({ cwd = process.cwd(), version } = {}) {
   const pkgPath = path.join(cwd, 'package.json');
   const lockPath = path.join(cwd, 'package-lock.json');
   const htmlPath = path.join(cwd, 'src', 'gui', 'index.html');
+  const desktopDir = path.join(cwd, 'desktop');
+  const desktopPkgPath = path.join(desktopDir, 'package.json');
+  const desktopLockPath = path.join(desktopDir, 'package-lock.json');
+
+  if (!fs.existsSync(desktopDir) || !fs.existsSync(desktopPkgPath) || !fs.existsSync(desktopLockPath)) {
+    throw new Error(
+      'Missing desktop/package.json or desktop/package-lock.json; cannot bump version consistently.',
+    );
+  }
 
   const pkgOrig = fs.readFileSync(pkgPath, 'utf8');
   const lockOrig = fs.readFileSync(lockPath, 'utf8');
   const htmlOrig = fs.readFileSync(htmlPath, 'utf8');
+  const desktopPkgOrig = fs.readFileSync(desktopPkgPath, 'utf8');
+  const desktopLockOrig = fs.readFileSync(desktopLockPath, 'utf8');
 
   const pkg = JSON.parse(pkgOrig);
   if (JSON.stringify(pkg, null, 2) + '\n' !== pkgOrig) {
@@ -73,6 +84,16 @@ export function bumpVersion({ cwd = process.cwd(), version } = {}) {
     throw new Error('package-lock.json does not round-trip cleanly with JSON.stringify(obj, null, 2) + "\\n".');
   }
 
+  const desktopPkg = JSON.parse(desktopPkgOrig);
+  if (JSON.stringify(desktopPkg, null, 2) + '\n' !== desktopPkgOrig) {
+    throw new Error('desktop/package.json does not round-trip cleanly with JSON.stringify(obj, null, 2) + "\\n".');
+  }
+
+  const desktopLock = JSON.parse(desktopLockOrig);
+  if (JSON.stringify(desktopLock, null, 2) + '\n' !== desktopLockOrig) {
+    throw new Error('desktop/package-lock.json does not round-trip cleanly with JSON.stringify(obj, null, 2) + "\\n".');
+  }
+
   const titleMatch = findSingleMatch(htmlOrig, TITLE_RE, '<title>VideoFlow v...</title>');
   const strongMatch = findSingleMatch(htmlOrig, STRONG_RE, '<strong>VideoFlow v...</strong>');
 
@@ -80,6 +101,9 @@ export function bumpVersion({ cwd = process.cwd(), version } = {}) {
     ['package.json version', pkg.version],
     ['package-lock.json version', lock.version],
     ['package-lock.json packages[""].version', lock.packages?.['']?.version],
+    ['desktop/package.json version', desktopPkg.version],
+    ['desktop/package-lock.json version', desktopLock.version],
+    ['desktop/package-lock.json packages[""].version', desktopLock.packages?.['']?.version],
     ['src/gui/index.html <title>', titleMatch[1]],
     ['src/gui/index.html <strong>', strongMatch[1]],
   ];
@@ -104,9 +128,14 @@ export function bumpVersion({ cwd = process.cwd(), version } = {}) {
   pkg.version = version;
   lock.version = version;
   lock.packages[''].version = version;
+  desktopPkg.version = version;
+  desktopLock.version = version;
+  desktopLock.packages[''].version = version;
 
   const pkgNext = JSON.stringify(pkg, null, 2) + '\n';
   const lockNext = JSON.stringify(lock, null, 2) + '\n';
+  const desktopPkgNext = JSON.stringify(desktopPkg, null, 2) + '\n';
+  const desktopLockNext = JSON.stringify(desktopLock, null, 2) + '\n';
 
   const titleFull = titleMatch[0];
   const titleNew = `<title>VideoFlow v${version}</title>`;
@@ -117,6 +146,8 @@ export function bumpVersion({ cwd = process.cwd(), version } = {}) {
   const targets = [
     { path: pkgPath, orig: pkgOrig, next: pkgNext, tmp: `${pkgPath}.tmp-${process.pid}` },
     { path: lockPath, orig: lockOrig, next: lockNext, tmp: `${lockPath}.tmp-${process.pid}` },
+    { path: desktopPkgPath, orig: desktopPkgOrig, next: desktopPkgNext, tmp: `${desktopPkgPath}.tmp-${process.pid}` },
+    { path: desktopLockPath, orig: desktopLockOrig, next: desktopLockNext, tmp: `${desktopLockPath}.tmp-${process.pid}` },
     { path: htmlPath, orig: htmlOrig, next: htmlNext, tmp: `${htmlPath}.tmp-${process.pid}` },
   ];
 

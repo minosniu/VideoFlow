@@ -22,16 +22,31 @@ interface BumpModule {
 function makeFixture(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-bump-version-'));
   fs.mkdirSync(path.join(dir, 'src', 'gui'), { recursive: true });
-  for (const rel of ['package.json', 'package-lock.json', path.join('src', 'gui', 'index.html')]) {
+  fs.mkdirSync(path.join(dir, 'desktop'), { recursive: true });
+  for (const rel of [
+    'package.json',
+    'package-lock.json',
+    path.join('desktop', 'package.json'),
+    path.join('desktop', 'package-lock.json'),
+    path.join('src', 'gui', 'index.html'),
+  ]) {
     fs.copyFileSync(path.join(ROOT, rel), path.join(dir, rel));
   }
   return dir;
 }
 
-function readAll(dir: string): { pkg: string; lock: string; html: string } {
+function readAll(dir: string): {
+  pkg: string;
+  lock: string;
+  desktopPkg: string;
+  desktopLock: string;
+  html: string;
+} {
   return {
     pkg: fs.readFileSync(path.join(dir, 'package.json'), 'utf8'),
     lock: fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf8'),
+    desktopPkg: fs.readFileSync(path.join(dir, 'desktop', 'package.json'), 'utf8'),
+    desktopLock: fs.readFileSync(path.join(dir, 'desktop', 'package-lock.json'), 'utf8'),
     html: fs.readFileSync(path.join(dir, 'src', 'gui', 'index.html'), 'utf8'),
   };
 }
@@ -57,6 +72,16 @@ describe('bump-version script', () => {
       assert.equal(lockRc.version, '0.5.30-rc.1');
       assert.equal(lockRc.packages['']?.version, '0.5.30-rc.1');
       assert.equal(lockRc.packages['node_modules/typescript']?.version, tsVersionBefore);
+      assert.equal(
+        (JSON.parse(afterRc.desktopPkg) as { version: string }).version,
+        '0.5.30-rc.1',
+      );
+      const desktopLockRc = JSON.parse(afterRc.desktopLock) as {
+        version: string;
+        packages: Record<string, { version: string }>;
+      };
+      assert.equal(desktopLockRc.version, '0.5.30-rc.1');
+      assert.equal(desktopLockRc.packages['']?.version, '0.5.30-rc.1');
       assert.ok(afterRc.html.includes('<title>VideoFlow v0.5.30-rc.1</title>'));
       assert.ok(afterRc.html.includes('<strong>VideoFlow v0.5.30-rc.1</strong>'));
 
@@ -72,6 +97,13 @@ describe('bump-version script', () => {
       assert.equal(lockFinal.version, '0.5.30');
       assert.equal(lockFinal.packages['']?.version, '0.5.30');
       assert.equal(lockFinal.packages['node_modules/typescript']?.version, tsVersionBefore);
+      assert.equal((JSON.parse(afterFinal.desktopPkg) as { version: string }).version, '0.5.30');
+      const desktopLockFinal = JSON.parse(afterFinal.desktopLock) as {
+        version: string;
+        packages: Record<string, { version: string }>;
+      };
+      assert.equal(desktopLockFinal.version, '0.5.30');
+      assert.equal(desktopLockFinal.packages['']?.version, '0.5.30');
       assert.ok(afterFinal.html.includes('<title>VideoFlow v0.5.30</title>'));
       assert.ok(afterFinal.html.includes('<strong>VideoFlow v0.5.30</strong>'));
 
@@ -133,6 +165,29 @@ describe('bump-version script', () => {
     } finally {
       fs.rmSync(dir1, { recursive: true, force: true });
       fs.rmSync(dir2, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects missing or drifted desktop package files without modifying files', async () => {
+    const mod = (await import(SCRIPT)) as BumpModule;
+    const dirMissing = makeFixture();
+    const dirDrift = makeFixture();
+    try {
+      fs.rmSync(path.join(dirMissing, 'desktop'), { recursive: true, force: true });
+      const rootBefore = fs.readFileSync(path.join(dirMissing, 'package.json'), 'utf8');
+      assert.throws(() => mod.bumpVersion({ cwd: dirMissing, version: '0.6.0' }), /desktop/);
+      assert.equal(fs.readFileSync(path.join(dirMissing, 'package.json'), 'utf8'), rootBefore);
+
+      const desktopPkgPath = path.join(dirDrift, 'desktop', 'package.json');
+      const dPkg = JSON.parse(fs.readFileSync(desktopPkgPath, 'utf8')) as { version: string };
+      dPkg.version = '0.5.34';
+      fs.writeFileSync(desktopPkgPath, JSON.stringify(dPkg, null, 2) + '\n', 'utf8');
+      const beforeDrift = readAll(dirDrift);
+      assert.throws(() => mod.bumpVersion({ cwd: dirDrift, version: '0.6.0' }), /Inconsistent/);
+      assert.deepEqual(readAll(dirDrift), beforeDrift);
+    } finally {
+      fs.rmSync(dirMissing, { recursive: true, force: true });
+      fs.rmSync(dirDrift, { recursive: true, force: true });
     }
   });
 });

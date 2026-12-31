@@ -85,7 +85,7 @@ vf init --repo <your-project>
 ### 3. 启动并浏览
 
 ```sh
-vf serve --repo <your-project>
+vf serve [--repo <your-project>]
 ```
 
 在浏览器中打开终端打印的本地地址，点击左侧任意提交即可预览素材——**浏览和预览不会修改你的工作区文件。**
@@ -123,7 +123,7 @@ vf release --repo <your-project> --sha <full-sha> --tag V1 -m "Approved cut"
 
 ```sh
 git clone https://github.com/minosniu/VideoFlow.git
-scripts/share-cloudflare.sh --repo <your-project>
+scripts/share-cloudflare.sh --repo <project>
 ```
 
 默认以**只读模式**分享。请通过不同渠道分别发送链接和访问令牌，按 `Ctrl+C` 停止。详情见[远程分享指南](docs/guides/remote-sharing-cloudflare.md)。

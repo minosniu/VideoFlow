@@ -25,6 +25,24 @@ describe('version consistency', () => {
     assert.equal(lock.version, pkg.version);
     assert.equal(lock.packages['']?.version, pkg.version);
 
+    const desktopPkg = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'desktop', 'package.json'), 'utf8'),
+    ) as { version: string };
+    assert.equal(desktopPkg.version, pkg.version, 'desktop/package.json version must match root');
+
+    const desktopLock = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'desktop', 'package-lock.json'), 'utf8'),
+    ) as {
+      version: string;
+      packages: Record<string, { version: string }>;
+    };
+    assert.equal(desktopLock.version, pkg.version, 'desktop/package-lock.json version must match root');
+    assert.equal(
+      desktopLock.packages['']?.version,
+      pkg.version,
+      'desktop/package-lock.json packages[""].version must match root',
+    );
+
     const verRes = spawnSync(process.execPath, [CLI, '--version'], { encoding: 'utf8' });
     assert.equal(verRes.status, 0, verRes.stderr);
     assert.equal(verRes.stdout.trim(), pkg.version);
