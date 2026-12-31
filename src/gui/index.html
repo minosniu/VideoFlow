@@ -541,7 +541,7 @@
       $('pop-title').textContent = asset.path;
       const body = $('pop-body');
       stopPopoverMedia();
-      body.innerHTML = '';
+      body.replaceChildren();
 
       if (!asset.localAvailable) {
         body.append(el('div', { class: 'banner error' }, t('preview.missingObject')));
@@ -900,7 +900,7 @@
     function showReusePopover(edge, ev) {
       const pop = $('reuse-popover');
       const body = $('reuse-pop-body');
-      body.innerHTML = '';
+      body.replaceChildren();
       const items = edge.items || [];
       for (const it of items) {
         const srcLabel = it.sourceTag ? it.sourceTag : String(it.sourceSha || '').slice(0, 7);
@@ -926,7 +926,7 @@
       const det = $('diag-details');
       const sum = $('diag-summary');
       const ul = $('diag-list');
-      ul.innerHTML = '';
+      ul.replaceChildren();
       if (!diags || diags.length === 0) {
         det.style.display = 'none';
         return;
@@ -958,7 +958,7 @@
       const svgW = Math.max(corridorW + width * GRAPH_LANE_W + GRAPH_PAD, 24);
       svg.setAttribute('width', String(svgW));
       svg.setAttribute('height', String(totalH));
-      svg.innerHTML = '';
+      svg.replaceChildren();
 
       const yc = (i) => {
         const elRow = graphRowEls[i];
@@ -1093,7 +1093,7 @@
     function renderReleaseLoadStatus(view) {
       const box = $('release-load-status');
       if (!box) return;
-      box.innerHTML = '';
+      box.replaceChildren();
       if (state.releaseStatus === 'loading') {
         box.append(el('span', { class: 'muted' }, t('graph.releasesLoading')));
       } else if (view.showRetry) {
@@ -1110,7 +1110,7 @@
     function renderHiddenSelectionNotice(view) {
       const box = $('graph-hidden-selection');
       if (!box) return;
-      box.innerHTML = '';
+      box.replaceChildren();
       if (!view.selectionHidden) {
         box.style.display = 'none';
         return;
@@ -1137,7 +1137,7 @@
 
     function renderGraph() {
       const wrap = $('graph-list');
-      wrap.innerHTML = '';
+      wrap.replaceChildren();
 
       const releaseNodes = Array.isArray(state.releaseData?.nodes) ? state.releaseData.nodes : [];
       const provisionalView = resolveGraphView({
@@ -1323,7 +1323,7 @@
 
     function renderAssetsView(sha, data) {
       const wrap = $('assets-wrap');
-      wrap.innerHTML = '';
+      wrap.replaceChildren();
       addBtnByKey.clear();
       dropBtnByKey.clear();
       const isHead = Boolean(state.headSha && sha === state.headSha);
@@ -1567,7 +1567,7 @@
       $('selected-sha').textContent = sha.slice(0, 7);
       updateSelection(sha);
       const wrap = $('assets-wrap');
-      wrap.innerHTML = '';
+      wrap.replaceChildren();
       wrap.append(el('div', { class: 'muted' }, t('loading.assets')));
       let res;
       let data;
@@ -1577,13 +1577,13 @@
         data = await res.json();
       } catch (err) {
         if (seq !== assetSeq) return;
-        wrap.innerHTML = '';
+        wrap.replaceChildren();
         wrap.append(el('div', { class: 'banner error' }, String(err)));
         return;
       }
       if (seq !== assetSeq) return;
       if (!res.ok) {
-        wrap.innerHTML = '';
+        wrap.replaceChildren();
         addBtnByKey.clear();
         dropBtnByKey.clear();
         wrap.append(el('div', { class: 'banner error' }, (data && data.error) || t('assets.loadFailed')));
@@ -1724,7 +1724,7 @@
         : '';
 
       const list = $('cart-list');
-      list.innerHTML = '';
+      list.replaceChildren();
       if (pendingCount > 0) {
         list.append(el('div', { class: 'banner warn' }, t('cart.availabilityPending')));
       }
@@ -1860,7 +1860,7 @@
         ? t('save.confirmNewBranch')
         : t('save.confirm');
       const wrap = $('save-items');
-      wrap.innerHTML = '';
+      wrap.replaceChildren();
       if (plan.detached && plan.newBranch) {
         wrap.append(el('div', { class: 'banner warn', style: 'margin-bottom:8px;' },
           t('save.detachedNotice', { sha: shortHead, branch: plan.newBranch }),
@@ -2000,14 +2000,14 @@
           const prevRes = await api.postCartPreview(body);
           const prevData = await prevRes.json();
           if (!prevRes.ok) {
-            $('cart-feedback').innerHTML = '';
+            $('cart-feedback').replaceChildren();
             $('cart-feedback').append(el('div', { class: 'banner error' }, `${prevData.code}: ${prevData.error}`));
             return;
           }
         }
         const res = await api.postCartApply(body);
         const data = await res.json();
-        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').replaceChildren();
         $('cart-feedback').append(el('div', { class: `banner ${res.ok ? 'ok' : 'error'}` },
           res.ok ? `Applied: new=${data.summary.newFiles}, reused=${data.summary.reused}` : `${data.code}: ${data.error}`,
         ));
@@ -2017,7 +2017,7 @@
             if (prevRes.ok) {
               const prevData = await prevRes.json();
               renderStaleAppliedNotice(prevData.items, $('cart-feedback'), async (releaseData) => {
-                $('cart-feedback').innerHTML = '';
+                $('cart-feedback').replaceChildren();
                 $('cart-feedback').append(el('div', { class: 'banner ok' },
                   t('applied.reassigned', { count: (releaseData.released || []).length }),
                 ));
@@ -2032,7 +2032,7 @@
           renderHeadStatus();
         }
       } catch (err) {
-        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').replaceChildren();
         $('cart-feedback').append(el('div', { class: 'banner error' }, String(err)));
       } finally {
         state.applyInFlight = false;
@@ -2052,7 +2052,7 @@
         const res = await api.postSavePlan(buildPlanBody());
         const data = await res.json();
         if (!res.ok) {
-          $('cart-feedback').innerHTML = '';
+          $('cart-feedback').replaceChildren();
           $('cart-feedback').append(el('div', { class: 'banner error' }, `${data.code}: ${data.error}`));
           return;
         }
@@ -2061,7 +2061,7 @@
         renderSaveDialog(data);
         $('save-dialog').showModal();
       } catch (err) {
-        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').replaceChildren();
         $('cart-feedback').append(el('div', { class: 'banner error' }, String(err)));
       } finally {
         state.planInFlight = false;
@@ -2098,14 +2098,14 @@
         if (res.status >= 500 || data.code === 'RESULT_UNKNOWN') {
           $('save-dialog').close();
           state.saveBlockedUnknown = true;
-          $('cart-feedback').innerHTML = '';
+          $('cart-feedback').replaceChildren();
           const detail = [data.code, data.error].filter(Boolean).join(': ');
           $('cart-feedback').append(el('div', { class: 'banner error' }, detail ? `${t('save.resultUnknown')} (${detail})` : t('save.resultUnknown')));
           renderCart();
           return;
         }
         $('save-dialog').close();
-        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').replaceChildren();
         if (!res.ok) {
           if (storage) storage.removeItem(PENDING_KEY);
           const errKey = data.code ? `save.err.${data.code}` : '';
@@ -2146,7 +2146,7 @@
         // Keep PENDING_KEY on network error or JSON parse failure.
         $('save-dialog').close();
         state.saveBlockedUnknown = true;
-        $('cart-feedback').innerHTML = '';
+        $('cart-feedback').replaceChildren();
         const errMsg = err && err.message ? String(err.message) : '';
         $('cart-feedback').append(el('div', { class: 'banner error' }, errMsg ? `${t('save.resultUnknown')} (${errMsg})` : t('save.resultUnknown')));
         renderCart();
@@ -2163,7 +2163,7 @@
     function showRevisionBanner(kind) {
       const wrap = $('revision-banner');
       if (!wrap) return;
-      wrap.innerHTML = '';
+      wrap.replaceChildren();
       if (!kind) return;
       if (kind === 'reauth') {
         const link = el('a', { href: `${window.location.pathname}${window.location.search}`, target: '_blank', rel: 'noopener', style: 'margin-left:8px;' }, t('sync.refreshNow'));
@@ -2360,7 +2360,7 @@
         return;
       }
       const wrap = $('reconcile-banner');
-      wrap.innerHTML = '';
+      wrap.replaceChildren();
       try {
         const res = await api.getSaveStatus(pending.requestId);
         if (!res.ok) {
