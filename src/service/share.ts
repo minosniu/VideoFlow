@@ -91,6 +91,32 @@ function envWithoutToken(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return copy;
 }
 
+export function withLoopbackNoProxy(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const copy = envWithoutToken(env);
+  const existing = copy.NO_PROXY ?? copy.no_proxy ?? '';
+  const parts = existing
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const host of ['127.0.0.1', 'localhost']) {
+    if (!parts.includes(host)) parts.push(host);
+  }
+  const value = parts.join(',');
+  copy.NO_PROXY = value;
+  copy.no_proxy = value;
+  return copy;
+}
+
+function redactDiagnosticLine(line: string, accessToken: string): string {
+  let out = line.trim();
+  if (accessToken) {
+    out = out.split(accessToken).join('[REDACTED]');
+  }
+  out = out.replace(/(authorization\s*[:=]\s*)\S+/gi, '$1[REDACTED]');
+  out = out.replace(/((?:access[_-]?token|secret)\s*[:=]\s*)\S+/gi, '$1[REDACTED]');
+  return out.length > 240 ? `${out.slice(0, 237)}...` : out;
+}
+
 function attachLineScanner(
   stream: NodeJS.ReadableStream | null,
   onLine: (line: string) => void,
@@ -246,6 +272,15 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
   let tunnelRegistered = false;
   let announced = false;
   let startupTimer: NodeJS.Timeout | undefined;
+  const recentDiagnostics: string[] = [];
+
+  const recordDiagnostic = (line: string) => {
+    if (!/(err|error|fail|warn|fatal|429|502|1033|refused|reset|timeout)/i.test(line)) return;
+    const redacted = redactDiagnosticLine(line, accessToken);
+    if (!redacted) return;
+    recentDiagnostics.push(redacted);
+    if (recentDiagnostics.length > 6) recentDiagnostics.shift();
+  };
 
   const stdoutScanner = { stopScanning: () => {} };
   const stderrScanner = { stopScanning: () => {} };
@@ -281,6 +316,7 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
 
   const handleCandidateLine = (line: string) => {
     if (announced || signalHandled) return;
+    recordDiagnostic(line);
     if (!pendingOrigin) {
       const origin = parseQuickTunnelOrigin(line);
       if (origin) {
@@ -302,7 +338,7 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
       {
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: envWithoutToken(env),
+        env: withLoopbackNoProxy(env),
       },
     );
   } catch (err) {
@@ -325,10 +361,16 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
     void cleanup().then(() => resolveExit(EXIT_CODE.GENERIC));
   });
 
-  child.once('exit', () => {
+  child.once('exit', (code, signal) => {
     if (signalHandled) return;
     if (startupTimer) clearTimeout(startupTimer);
-    stderr.write(ready ? 'Tunnel exited unexpectedly.\n' : 'Tunnel exited before becoming ready.\n');
+    const exitInfo = signal ? `signal=${signal}` : `code=${code ?? 'unknown'}`;
+    const summary = recentDiagnostics.length > 0 ? `\nLast tunnel diagnostics:\n${recentDiagnostics.map((l) => `  ${l}`).join('\n')}` : '';
+    stderr.write(
+      ready
+        ? `Tunnel exited unexpectedly (${exitInfo}).${summary}\n`
+        : `Tunnel exited before becoming ready (${exitInfo}).${summary}\n`,
+    );
     void cleanup().then(() => resolveExit(EXIT_CODE.GENERIC));
   });
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { PassThrough } from 'node:stream';
-import { parseQuickTunnelOrigin, runShare } from '../src/service/share.js';
+import { parseQuickTunnelOrigin, runShare, withLoopbackNoProxy } from '../src/service/share.js';
 
 function makeTempRepo(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-share-test-'));
@@ -109,6 +109,63 @@ describe('v0.5.34 T3: vf share', () => {
       signals.emit('SIGINT');
       const code = await sharePromise;
       assert.equal(code, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('adds loopback hosts to NO_PROXY and reports redacted diagnostics on early exit', async () => {
+    const proxied = withLoopbackNoProxy({ HTTP_PROXY: 'http://127.0.0.1:7890', NO_PROXY: 'internal.local' });
+    assert.equal(proxied.NO_PROXY, 'internal.local,127.0.0.1,localhost');
+    assert.equal(proxied.no_proxy, 'internal.local,127.0.0.1,localhost');
+
+    const dir = makeTempRepo();
+    const err: string[] = [];
+    const fakeStdout = new PassThrough();
+    const fakeStderr = new PassThrough();
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdout: fakeStdout,
+      stderr: fakeStderr,
+      exitCode: null as number | null,
+      kill() { return true; },
+    });
+    const fixedToken = Buffer.alloc(32, 0x42);
+    const tokenStr = fixedToken.toString('base64url');
+    try {
+      const code = await runShare(
+        { repo: dir },
+        {
+          findExecutable: () => '/usr/local/bin/cloudflared',
+          stderr: { isTTY: true, write: (c) => err.push(c) },
+          stdout: { write: () => {} },
+          randomBytes: () => fixedToken,
+          startServer: (async (_repo: string, opts: { onOriginRegistrar?: (fn: (o: string) => void) => void }) => {
+            opts.onOriginRegistrar?.(() => {});
+            return {
+              url: 'http://127.0.0.1:41235',
+              port: 41235,
+              close: async () => {},
+              stopAccepting: async () => {},
+              forceCloseConnections: () => {},
+            };
+          }) as never,
+          spawn: (() => {
+            setImmediate(() => {
+              fakeStderr.write(`ERR failed to connect ${tokenStr}\n`);
+              fakeChild.exitCode = 1;
+              fakeChild.emit('exit', 1, null);
+            });
+            return fakeChild;
+          }) as never,
+          timeoutMs: 2000,
+          graceMs: 200,
+        },
+      );
+      assert.equal(code, 1);
+      const joined = err.join('');
+      assert.match(joined, /Tunnel exited before becoming ready \(code=1\)/);
+      assert.match(joined, /failed to connect \[REDACTED\]/);
+      assert.equal(joined.includes(tokenStr), false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
