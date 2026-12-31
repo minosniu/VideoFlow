@@ -74,8 +74,24 @@ function main() {
     );
   }
 
+  // Verify Electron fuse RunAsNode is enabled in the built binary (required by vf CLI launcher).
+  const fuseSentinel = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX');
+  const binBuf = fs.readFileSync(exePath);
+  const sentinelIdx = binBuf.indexOf(fuseSentinel);
+  if (sentinelIdx === -1) {
+    throw new Error('Could not locate Electron fuse wire sentinel in VideoFlow binary.');
+  }
+  const fuseVersion = binBuf[sentinelIdx + fuseSentinel.length];
+  const fuseCount = binBuf[sentinelIdx + fuseSentinel.length + 1];
+  const runAsNodeByte = binBuf[sentinelIdx + fuseSentinel.length + 2];
+  if (fuseVersion !== 1 || fuseCount < 1 || runAsNodeByte !== 0x31) {
+    throw new Error(
+      `Expected Electron fuse RunAsNode=enabled (0x31), got version=${fuseVersion} count=${fuseCount} byte=0x${runAsNodeByte?.toString(16)}`,
+    );
+  }
+
   process.stdout.write(
-    `verify-app OK: version=${cliVersion}, node=${nodeVerRaw}, cloudflared=${arch}, skill=${skillPath}\n`,
+    `verify-app OK: version=${cliVersion}, node=${nodeVerRaw}, runAsNode=enabled, cloudflared=${arch}, skill=${skillPath}\n`,
   );
 }
 

@@ -134,16 +134,31 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Verify artifact set and write single SHA256SUMS
+      - name: Verify exact artifact set and write single SHA256SUMS
         run: |
           cd artifacts
-          ls -la
-          COUNT=$(find . -maxdepth 1 -type f ! -name SHA256SUMS | wc -l)
-          if [ "$COUNT" -lt 6 ]; then
-            echo "Unexpected artifact count: $COUNT" >&2
+          VER="${GITHUB_REF_NAME#v}"
+          EXPECTED=(
+            "videoflow-${VER}.tgz"
+            "videoflow-skill-${VER}.skill"
+            "install.sh"
+            "install.ps1"
+            "VideoFlow-${VER}-arm64.dmg"
+            "VideoFlow-${VER}-arm64.zip"
+          )
+          ACTUAL_COUNT=$(find . -maxdepth 1 -type f ! -name SHA256SUMS | wc -l | tr -d ' ')
+          if [ "$ACTUAL_COUNT" -ne "${#EXPECTED[@]}" ]; then
+            echo "Expected exactly ${#EXPECTED[@]} release files, found ${ACTUAL_COUNT}" >&2
+            ls -la >&2
             exit 1
           fi
-          sha256sum videoflow-*.tgz videoflow-skill-*.skill install.sh install.ps1 VideoFlow-*.dmg VideoFlow-*.zip > SHA256SUMS
+          for f in "${EXPECTED[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "Missing expected release artifact: $f" >&2
+              exit 1
+            fi
+          done
+          sha256sum "${EXPECTED[@]}" > SHA256SUMS
           sha256sum -c SHA256SUMS
 
       - name: Create or update GitHub Release
@@ -151,14 +166,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          FILES=(
+            "artifacts/videoflow-${VER}.tgz"
+            "artifacts/videoflow-skill-${VER}.skill"
+            "artifacts/install.sh"
+            "artifacts/install.ps1"
+            "artifacts/VideoFlow-${VER}-arm64.dmg"
+            "artifacts/VideoFlow-${VER}-arm64.zip"
+            "artifacts/SHA256SUMS"
+          )
           PRERELEASE_FLAG=""
           if [[ "$TAG" == *-rc.* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/* --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" artifacts/* --verify-tag --title "$TAG" --generate-notes $PRERELEASE_FLAG
+            gh release create "$TAG" "${FILES[@]}" --verify-tag --title "$TAG" --generate-notes $PRERELEASE_FLAG
           fi
 
       - name: Publish to npm

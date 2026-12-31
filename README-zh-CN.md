@@ -92,6 +92,20 @@ vf serve [--repo <your-project>]
 
 ---
 
+## macOS 桌面端（Apple Silicon）
+
+Apple Silicon Mac（arm64，最低 macOS 版本随内嵌 Electron 版本而定）可从 GitHub Releases 下载 `VideoFlow-<version>-arm64.dmg` 或 `.zip`。桌面端内置 Node.js 与 `cloudflared`，支持打开/切换 Git + Git LFS 仓库并从菜单栏发起只读分享。
+
+打开前请使用 `SHA256SUMS` 校验下载文件：
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+由于默认发布包使用 ad-hoc 签名（`Signature=adhoc`），首次打开时 macOS 可能提示 Gatekeeper 警告。请在 **系统设置 → 隐私与安全性 → 仍要打开** 中放行；**不要**全局关闭 Gatekeeper 或手动移除 quarantine 属性。如需纯命令行方式，可使用 `npm i -g videoflow`。
+
+---
+
 ## 日常怎么用
 
 ### 浏览历史与并排对比

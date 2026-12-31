@@ -50,6 +50,7 @@ export type WorkerToMainMessage =
 export const IPC_CHANNELS = {
   pickRepo: 'vf:pick-repo',
   openRecent: 'vf:open-recent',
+  openDropped: 'vf:open-dropped',
   clearRecents: 'vf:clear-recents',
   installCli: 'vf:install-cli',
   getStatus: 'vf:get-status',

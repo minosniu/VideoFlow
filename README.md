@@ -92,6 +92,20 @@ Open the printed local URL in your browser. Click any commit in the history grap
 
 ---
 
+## macOS desktop app
+
+For Apple Silicon Macs (arm64; minimum macOS version matches the bundled Electron release), you can download `VideoFlow-<version>-arm64.dmg` or `.zip` from GitHub Releases. The desktop app bundles Node.js and `cloudflared`, and lets you open/switch Git + Git LFS repositories and share read-only previews from the menu bar.
+
+Verify the download checksum against `SHA256SUMS` before opening:
+
+```sh
+shasum -a 256 -c SHA256SUMS
+```
+
+Because release builds use ad-hoc signing (`Signature=adhoc`) by default, macOS may show a Gatekeeper warning on first launch. Use **System Settings → Privacy & Security → Open Anyway**; do **not** disable Gatekeeper globally or strip quarantine attributes manually. If you prefer a CLI-only setup, install `vf` via `npm i -g videoflow`.
+
+---
+
 ## Everyday Workflows
 
 ### Browse & compare cuts side by side

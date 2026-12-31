@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { MainToWorkerMessage, WorkerToMainMessage } from './ipc.js';
+import { validateRepoPath } from './repo-session.js';
 
 interface ServerHandleLike {
   port: number;
@@ -27,6 +28,7 @@ interface CoreModules {
     cloudflaredPath: string;
     port?: number;
   }) => ShareSessionLike;
+  runDoctor?: (opts: { repo: string }) => Promise<{ ok: boolean; checks?: Array<{ name: string; status: string; detail?: string }> }>;
 }
 
 const port = (process as unknown as {
@@ -45,11 +47,20 @@ async function loadCore(coreDir: string): Promise<CoreModules> {
   if (core && loadedCoreDir === coreDir) return core;
   const serverUrl = pathToFileURL(path.join(coreDir, 'dist', 'service', 'server.js')).href;
   const shareUrl = pathToFileURL(path.join(coreDir, 'dist', 'service', 'share.js')).href;
+  const doctorUrl = pathToFileURL(path.join(coreDir, 'dist', 'doctor', 'index.js')).href;
   const serverMod = (await import(serverUrl)) as { startServer: CoreModules['startServer'] };
   const shareMod = (await import(shareUrl)) as { startShareSession: CoreModules['startShareSession'] };
+  let runDoctor: CoreModules['runDoctor'];
+  try {
+    const doctorMod = (await import(doctorUrl)) as { runDoctor?: CoreModules['runDoctor'] };
+    runDoctor = doctorMod.runDoctor;
+  } catch {
+    runDoctor = undefined;
+  }
   core = {
     startServer: serverMod.startServer,
     startShareSession: shareMod.startShareSession,
+    runDoctor,
   };
   loadedCoreDir = coreDir;
   return core;
@@ -93,10 +104,36 @@ if (port) {
     void (async () => {
       try {
         if (msg.type === 'open-repo') {
-          await cleanupAll();
+          const checked = validateRepoPath(msg.repoDir);
+          if (!checked.ok || !checked.repoDir) {
+            send({
+              type: 'repo-error',
+              reqId: msg.reqId,
+              gen: msg.gen,
+              message: checked.error ?? 'Invalid repository path.',
+            });
+            return;
+          }
           const c = await loadCore(msg.coreDir);
+          if (c.runDoctor) {
+            const doc = await c.runDoctor({ repo: checked.repoDir });
+            if (!doc.ok) {
+              const failed = (doc.checks ?? [])
+                .filter((chk) => chk.status === 'fail')
+                .map((chk) => `${chk.name}: ${chk.detail ?? 'failed'}`)
+                .join('; ');
+              send({
+                type: 'repo-error',
+                reqId: msg.reqId,
+                gen: msg.gen,
+                message: failed || 'Repository doctor check failed.',
+              });
+              return;
+            }
+          }
+          await cleanupAll();
           const token = crypto.randomBytes(32).toString('base64url');
-          const srv = await c.startServer(msg.repoDir, {
+          const srv = await c.startServer(checked.repoDir, {
             port: 0,
             accessToken: token,
             readOnly: false,
@@ -106,7 +143,7 @@ if (port) {
             type: 'repo-ready',
             reqId: msg.reqId,
             gen: msg.gen,
-            repoDir: msg.repoDir,
+            repoDir: checked.repoDir,
             port: srv.port,
             token,
           });

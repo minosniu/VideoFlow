@@ -112,8 +112,45 @@ describe('v0.6.0 desktop helpers', () => {
       assert.equal(inspectLauncher(target).status, 'symlink');
       assert.throws(() => installLauncher(target));
       assert.throws(() => uninstallLauncher(target));
+      fs.unlinkSync(target);
+
+      // npm-installed vf script (symlink or foreign script without marker) refused
+      fs.writeFileSync(target, '#!/usr/bin/env node\nconsole.log("npm vf")\n', 'utf8');
+      assert.equal(inspectLauncher(target).status, 'foreign');
+      assert.throws(() => installLauncher(target));
+      assert.throws(() => uninstallLauncher(target));
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('validateRepoPath accepts linked worktree and ShareManager invalidates old gen on mode switch', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-worktree-'));
+    try {
+      const mainRepo = path.join(tmp, 'main');
+      const wtRepo = path.join(tmp, 'wt');
+      fs.mkdirSync(mainRepo, { recursive: true });
+      execFileSync('git', ['init', '-b', 'main'], { cwd: mainRepo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: mainRepo, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: mainRepo, stdio: 'ignore' });
+      fs.writeFileSync(path.join(mainRepo, 'README.md'), 'hi\n', 'utf8');
+      execFileSync('git', ['add', 'README.md'], { cwd: mainRepo, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: mainRepo, stdio: 'ignore' });
+      execFileSync('git', ['worktree', 'add', wtRepo, '-b', 'feature'], { cwd: mainRepo, stdio: 'ignore' });
+
+      assert.equal(validateRepoPath(wtRepo).ok, true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    const mgr = new ShareManager();
+    mgr.beginStart('read-only', 1);
+    assert.equal(mgr.markReady(1, 'https://ro.trycloudflare.com', 5000, true), true);
+    // Mode switch starts a new generation; old gen callbacks are ignored
+    mgr.beginStart('write', 2);
+    assert.equal(mgr.markReady(1, 'https://old.trycloudflare.com', 5000, true), false);
+    assert.equal(mgr.markReady(2, 'https://rw.trycloudflare.com', 5001, false), true);
+    assert.equal(mgr.getState().mode, 'write');
+    assert.equal('token' in mgr.getState(), false);
   });
 });

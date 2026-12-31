@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import {
@@ -18,7 +19,7 @@ import {
   installLauncher,
   isAppInApplications,
 } from './cli-installer.js';
-import { RepoSessionState, validateRepoPath } from './repo-session.js';
+import { RepoSessionState } from './repo-session.js';
 import { ShareManager } from './share-manager.js';
 import { DesktopStore } from './store.js';
 import { DesktopTray } from './tray.js';
@@ -43,6 +44,54 @@ let tray: DesktopTray | null = null;
 let worker: Electron.UtilityProcess | null = null;
 let activeSession: Electron.Session | null = null;
 let quitting = false;
+let shutdownInProgress = false;
+const pendingAcks = new Map<string, () => void>();
+
+function probePortFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', () => resolve(false));
+    server.once('listening', () => {
+      server.close(() => resolve(true));
+    });
+    server.listen(port, '127.0.0.1');
+  });
+}
+
+function requestWorkerAck(msg: MainToWorkerMessage, timeoutMs = 8_000): Promise<void> {
+  if (!worker) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingAcks.delete(msg.reqId);
+      resolve();
+    }, timeoutMs);
+    pendingAcks.set(msg.reqId, () => {
+      clearTimeout(timer);
+      pendingAcks.delete(msg.reqId);
+      resolve();
+    });
+    sendWorker(msg);
+  });
+}
+
+async function performGracefulShutdown(): Promise<void> {
+  if (shutdownInProgress) return;
+  shutdownInProgress = true;
+  quitting = true;
+  const gen = repoState.getGeneration();
+  if (shareManager.getState().active) {
+    await requestWorkerAck({ type: 'stop-share', reqId: crypto.randomUUID(), gen });
+  }
+  if (activeSession) {
+    activeSession.webRequest.onBeforeSendHeaders(null);
+    await activeSession.clearStorageData();
+    activeSession = null;
+  }
+  if (repoState.getActive()) {
+    await requestWorkerAck({ type: 'close-repo', reqId: crypto.randomUUID(), gen });
+  }
+  app.exit(0);
+}
 
 function assertLauncherSender(event: Electron.IpcMainInvokeEvent): void {
   if (!win || event.senderFrame !== win.webContents.mainFrame) {
@@ -69,6 +118,10 @@ function ensureWorker(): Electron.UtilityProcess {
 
   proc.on('message', (raw) => {
     const msg = raw as WorkerToMainMessage;
+    const ack = pendingAcks.get(msg.reqId);
+    if (ack && (msg.type === 'share-done' || msg.type === 'repo-closed' || msg.type === 'error')) {
+      ack();
+    }
     if (!repoState.isCurrent(msg.gen)) {
       return; // Drop stale-generation callbacks
     }
@@ -171,11 +224,9 @@ function ensureWorker(): Electron.UtilityProcess {
 }
 
 async function openValidatedRepo(targetPath: string): Promise<{ ok: boolean; error?: string }> {
-  const checked = validateRepoPath(targetPath);
-  if (!checked.ok || !checked.repoDir) {
-    return { ok: false, error: checked.error ?? 'Invalid repository.' };
-  }
+  if (quitting || shutdownInProgress) return { ok: false, error: 'Application is quitting.' };
   const share = shareManager.getState();
+  const prevActive = repoState.getActive();
   if (share.active) {
     const choice = dialog.showMessageBoxSync({
       type: 'warning',
@@ -184,11 +235,24 @@ async function openValidatedRepo(targetPath: string): Promise<{ ok: boolean; err
       defaultId: 0,
     });
     if (choice !== 1) return { ok: false };
-    sendWorker({ type: 'stop-share', reqId: crypto.randomUUID(), gen: repoState.getGeneration() });
+    await requestWorkerAck({
+      type: 'stop-share',
+      reqId: crypto.randomUUID(),
+      gen: repoState.getGeneration(),
+    });
   }
   if (activeSession) {
+    activeSession.webRequest.onBeforeSendHeaders(null);
     await activeSession.clearStorageData();
     activeSession = null;
+  }
+  if (prevActive) {
+    await requestWorkerAck({
+      type: 'close-repo',
+      reqId: crypto.randomUUID(),
+      gen: prevActive.gen,
+    });
+    await probePortFree(prevActive.port);
   }
   const gen = repoState.nextGeneration();
   ensureWorker();
@@ -196,7 +260,7 @@ async function openValidatedRepo(targetPath: string): Promise<{ ok: boolean; err
     type: 'open-repo',
     reqId: crypto.randomUUID(),
     gen,
-    repoDir: checked.repoDir,
+    repoDir: targetPath,
     coreDir,
   });
   return { ok: true };
@@ -281,6 +345,22 @@ ipcMain.handle(IPC_CHANNELS.openRecent, async (event, id: unknown) => {
   return openValidatedRepo(recent.path);
 });
 
+ipcMain.handle(IPC_CHANNELS.openDropped, async (event, droppedPath: unknown) => {
+  assertLauncherSender(event);
+  if (typeof droppedPath !== 'string' || droppedPath.length === 0) {
+    return { ok: false, error: 'Invalid dropped folder path.' };
+  }
+  const confirm = dialog.showMessageBoxSync({
+    type: 'question',
+    message: 'Open dropped repository folder?',
+    detail: droppedPath,
+    buttons: ['Cancel', 'Open Repository'],
+    defaultId: 1,
+  });
+  if (confirm !== 1) return { ok: false };
+  return openValidatedRepo(droppedPath);
+});
+
 ipcMain.handle(IPC_CHANNELS.clearRecents, (event) => {
   assertLauncherSender(event);
   store.clearRecents();
@@ -322,17 +402,14 @@ app.whenReady().then(() => {
       }
     },
     onQuit: () => {
-      quitting = true;
-      app.quit();
+      void performGracefulShutdown();
     },
   });
 });
 
 app.on('before-quit', (e) => {
-  if (!quitting && shareManager.getState().active) {
+  if (!shutdownInProgress) {
     e.preventDefault();
-    quitting = true;
-    sendWorker({ type: 'stop-share', reqId: crypto.randomUUID(), gen: repoState.getGeneration() });
-    setTimeout(() => app.exit(0), 500);
+    void performGracefulShutdown();
   }
 });
