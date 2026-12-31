@@ -149,53 +149,106 @@ function attachLineScanner(
   };
 }
 
-export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promise<number> {
+export interface ShareSessionOptions {
+  repoDir: string;
+  readOnly: boolean;
+  cloudflaredPath: string;
+  port?: number;
+}
+
+export interface ShareReady {
+  url: string;
+  port: number;
+  readOnly: boolean;
+  token: string;
+}
+
+export type ShareErrorCode =
+  | 'SERVER_START_FAILED'
+  | 'TUNNEL_SPAWN_FAILED'
+  | 'TUNNEL_ERROR'
+  | 'TUNNEL_EXITED_EARLY'
+  | 'TUNNEL_EXITED'
+  | 'TIMEOUT_URL'
+  | 'TIMEOUT_REGISTER'
+  | 'ORIGIN_REGISTER_FAILED'
+  | 'CANCELLED';
+
+export interface ShareDone {
+  reason: 'stopped' | 'cancelled' | 'failed';
+  code?: ShareErrorCode;
+  detail?: string;
+  diagnostics: string[];
+}
+
+export interface ShareSession {
+  ready: Promise<ShareReady>;
+  stop(): Promise<void>;
+  done: Promise<ShareDone>;
+}
+
+export interface ShareSessionDeps {
+  env?: NodeJS.ProcessEnv;
+  spawn?: typeof nodeSpawn;
+  startServer?: typeof defaultStartServer;
+  randomBytes?: (size: number) => Buffer;
+  timeoutMs?: number;
+  graceMs?: number;
+}
+
+export function startShareSession(
+  opts: ShareSessionOptions,
+  deps: ShareSessionDeps = {},
+): ShareSession {
   const env = envWithoutToken(deps.env ?? process.env);
-  const stdout = deps.stdout ?? process.stdout;
-  const stderr = deps.stderr ?? process.stderr;
   const spawnFn = deps.spawn ?? nodeSpawn;
   const startServerFn = deps.startServer ?? defaultStartServer;
   const randomBytesFn = deps.randomBytes ?? nodeRandomBytes;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const graceMs = deps.graceMs ?? DEFAULT_GRACE_MS;
-  const signals = deps.signals ?? process;
-  const findExec = deps.findExecutable ?? findExecutable;
-
-  const repoDir = path.resolve(opts.repo);
-  const rev = runGit(['rev-parse', '--show-toplevel'], { cwd: repoDir, env, allowFail: true });
-  if (rev.status !== 0) {
-    stderr.write(`Not a Git repository: ${repoDir}\n`);
-    return EXIT_CODE.VALIDATION;
-  }
-
-  if (stderr.isTTY !== true) {
-    stderr.write('SHARE_REQUIRES_TTY: vf share requires an interactive terminal (stderr must be a TTY).\n');
-    return EXIT_CODE.VALIDATION;
-  }
-
-  const cloudflaredPath = findExec('cloudflared', env);
-  if (!cloudflaredPath) {
-    stderr.write(
-      'cloudflared not found in PATH. Install it (e.g. brew install cloudflared) or see https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/\n',
-    );
-    return EXIT_CODE.VALIDATION;
-  }
-
-  const readOnly = !opts.allowWrite;
-  if (!readOnly) {
-    stderr.write('WARNING: --allow-write is enabled. Anyone with the URL and token can modify this repository.\n');
-  }
 
   const accessToken = randomBytesFn(32).toString('base64url');
   let registerOrigin: ((origin: string) => void) | undefined;
   let serverHandle: ServerHandle | null = null;
   let child: ChildProcess | null = null;
-  let ready = false;
+  let isReady = false;
+  let stopRequested = false;
+  let settled = false;
+  let startupTimer: NodeJS.Timeout | undefined;
   let cleanupPromise: Promise<void> | null = null;
+  const recentDiagnostics: string[] = [];
+
+  const stdoutScanner = { stopScanning: () => {} };
+  const stderrScanner = { stopScanning: () => {} };
+
+  let resolveReady!: (value: ShareReady) => void;
+  let rejectReady!: (err: Error) => void;
+  const ready = new Promise<ShareReady>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  // Prevent unhandled rejection when callers only await `done`.
+  ready.catch(() => {});
+
+  let resolveDone!: (value: ShareDone) => void;
+  const done = new Promise<ShareDone>((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const recordDiagnostic = (line: string) => {
+    if (!/(err|error|fail|warn|fatal|429|502|1033|refused|reset|timeout)/i.test(line)) return;
+    const redacted = redactDiagnosticLine(line, accessToken);
+    if (!redacted) return;
+    recentDiagnostics.push(redacted);
+    if (recentDiagnostics.length > 6) recentDiagnostics.shift();
+  };
 
   const cleanup = (): Promise<void> => {
     if (cleanupPromise) return cleanupPromise;
     cleanupPromise = (async () => {
+      if (startupTimer) clearTimeout(startupTimer);
+      stdoutScanner.stopScanning();
+      stderrScanner.stopScanning();
       const serverStop = serverHandle ? serverHandle.stopAccepting().catch(() => {}) : Promise.resolve();
       const proc = child;
       if (proc && proc.exitCode === null) {
@@ -235,164 +288,287 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
     return cleanupPromise;
   };
 
-  let resolveExit!: (code: number) => void;
-  const exitPromise = new Promise<number>((resolve) => {
-    resolveExit = resolve;
-  });
+  const finish = (
+    reason: ShareDone['reason'],
+    code?: ShareErrorCode,
+    rawDetail?: string,
+  ): Promise<void> => {
+    if (settled) return cleanup();
+    settled = true;
+    const detail = rawDetail !== undefined ? redactDiagnosticLine(rawDetail, accessToken) : undefined;
+    const diagnostics = recentDiagnostics.map((l) => redactDiagnosticLine(l, accessToken));
+    if (!isReady) {
+      const errCode = code ?? 'CANCELLED';
+      const err = Object.assign(new Error(detail || errCode), { code: errCode });
+      rejectReady(err);
+    }
+    return cleanup().then(() => {
+      resolveDone({
+        reason,
+        ...(code !== undefined ? { code } : {}),
+        ...(detail !== undefined ? { detail } : {}),
+        diagnostics,
+      });
+    });
+  };
+
+  const stop = (): Promise<void> => {
+    if (stopRequested) return cleanup();
+    stopRequested = true;
+    if (isReady) {
+      return finish('stopped');
+    }
+    return finish('cancelled', 'CANCELLED');
+  };
+
+  void (async () => {
+    try {
+      serverHandle = await startServerFn(opts.repoDir, {
+        port: opts.port ?? 0,
+        env,
+        accessToken,
+        readOnly: opts.readOnly,
+        onOriginRegistrar: (fn) => {
+          registerOrigin = fn;
+        },
+      });
+    } catch (err) {
+      if (stopRequested) {
+        await finish('cancelled', 'CANCELLED');
+        return;
+      }
+      await finish(
+        'failed',
+        'SERVER_START_FAILED',
+        err instanceof Error ? err.message : String(err),
+      );
+      return;
+    }
+
+    if (stopRequested || settled) {
+      await finish('cancelled', 'CANCELLED');
+      return;
+    }
+
+    let pendingOrigin: string | null = null;
+    let tunnelRegistered = false;
+    let announced = false;
+
+    const finalizeReady = () => {
+      if (announced || stopRequested || settled || !pendingOrigin || !tunnelRegistered) return;
+      announced = true;
+      const origin = pendingOrigin;
+      if (startupTimer) clearTimeout(startupTimer);
+      stdoutScanner.stopScanning();
+      stderrScanner.stopScanning();
+      try {
+        if (!registerOrigin) {
+          throw new Error('Server origin registrar missing.');
+        }
+        registerOrigin(origin);
+        if (!child || child.exitCode !== null) {
+          throw new Error('Tunnel process exited before session was ready.');
+        }
+      } catch (err) {
+        void finish(
+          'failed',
+          'ORIGIN_REGISTER_FAILED',
+          err instanceof Error ? err.message : String(err),
+        );
+        return;
+      }
+      isReady = true;
+      resolveReady({
+        url: origin,
+        port: serverHandle!.port,
+        readOnly: opts.readOnly,
+        token: accessToken,
+      });
+    };
+
+    const handleCandidateLine = (line: string) => {
+      if (announced || stopRequested || settled) return;
+      recordDiagnostic(line);
+      if (!pendingOrigin) {
+        const origin = parseQuickTunnelOrigin(line);
+        if (origin) {
+          pendingOrigin = origin;
+        }
+      }
+      if (!tunnelRegistered && /registered tunnel connection/i.test(line)) {
+        tunnelRegistered = true;
+      }
+      if (pendingOrigin && tunnelRegistered) {
+        finalizeReady();
+      }
+    };
+
+    try {
+      child = spawnFn(
+        opts.cloudflaredPath,
+        ['tunnel', '--url', `http://127.0.0.1:${serverHandle.port}`, '--no-autoupdate'],
+        {
+          shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: withLoopbackNoProxy(env),
+        },
+      );
+    } catch (err) {
+      await finish(
+        'failed',
+        'TUNNEL_SPAWN_FAILED',
+        err instanceof Error ? err.message : String(err),
+      );
+      return;
+    }
+
+    const s1 = attachLineScanner(child.stdout, handleCandidateLine);
+    const s2 = attachLineScanner(child.stderr, handleCandidateLine);
+    stdoutScanner.stopScanning = s1.stopScanning;
+    stderrScanner.stopScanning = s2.stopScanning;
+
+    child.once('error', () => {
+      if (stopRequested || settled) return;
+      void finish('failed', 'TUNNEL_ERROR', 'cloudflared tunnel process encountered an error.');
+    });
+
+    child.once('exit', (code, signal) => {
+      if (stopRequested || settled) return;
+      const exitInfo = signal ? `signal=${signal}` : `code=${code ?? 'unknown'}`;
+      if (isReady) {
+        void finish('failed', 'TUNNEL_EXITED', exitInfo);
+      } else {
+        void finish('failed', 'TUNNEL_EXITED_EARLY', exitInfo);
+      }
+    });
+
+    startupTimer = setTimeout(() => {
+      if (announced || stopRequested || settled) return;
+      if (pendingOrigin && !tunnelRegistered) {
+        void finish('failed', 'TIMEOUT_REGISTER');
+      } else {
+        void finish('failed', 'TIMEOUT_URL');
+      }
+    }, timeoutMs);
+    startupTimer.unref?.();
+  })();
+
+  return { ready, stop, done };
+}
+
+function formatDiagnosticsSummary(diagnostics: string[]): string {
+  return diagnostics.length > 0
+    ? `\nLast tunnel diagnostics:\n${diagnostics.map((l) => `  ${l}`).join('\n')}`
+    : '';
+}
+
+export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promise<number> {
+  const env = envWithoutToken(deps.env ?? process.env);
+  const stdout = deps.stdout ?? process.stdout;
+  const stderr = deps.stderr ?? process.stderr;
+  const signals = deps.signals ?? process;
+  const findExec = deps.findExecutable ?? findExecutable;
+
+  const repoDir = path.resolve(opts.repo);
+  const rev = runGit(['rev-parse', '--show-toplevel'], { cwd: repoDir, env, allowFail: true });
+  if (rev.status !== 0) {
+    stderr.write(`Not a Git repository: ${repoDir}\n`);
+    return EXIT_CODE.VALIDATION;
+  }
+
+  if (stderr.isTTY !== true) {
+    stderr.write('SHARE_REQUIRES_TTY: vf share requires an interactive terminal (stderr must be a TTY).\n');
+    return EXIT_CODE.VALIDATION;
+  }
+
+  const cloudflaredPath = findExec('cloudflared', env);
+  if (!cloudflaredPath) {
+    stderr.write(
+      'cloudflared not found in PATH. Install it (e.g. brew install cloudflared) or see https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/\n',
+    );
+    return EXIT_CODE.VALIDATION;
+  }
+
+  const readOnly = !opts.allowWrite;
+  if (!readOnly) {
+    stderr.write('WARNING: --allow-write is enabled. Anyone with the URL and token can modify this repository.\n');
+  }
+
+  const session = startShareSession(
+    {
+      repoDir,
+      readOnly,
+      cloudflaredPath,
+      port: opts.port,
+    },
+    deps,
+  );
 
   let signalHandled = false;
   const onSignal = () => {
     if (signalHandled) return;
     signalHandled = true;
-    const code = ready ? 0 : 130;
-    void cleanup().then(() => resolveExit(code));
+    void session.stop();
   };
   signals.on('SIGINT', onSignal);
   signals.on('SIGTERM', onSignal);
   signals.on('SIGHUP', onSignal);
 
-  try {
-    serverHandle = await startServerFn(repoDir, {
-      port: opts.port ?? 0,
-      env,
-      accessToken,
-      readOnly,
-      onOriginRegistrar: (fn) => {
-        registerOrigin = fn;
-      },
-    });
-  } catch (err) {
-    signals.off('SIGINT', onSignal);
-    signals.off('SIGTERM', onSignal);
-    signals.off('SIGHUP', onSignal);
-    stderr.write(`Failed to start local server: ${err instanceof Error ? err.message : String(err)}\n`);
-    return EXIT_CODE.GENERIC;
-  }
-
-  let pendingOrigin: string | null = null;
-  let tunnelRegistered = false;
-  let announced = false;
-  let startupTimer: NodeJS.Timeout | undefined;
-  const recentDiagnostics: string[] = [];
-
-  const recordDiagnostic = (line: string) => {
-    if (!/(err|error|fail|warn|fatal|429|502|1033|refused|reset|timeout)/i.test(line)) return;
-    const redacted = redactDiagnosticLine(line, accessToken);
-    if (!redacted) return;
-    recentDiagnostics.push(redacted);
-    if (recentDiagnostics.length > 6) recentDiagnostics.shift();
-  };
-
-  const stdoutScanner = { stopScanning: () => {} };
-  const stderrScanner = { stopScanning: () => {} };
-
-  const finalizeReady = () => {
-    if (announced || signalHandled || !pendingOrigin || !tunnelRegistered) return;
-    announced = true;
-    const origin = pendingOrigin;
-    if (startupTimer) clearTimeout(startupTimer);
-    stdoutScanner.stopScanning();
-    stderrScanner.stopScanning();
-    try {
-      if (!registerOrigin) {
-        throw new Error('Server origin registrar missing.');
+  let becameReady = false;
+  session.ready.then(
+    (info) => {
+      if (signalHandled) return;
+      becameReady = true;
+      if (opts.json) {
+        stdout.write(`${JSON.stringify({ url: info.url, port: info.port, tunnel: 'cloudflared', readOnly: info.readOnly })}\n`);
+      } else {
+        stdout.write(`${info.url}\n`);
       }
-      registerOrigin(origin);
-      if (!child || child.exitCode !== null) {
-        throw new Error('Tunnel process exited before session was ready.');
-      }
-    } catch (err) {
-      stderr.write(`Failed to register tunnel origin: ${err instanceof Error ? err.message : String(err)}\n`);
-      void cleanup().then(() => resolveExit(EXIT_CODE.GENERIC));
-      return;
-    }
-    ready = true;
-    if (opts.json) {
-      stdout.write(`${JSON.stringify({ url: origin, port: serverHandle!.port, tunnel: 'cloudflared', readOnly })}\n`);
-    } else {
-      stdout.write(`${origin}\n`);
-    }
-    stderr.write(`Access token (send URL and token via separate channels): ${accessToken}\n`);
-  };
-
-  const handleCandidateLine = (line: string) => {
-    if (announced || signalHandled) return;
-    recordDiagnostic(line);
-    if (!pendingOrigin) {
-      const origin = parseQuickTunnelOrigin(line);
-      if (origin) {
-        pendingOrigin = origin;
-      }
-    }
-    if (!tunnelRegistered && /registered tunnel connection/i.test(line)) {
-      tunnelRegistered = true;
-    }
-    if (pendingOrigin && tunnelRegistered) {
-      finalizeReady();
-    }
-  };
+      stderr.write(`Access token (send URL and token via separate channels): ${info.token}\n`);
+    },
+    () => {
+      // Handled via session.done below
+    },
+  );
 
   try {
-    child = spawnFn(
-      cloudflaredPath,
-      ['tunnel', '--url', `http://127.0.0.1:${serverHandle.port}`, '--no-autoupdate'],
-      {
-        shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: withLoopbackNoProxy(env),
-      },
-    );
-  } catch (err) {
-    signals.off('SIGINT', onSignal);
-    signals.off('SIGTERM', onSignal);
-    signals.off('SIGHUP', onSignal);
-    await cleanup();
-    stderr.write(`Failed to start cloudflared: ${err instanceof Error ? err.message : String(err)}\n`);
-    return EXIT_CODE.GENERIC;
-  }
+    const result = await session.done;
+    if (result.reason === 'stopped') return 0;
+    if (result.reason === 'cancelled') return 130;
 
-  const s1 = attachLineScanner(child.stdout, handleCandidateLine);
-  const s2 = attachLineScanner(child.stderr, handleCandidateLine);
-  stdoutScanner.stopScanning = s1.stopScanning;
-  stderrScanner.stopScanning = s2.stopScanning;
-
-  child.once('error', () => {
-    if (signalHandled) return;
-    if (startupTimer) clearTimeout(startupTimer);
-    stderr.write('cloudflared tunnel process encountered an error.\n');
-    void cleanup().then(() => resolveExit(EXIT_CODE.GENERIC));
-  });
-
-  child.once('exit', (code, signal) => {
-    if (signalHandled) return;
-    if (startupTimer) clearTimeout(startupTimer);
-    const exitInfo = signal ? `signal=${signal}` : `code=${code ?? 'unknown'}`;
-    const summary = recentDiagnostics.length > 0 ? `\nLast tunnel diagnostics:\n${recentDiagnostics.map((l) => `  ${l}`).join('\n')}` : '';
-    stderr.write(
-      ready
-        ? `Tunnel exited unexpectedly (${exitInfo}).${summary}\n`
-        : `Tunnel exited before becoming ready (${exitInfo}).${summary}\n`,
-    );
-    void cleanup().then(() => resolveExit(EXIT_CODE.GENERIC));
-  });
-
-  startupTimer = setTimeout(() => {
-    if (announced || signalHandled) return;
-    if (pendingOrigin && !tunnelRegistered) {
-      stderr.write(
-        'Timed out waiting for cloudflared tunnel connection to register (Error 1033 risk). Check network/proxy/firewall access to Cloudflare edge.\n',
-      );
-    } else {
-      stderr.write('Timed out waiting for cloudflared quick tunnel URL.\n');
+    const summary = formatDiagnosticsSummary(result.diagnostics);
+    switch (result.code) {
+      case 'SERVER_START_FAILED':
+        stderr.write(`Failed to start local server: ${result.detail ?? ''}\n`);
+        break;
+      case 'TUNNEL_SPAWN_FAILED':
+        stderr.write(`Failed to start cloudflared: ${result.detail ?? ''}\n`);
+        break;
+      case 'ORIGIN_REGISTER_FAILED':
+        stderr.write(`Failed to register tunnel origin: ${result.detail ?? ''}\n`);
+        break;
+      case 'TUNNEL_ERROR':
+        stderr.write('cloudflared tunnel process encountered an error.\n');
+        break;
+      case 'TUNNEL_EXITED':
+        stderr.write(`Tunnel exited unexpectedly (${result.detail ?? 'code=unknown'}).${summary}\n`);
+        break;
+      case 'TUNNEL_EXITED_EARLY':
+        stderr.write(`Tunnel exited before becoming ready (${result.detail ?? 'code=unknown'}).${summary}\n`);
+        break;
+      case 'TIMEOUT_REGISTER':
+        stderr.write(
+          'Timed out waiting for cloudflared tunnel connection to register (Error 1033 risk). Check network/proxy/firewall access to Cloudflare edge.\n',
+        );
+        break;
+      case 'TIMEOUT_URL':
+        stderr.write('Timed out waiting for cloudflared quick tunnel URL.\n');
+        break;
+      default:
+        break;
     }
-    void cleanup().then(() => resolveExit(EXIT_CODE.GENERIC));
-  }, timeoutMs);
-  startupTimer.unref?.();
-
-  try {
-    return await exitPromise;
+    return becameReady ? EXIT_CODE.GENERIC : EXIT_CODE.GENERIC;
   } finally {
-    if (startupTimer) clearTimeout(startupTimer);
     signals.off('SIGINT', onSignal);
     signals.off('SIGTERM', onSignal);
     signals.off('SIGHUP', onSignal);
