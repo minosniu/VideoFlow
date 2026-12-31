@@ -5,6 +5,27 @@ import { pathToFileURL } from 'node:url';
 import type { MainToWorkerMessage, WorkerToMainMessage } from './ipc.js';
 import { validateRepoPath } from './repo-session.js';
 
+// Finder-launched macOS apps have a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin).
+// Append common tool directories (deduplicated) so git-lfs and ffmpeg are found.
+function ensureMacToolPaths(): void {
+  const existing = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const seen = new Set(existing);
+  const extras: string[] = [];
+  if (typeof process.resourcesPath === 'string' && process.resourcesPath) {
+    extras.push(path.join(process.resourcesPath, 'bin'));
+  }
+  extras.push('/opt/homebrew/bin', '/usr/local/bin', '/opt/local/bin');
+  for (const dir of extras) {
+    if (!seen.has(dir) && fs.existsSync(dir)) {
+      existing.push(dir);
+      seen.add(dir);
+    }
+  }
+  process.env.PATH = existing.join(path.delimiter);
+}
+
+ensureMacToolPaths();
+
 interface ServerHandleLike {
   port: number;
   stopAccepting(): Promise<void>;
