@@ -42,7 +42,7 @@ vf --version
 Start VideoFlow for your project (replace `<your-project>` with the path to an existing Git project):
 
 ```sh
-vf serve --repo <your-project>
+vf serve [--repo <your-project>]
 ```
 
 Open the printed URL in your browser, select a snapshot, and preview a video. Preview does not change your working files.
@@ -78,7 +78,7 @@ If HEAD is detached, Save creates a `draft/...` branch; see the [developer guide
 Use the GUI **Release** button, or run:
 
 ```sh
-vf release --repo <your-project> --sha <full-sha> --tag V1 -m "Approved cut"
+vf release [--repo <your-project>] --sha <full-sha> --tag V1 -m "Approved cut"
 ```
 
 `V1` and `V2` are local tags in your project, not VideoFlow software releases. Nothing is pushed.

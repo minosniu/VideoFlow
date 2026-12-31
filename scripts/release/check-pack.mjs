@@ -101,7 +101,22 @@ export function checkPackPaths(rawPaths) {
     }
   }
 
-  for (const required of ['dist/cli.js', 'dist/gui/index.html', 'dist/gui/range.js', ...REQUIRED_FEATURE_FILES]) {
+  for (const required of [
+    'dist/cli.js',
+    'dist/gui/index.html',
+    'dist/gui/range.js',
+    'dist/gui/toast.js',
+    'dist/gui/popover-content.js',
+    'dist/save.js',
+    'dist/save/types.js',
+    'dist/save/errors.js',
+    'dist/save/git-state.js',
+    'dist/save/lfs-verify.js',
+    'dist/save/journal.js',
+    'dist/save/snapshot.js',
+    'dist/save/apply-plan.js',
+    ...REQUIRED_FEATURE_FILES,
+  ]) {
     if (!paths.includes(required)) {
       throw new Error(`Missing required ${required} in npm pack.`);
     }

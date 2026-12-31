@@ -78,6 +78,8 @@ const GUI_JS_ALLOWLIST = new Set([
   'deep-link.js',
   'readonly-view.js',
   'artifact-viewer.js',
+  'toast.js',
+  'popover-content.js',
   'features/grid/index.js',
   'features/grid/grid-state.js',
   'features/grid/grid-player.js',

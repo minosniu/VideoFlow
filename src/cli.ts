@@ -9,6 +9,7 @@ import { applyInit, parseInitArgs, renderHumanReport } from './init/index.js';
 import { normalizeLfsExt, parseLfsThreshold } from './git/lfs-policy.js';
 import { createReleaseTag, normalizeCommitSha } from './git/release.js';
 import { buildReleaseGraph, toMermaidReleaseGraph } from './features/graph/index.js';
+import { resolveImplicitWorktreeRoot, assertRepoValue } from './repo-target.js';
 import { saveCartPlan, saveSnapshot } from './save.js';
 import { validateSaveCommitRequest } from './save-plan.js';
 import { loadAccessToken, MAX_PUBLIC_ORIGINS, parsePublicOrigin } from './service/auth.js';
@@ -30,17 +31,20 @@ const VERSION = readPackageVersion();
 const HELP_TEXT = `VideoFlow v${VERSION}
 
 Usage:
-  vf serve --repo <dir> [--port <n>] [--public-origin <https://host>] [--read-only]
-  vf share --repo <dir> [--port <n>] [--allow-write] [--json]
-  vf doctor --repo <dir> [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--json]
+  vf serve [--repo <dir>] [--port <n>] [--public-origin <https://host>] [--read-only]
+  vf share [--repo <dir>] [--port <n>] [--allow-write] [--json]
+  vf doctor [--repo <dir>] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--json]
   vf init --repo <dir> [--dry-run] [--layout openmontage|minimal] [--branch <name>] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--multica] [--json]
-  vf save --repo <dir> --paths <paths...> [--message <msg>] [--expect-head <sha>] [--expect-ref <ref>] [--strict-lfs] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--json] [--project <id> --budget-cap-millionths <n>]
-  vf save --repo <dir> --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
-  vf releases --repo <dir> [--mermaid|--json]
-  vf release --repo <dir> --sha <sha> --tag <tag> [-m|--message <msg>] [--json]
+  vf init --dry-run [--layout openmontage|minimal] [--branch <name>] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--multica] [--json]
+  vf save [--repo <dir>] --paths <paths...> [--message <msg>] [--expect-head <sha>] [--expect-ref <ref>] [--strict-lfs] [--lfs-threshold <bytes>] [--lfs-ext <ext>]... [--json] [--project <id> --budget-cap-millionths <n>]
+  vf save [--repo <dir>] --plan <file.json> [--message <msg>] [--request-id <uuid>] [--json] [--project <id> --budget-cap-millionths <n>]
+  vf releases [--repo <dir>] [--mermaid|--json]
+  vf release [--repo <dir>] --sha <sha> --tag <tag> [-m|--message <msg>] [--json]
   vf skill path [--json]
   vf --help
   vf --version
+
+When --repo is omitted, it defaults to the current directory, which must be the Git worktree root (doctor accepts any directory).
 `;
 
 function die(message: string, code: number): never {
@@ -54,14 +58,16 @@ function parseServeArgs(args: string[]): {
   publicOrigins: string[];
   readOnly: boolean;
 } {
-  let repo = '';
+  let repo: string | undefined;
   let port = 0;
   let readOnly = false;
   const publicOriginSet = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--repo' && i + 1 < args.length) {
-      repo = args[++i]!;
+      const raw = args[++i]!;
+      assertRepoValue(raw, 'serve');
+      repo = raw;
     } else if (arg === '--port' && i + 1 < args.length) {
       const n = Number(args[++i]);
       if (!Number.isInteger(n) || n < 0 || n > 65535) {
@@ -86,11 +92,12 @@ function parseServeArgs(args: string[]): {
       die(`Unknown flag for serve: ${arg}`, EXIT_CODE.VALIDATION);
     }
   }
-  if (!repo) {
+  if (repo === '') {
     die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
   }
+  const resolvedRepo = repo === undefined ? resolveImplicitWorktreeRoot('serve') : path.resolve(repo);
   return {
-    repo: path.resolve(repo),
+    repo: resolvedRepo,
     port,
     publicOrigins: [...publicOriginSet],
     readOnly,
@@ -112,7 +119,7 @@ function parseSaveArgs(args: string[]): {
   lfsThreshold?: number;
   lfsExtensions?: string[];
 } {
-  let repo = '';
+  let repo: string | undefined;
   let message = 'snapshot';
   let json = false;
   let strictLfs = false;
@@ -149,7 +156,9 @@ function parseSaveArgs(args: string[]): {
         die(err instanceof Error ? err.message : String(err), EXIT_CODE.VALIDATION);
       }
     } else if (arg === '--repo' && i + 1 < args.length) {
-      repo = args[++i]!;
+      const raw = args[++i]!;
+      assertRepoValue(raw, 'save');
+      repo = raw;
     } else if ((arg === '-m' || arg === '--message') && i + 1 < args.length) {
       message = args[++i]!;
     } else if (arg === '--plan' && i + 1 < args.length) {
@@ -192,9 +201,6 @@ function parseSaveArgs(args: string[]): {
     }
   }
 
-  if (!repo) {
-    die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
-  }
   if (planFile && paths.length > 0) {
     die('--plan and --paths are mutually exclusive.', EXIT_CODE.VALIDATION);
   }
@@ -207,8 +213,12 @@ function parseSaveArgs(args: string[]): {
   if (!planFile && paths.length === 0) {
     die('Missing required --paths <paths> or --plan <file>.', EXIT_CODE.VALIDATION);
   }
+  if (repo === '') {
+    die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
+  }
+  const resolvedRepo = repo === undefined ? resolveImplicitWorktreeRoot('save') : path.resolve(repo);
   return {
-    repo: path.resolve(repo),
+    repo: resolvedRepo,
     message,
     paths,
     ...(planFile !== undefined ? { planFile: path.resolve(planFile) } : {}),
@@ -228,13 +238,15 @@ function parseReleasesArgs(args: string[]): {
   repo: string;
   format: 'mermaid' | 'json';
 } {
-  let repo = '';
+  let repo: string | undefined;
   let mermaid = false;
   let json = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === '--repo' && i + 1 < args.length) {
-      repo = args[++i]!;
+      const raw = args[++i]!;
+      assertRepoValue(raw, 'releases');
+      repo = raw;
     } else if (arg === '--mermaid') {
       mermaid = true;
     } else if (arg === '--json') {
@@ -243,13 +255,14 @@ function parseReleasesArgs(args: string[]): {
       die(`Unknown flag for releases: ${arg}`, EXIT_CODE.VALIDATION);
     }
   }
-  if (!repo) {
-    die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
-  }
   if (mermaid && json) {
     die('--mermaid and --json are mutually exclusive.', EXIT_CODE.VALIDATION);
   }
-  return { repo: path.resolve(repo), format: json ? 'json' : 'mermaid' };
+  if (repo === '') {
+    die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
+  }
+  const resolvedRepo = repo === undefined ? resolveImplicitWorktreeRoot('releases') : path.resolve(repo);
+  return { repo: resolvedRepo, format: json ? 'json' : 'mermaid' };
 }
 
 function parseReleaseArgs(args: string[]): {
@@ -259,7 +272,7 @@ function parseReleaseArgs(args: string[]): {
   message?: string;
   json: boolean;
 } {
-  let repo = '';
+  let repo: string | undefined;
   let shaRaw = '';
   let tag = '';
   let message: string | undefined;
@@ -270,7 +283,9 @@ function parseReleaseArgs(args: string[]): {
     if (arg === '--json') {
       json = true;
     } else if (arg === '--repo' && i + 1 < args.length) {
-      repo = args[++i]!;
+      const raw = args[++i]!;
+      assertRepoValue(raw, 'release');
+      repo = raw;
     } else if (arg === '--sha' && i + 1 < args.length) {
       shaRaw = args[++i]!;
     } else if (arg === '--tag' && i + 1 < args.length) {
@@ -282,7 +297,7 @@ function parseReleaseArgs(args: string[]): {
       die(`INVALID_REQUEST: Unknown flag for release: ${arg}`, EXIT_CODE.VALIDATION);
     }
   }
-  if (!repo) {
+  if (repo === '') {
     die('INVALID_REQUEST: Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
   }
   if (!shaRaw) {
@@ -298,8 +313,9 @@ function parseReleaseArgs(args: string[]): {
   if (messageSet && (message ?? '').trim() === '') {
     die('INVALID_REQUEST: Release message must not be empty.', EXIT_CODE.VALIDATION);
   }
+  const resolvedRepo = repo === undefined ? resolveImplicitWorktreeRoot('release') : path.resolve(repo);
   return {
-    repo: path.resolve(repo),
+    repo: resolvedRepo,
     sha,
     tag,
     ...(messageSet ? { message } : {}),
@@ -465,14 +481,16 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'doctor') {
-    let repo = '';
+    let repo: string | undefined;
     let json = false;
     let lfsThreshold: number | undefined;
     const lfsExtSet = new Set<string>();
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!;
       if (arg === '--repo' && i + 1 < rest.length) {
-        repo = rest[++i]!;
+        const raw = rest[++i]!;
+        assertRepoValue(raw, 'doctor');
+        repo = raw;
       } else if (arg === '--json') {
         json = true;
       } else if (arg === '--lfs-threshold' && i + 1 < rest.length) {
@@ -483,11 +501,12 @@ async function main(): Promise<void> {
         die(`Unknown flag for doctor: ${arg}`, EXIT_CODE.VALIDATION);
       }
     }
-    if (!repo) {
+    if (repo === '') {
       die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
     }
+    const resolvedRepo = repo === undefined ? path.resolve('.') : path.resolve(repo);
     const report = runDoctor({
-      repo: path.resolve(repo),
+      repo: resolvedRepo,
       ...(lfsThreshold !== undefined ? { lfsThreshold } : {}),
       ...(lfsExtSet.size > 0 ? { lfsExtensions: [...lfsExtSet] } : {}),
     });
@@ -500,14 +519,16 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'share') {
-    let repo = '';
+    let repo: string | undefined;
     let port = 0;
     let allowWrite = false;
     let json = false;
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i]!;
       if (arg === '--repo' && i + 1 < rest.length) {
-        repo = rest[++i]!;
+        const raw = rest[++i]!;
+        assertRepoValue(raw, 'share');
+        repo = raw;
       } else if (arg === '--port' && i + 1 < rest.length) {
         const n = Number(rest[++i]);
         if (!Number.isInteger(n) || n < 0 || n > 65535) {
@@ -522,10 +543,11 @@ async function main(): Promise<void> {
         die(`Unknown flag for share: ${arg}`, EXIT_CODE.VALIDATION);
       }
     }
-    if (!repo) {
+    if (repo === '') {
       die('Missing required --repo <dir>.', EXIT_CODE.VALIDATION);
     }
-    const code = await runShare({ repo: path.resolve(repo), port, allowWrite, json });
+    const resolvedRepo = repo === undefined ? resolveImplicitWorktreeRoot('share') : path.resolve(repo);
+    const code = await runShare({ repo: resolvedRepo, port, allowWrite, json });
     process.exit(code);
   }
 

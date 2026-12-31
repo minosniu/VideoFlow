@@ -44,7 +44,7 @@ describe('bilingual README and docs integrity', () => {
     const required = [
       'npm i -g videoflow',
       'vf --version',
-      'vf serve --repo <your-project>',
+      'vf serve [--repo <your-project>]',
       'scripts/share-cloudflare.sh --repo <project>',
       '--tag V1',
       'integrations/multica/setup.md',

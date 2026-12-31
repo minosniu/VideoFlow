@@ -31,20 +31,20 @@ export function initReleaseModal(deps) {
 
   function renderPreviewLoading() {
     if (!releasePreviewEl) return;
-    releasePreviewEl.innerHTML = '';
+    releasePreviewEl.replaceChildren();
     releasePreviewEl.append(el('div', { class: 'muted' }, t('release.preview.loading')));
   }
 
   function renderPreviewUnavailable() {
     if (!releasePreviewEl) return;
-    releasePreviewEl.innerHTML = '';
+    releasePreviewEl.replaceChildren();
     releasePreviewEl.append(el('div', { class: 'banner warn' }, t('release.preview.unavailable')));
   }
 
   function renderPreviewData(data) {
     if (!releasePreviewEl) return;
     const s = summarizePreview(data);
-    releasePreviewEl.innerHTML = '';
+    releasePreviewEl.replaceChildren();
     const box = el('div', { class: 'banner' });
     const baseText = s.baseTags.length > 0
       ? t('release.preview.base', { tags: s.baseTags.join(', ') })
@@ -102,7 +102,7 @@ export function initReleaseModal(deps) {
       }
       if (!result.snapshotsOk || !result.releasesOk) {
         if (releaseDialog.open) releaseDialog.close();
-        releaseBannerEl.innerHTML = '';
+        releaseBannerEl.replaceChildren();
         const retryBtn = el('button', { type: 'button', style: 'margin-left:8px;' }, t('release.retryRefresh'));
         retryBtn.addEventListener('click', () => { refreshAfterRelease(tag, sha); });
         const banner = el('div', { class: 'banner warn' }, t('release.refreshFailed', { tag }));
@@ -110,12 +110,12 @@ export function initReleaseModal(deps) {
         releaseBannerEl.append(banner);
         return;
       }
-      releaseBannerEl.innerHTML = '';
+      releaseBannerEl.replaceChildren();
       if (releaseDialog.open) releaseDialog.close();
       showToast(t('release.ok', { tag, sha: sha.slice(0, 7) }), 'ok');
     } catch {
       if (releaseDialog.open) releaseDialog.close();
-      releaseBannerEl.innerHTML = '';
+      releaseBannerEl.replaceChildren();
       const retryBtn = el('button', { type: 'button', style: 'margin-left:8px;' }, t('release.retryRefresh'));
       retryBtn.addEventListener('click', () => { refreshAfterRelease(tag, sha); });
       const banner = el('div', { class: 'banner warn' }, t('release.refreshFailed', { tag }));
