@@ -42,7 +42,7 @@ vf --version
 启动你的视频工程（把 `<your-project>` 替换为已有的 Git 工程路径）：
 
 ```sh
-vf serve --repo <your-project>
+vf serve [--repo <your-project>]
 ```
 
 在浏览器中打开终端打印的地址，选择一个快照并预览视频。预览不会修改工作区文件。
@@ -78,7 +78,7 @@ git lfs fetch origin <full-sha>
 在界面点击 **发布版本**，或运行：
 
 ```sh
-vf release --repo <your-project> --sha <full-sha> --tag V1 -m "Approved cut"
+vf release [--repo <your-project>] --sha <full-sha> --tag V1 -m "Approved cut"
 ```
 
 这里的 `V1`、`V2` 是你视频工程里的本地标签，不是 VideoFlow 软件发布版本，也不会推送到远端。

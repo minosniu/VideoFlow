@@ -1,5 +1,6 @@
 import { EXIT_CODE, VideoFlowError } from '../errors.js';
 import { DEFAULT_LFS_THRESHOLD, normalizeLfsExt, parseLfsThreshold } from '../git/lfs-policy.js';
+import { assertRepoValue } from '../repo-target.js';
 
 export type InitLayout = 'openmontage' | 'minimal';
 
@@ -15,7 +16,7 @@ export interface InitOptions {
 }
 
 export function parseInitArgs(args: string[]): InitOptions {
-  let repo = '';
+  let repo: string | undefined;
   let dryRun = false;
   let layout: InitLayout = 'openmontage';
   let branch: string | undefined;
@@ -33,7 +34,9 @@ export function parseInitArgs(args: string[]): InitOptions {
     } else if (arg === '--json') {
       json = true;
     } else if (arg === '--repo' && i + 1 < args.length) {
-      repo = args[++i]!;
+      const raw = args[++i]!;
+      assertRepoValue(raw, 'init');
+      repo = raw;
     } else if (arg === '--layout' && i + 1 < args.length) {
       const val = args[++i]!;
       if (val !== 'openmontage' && val !== 'minimal') {
@@ -54,8 +57,19 @@ export function parseInitArgs(args: string[]): InitOptions {
     }
   }
 
-  if (!repo) {
+  if (repo === '') {
     throw new VideoFlowError('Missing required --repo <dir>.', EXIT_CODE.VALIDATION, 'MISSING_REPO');
+  }
+  if (repo === undefined) {
+    if (dryRun) {
+      repo = '.';
+    } else {
+      throw new VideoFlowError(
+        'Missing required --repo <dir>. Pass "vf init --repo ." to initialize the current directory, or use --dry-run to inspect it.',
+        EXIT_CODE.VALIDATION,
+        'MISSING_REPO',
+      );
+    }
   }
 
   return {
