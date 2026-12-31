@@ -184,7 +184,9 @@
       shouldShowMainlineHint,
     } from '/gui/features/graph/index.js';
     import { createLangStore, nextLang, t as translate } from '/gui/i18n.js';
+    import { renderPopoverContent as renderPopoverBody } from '/gui/popover-content.js';
     import { createPreviewState, isInHoverBridge, placePopover } from '/gui/preview-state.js';
+    import { createToast } from '/gui/toast.js';
     import {
       commitBatch,
       createGridPlayer as initGridPlayer,
@@ -268,16 +270,7 @@
     let assetSeq = 0;
     let hasInitialLoad = false;
 
-    let toastTimer = null;
-    function showToast(message, kind = 'ok') {
-      const elToast = $('toast');
-      if (!elToast) return;
-      elToast.textContent = message;
-      elToast.className = kind;
-      elToast.style.display = 'block';
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { elToast.style.display = 'none'; }, 3500);
-    }
+    const showToast = createToast($('toast')).show;
 
     let state = {
       workspaceId: '',
@@ -497,70 +490,22 @@
 
     function renderPopoverContent(asset, anchorEl, req) {
       const pop = $('popover');
-      const addBtn = $('pop-grid-add');
-      const sha = state.selectedSha;
-      if (addBtn) {
-        if (asset.kind === 'video') {
-          addBtn.hidden = false;
-          addBtn.disabled = !asset.localAvailable;
-          addBtn.dataset.sha = sha;
-          addBtn.dataset.path = asset.path;
-          addBtn.dataset.oid = asset.oid;
-        } else {
-          addBtn.hidden = true;
-          addBtn.disabled = false;
-          delete addBtn.dataset.sha;
-          delete addBtn.dataset.path;
-          delete addBtn.dataset.oid;
-        }
-      }
-
-      const cmpBtn = $('pop-grid-compare');
-      if (cmpBtn) {
-        const isHead = Boolean(state.headSha && sha === state.headSha);
-        const cmpState = compareButtonState({ isHead, headSha: state.headSha, asset });
-        if (cmpState === 'hidden') {
-          cmpBtn.hidden = true;
-          cmpBtn.disabled = false;
-          cmpBtn.removeAttribute('title');
-          cmpBtn._compareAsset = null;
-        } else {
-          cmpBtn.hidden = false;
-          cmpBtn.disabled = cmpState === 'disabled-missing' || state.compareBlocked;
-          if (cmpState === 'disabled-missing') {
-            cmpBtn.title = t('grid.compareMissing');
-          } else if (state.compareBlocked) {
-            cmpBtn.title = t('grid.compareHeadChanged');
-          } else {
-            cmpBtn.removeAttribute('title');
-          }
-          cmpBtn._compareAsset = asset;
-        }
-      }
-
-      $('pop-title').textContent = asset.path;
-      const body = $('pop-body');
-      stopPopoverMedia();
-      body.replaceChildren();
-
-      if (!asset.localAvailable) {
-        body.append(el('div', { class: 'banner error' }, t('preview.missingObject')));
-      } else if (asset.kind === 'other') {
-        body.append(el('div', { class: 'banner' }, t('preview.unsupported')));
-      } else if (!preview.isCurrent(req.token)) {
-        return;
-      } else {
-        const src = api.mediaUrl(sha, asset.path, asset.oid);
-        if (asset.kind === 'image') {
-          body.append(el('img', { src, alt: asset.path }));
-        } else if (asset.kind === 'video') {
-          const v = el('video', { src, controls: '', preload: 'metadata' });
-          body.append(v);
-        } else if (asset.kind === 'audio') {
-          const a = el('audio', { src, controls: '', preload: 'metadata' });
-          body.append(a);
-        }
-      }
+      const rendered = renderPopoverBody({
+        titleEl: $('pop-title'),
+        bodyEl: $('pop-body'),
+        addBtn: $('pop-grid-add'),
+        cmpBtn: $('pop-grid-compare'),
+        asset,
+        sha: state.selectedSha,
+        headSha: state.headSha,
+        compareBlocked: state.compareBlocked,
+        isCurrent: () => preview.isCurrent(req.token),
+        mediaUrl: (sha, p, oid) => api.mediaUrl(sha, p, oid),
+        t,
+        compareButtonState,
+        stopMedia: stopPopoverMedia,
+      });
+      if (!rendered) return;
 
       pop.classList.toggle('pinned', preview.isPinned());
       pop.style.display = 'block';

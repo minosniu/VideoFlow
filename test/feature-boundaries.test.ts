@@ -532,4 +532,14 @@ describe('v0.5.35 source boundaries', () => {
     );
     assert.deepEqual(scanSource('src/git/exec.ts', "import { execFileSync } from 'node:child_process';"), []);
   });
+
+  it('src/save/ modules do not import save.js and src/save/index.ts does not exist', () => {
+    const saveDir = path.join(ROOT, 'src', 'save');
+    assert.equal(fs.existsSync(path.join(saveDir, 'index.ts')), false);
+    for (const file of fs.readdirSync(saveDir)) {
+      if (!file.endsWith('.ts')) continue;
+      const content = fs.readFileSync(path.join(saveDir, file), 'utf8');
+      assert.equal(content.includes('../save.js'), false, `src/save/${file} must not import ../save.js`);
+    }
+  });
 });
