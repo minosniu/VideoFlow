@@ -89,4 +89,21 @@ describe('v0.5.34 T1: grid sync', () => {
     assert.equal(shouldHandleGridKey({ key: '.' }, { tagName: 'INPUT' }), false);
     assert.equal(shouldHandleGridKey({ key: '.' }, { dialogOpen: true }), false);
   });
+
+  it('ignores clock timeupdate while scrubbing and resumes after scrub ends', () => {
+    const longV = fakeVideo(10, 2);
+    const cells = [{ key: 'long', status: 'paused', userPaused: false, video: longV }];
+    const sync = createGridSync({ getCells: () => cells, isLive: () => true, render: () => {} });
+    sync.recompute();
+    sync.setScrubbing(true);
+    sync.setTime(5);
+    assert.equal(sync.getState().currentTime, 5);
+    longV.currentTime = 2;
+    sync.onTimeUpdate(cells[0]);
+    assert.equal(sync.getState().currentTime, 5);
+    sync.setScrubbing(false);
+    longV.currentTime = 6;
+    sync.onTimeUpdate(cells[0]);
+    assert.equal(sync.getState().currentTime, 6);
+  });
 });

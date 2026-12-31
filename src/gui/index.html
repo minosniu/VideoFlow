@@ -188,6 +188,7 @@
     import {
       commitBatch,
       createGridPlayer as initGridPlayer,
+      shouldHandleGridKey,
       createGridState,
       createPlayerTable,
       gridKey,
@@ -345,6 +346,7 @@
       removeGridCell,
       clearGrid,
       playGridCell,
+      sync: gridSync,
       createGridPlayer,
       mountGridBatch,
     } = initGridPlayer({
@@ -809,25 +811,54 @@
         updateGridToolbar();
       }
     });
+    const gridTimelineEl = $('grid-timeline');
+    if (gridTimelineEl) {
+      gridTimelineEl.addEventListener('pointerdown', () => gridSync.setScrubbing(true));
+      gridTimelineEl.addEventListener('mousedown', () => gridSync.setScrubbing(true));
+      gridTimelineEl.addEventListener('input', (e) => {
+        gridSync.setScrubbing(true);
+        gridSync.setTime(Number(e.target.value));
+      });
+      gridTimelineEl.addEventListener('change', (e) => {
+        gridSync.setTime(Number(e.target.value));
+        gridSync.setScrubbing(false);
+      });
+      gridTimelineEl.addEventListener('pointerup', () => gridSync.setScrubbing(false));
+      gridTimelineEl.addEventListener('mouseup', () => gridSync.setScrubbing(false));
+    }
+    const gridSpeedEl = $('grid-speed');
+    if (gridSpeedEl) {
+      gridSpeedEl.addEventListener('change', (e) => {
+        gridSync.setSpeed(Number(e.target.value));
+      });
+    }
+    const gridStepPrevEl = $('grid-step-prev');
+    if (gridStepPrevEl) {
+      gridStepPrevEl.addEventListener('click', () => gridSync.step(-1));
+    }
+    const gridStepNextEl = $('grid-step-next');
+    if (gridStepNextEl) {
+      gridStepNextEl.addEventListener('click', () => gridSync.step(1));
+    }
     $('grid-toggle').addEventListener('click', () => {
       const cells = players.values();
       const actionKey = toggleLabelKey(cells);
       if (actionKey === 'grid.pauseAll') {
-        for (const cell of cells) {
-          cell.userPaused = true;
-          try { cell.video.pause(); } catch {}
-        }
+        gridSync.pauseAll();
       } else {
-        for (const cell of cells) {
-          if (cell.status === 'error') continue;
-          cell.userPaused = false;
-          playGridCell(cell);
-        }
+        gridSync.playAll(playGridCell);
       }
       updateGridToolbar();
     });
     $('grid-close').addEventListener('click', () => clearGrid());
     document.addEventListener('keydown', (e) => {
+      if (shouldHandleGridKey(e, {
+        dialogOpen: Boolean(($('artifact-dialog') && $('artifact-dialog').open) || ($('release-dialog') && $('release-dialog').open)),
+      }) && !$('grid-panel').hidden) {
+        e.preventDefault();
+        gridSync.step(e.key === '.' ? 1 : -1);
+        return;
+      }
       if (e.key === 'Escape') {
         const artifactDlg = $('artifact-dialog');
         if (artifactDlg && artifactDlg.open) {
