@@ -103,6 +103,9 @@ jobs:
             echo "Partial signing/notarization secrets detected; all 5 are required." >&2
             exit 1
           fi
+          if [ "$ANY_SET" -eq 0 ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          fi
           npm run build && npm run pack:mac
 
       - name: Verify built app bundle
