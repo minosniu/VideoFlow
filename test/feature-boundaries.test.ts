@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { scanSource, scanTree } from './source-scan.js';
 import { pathToFileURL } from 'node:url';
 
 const ROOT = process.cwd();
@@ -466,5 +467,69 @@ describe('v0.5.29 feature boundaries (grid, cart, compare, graph)', () => {
       fs.rmSync(tmpDist, { recursive: true, force: true });
       fs.rmSync(tmpRepo, { recursive: true, force: true });
     }
+  });
+});
+
+describe('v0.5.35 source boundaries', () => {
+  it('real src/ tree passes all v0.5.35 source rules', () => {
+    const violations = scanTree(ROOT);
+    assert.deepEqual(
+      violations,
+      [],
+      `Source violations:\n${violations.map((v) => `${v.rule} ${v.file}:${v.line}`).join('\n')}`,
+    );
+  });
+
+  it('scanner catches violations and ignores safe patterns', () => {
+    // no-eval
+    assert.deepEqual(scanSource('src/a.ts', 'eval("1")'), [{ rule: 'no-eval', file: 'src/a.ts', line: 1 }]);
+    assert.deepEqual(scanSource('src/a.ts', 'new Function("return 1")'), [{ rule: 'no-eval', file: 'src/a.ts', line: 1 }]);
+    assert.deepEqual(scanSource('src/a.ts', '// eval("1")\nconst s = "new Function()";'), []);
+
+    // no-inner-html
+    assert.deepEqual(scanSource('src/gui/x.js', 'el.innerHTML = "";'), [{ rule: 'no-inner-html', file: 'src/gui/x.js', line: 1 }]);
+    assert.deepEqual(scanSource('src/gui/x.js', "el['innerHTML'] = '';"), [{ rule: 'no-inner-html', file: 'src/gui/x.js', line: 1 }]);
+    assert.deepEqual(scanSource('src/features/a/x.test.ts', 'el.innerHTML = "a";'), [{ rule: 'no-inner-html', file: 'src/features/a/x.test.ts', line: 1 }]);
+    assert.deepEqual(scanSource('src/gui/x.js', 'el.replaceChildren();'), []);
+
+    // fetch-outside-api-client
+    assert.deepEqual(scanSource('src/gui/x.js', 'fetch(\n  "/api"\n);'), [{ rule: 'fetch-outside-api-client', file: 'src/gui/x.js', line: 1 }]);
+    assert.deepEqual(scanSource('src/features/x/api-client.js', 'fetch("/api");'), [{ rule: 'fetch-outside-api-client', file: 'src/features/x/api-client.js', line: 1 }]);
+    assert.deepEqual(scanSource('src/gui/api-client.js', 'fetch("/api");'), []);
+    assert.deepEqual(scanSource('src/features/x/a.test.ts', 'fetch("/api");'), []);
+    assert.deepEqual(scanSource('src/gui/x.js', 'prefetch("/api"); // fetch("x")\nconst s = "fetch(1)";'), []);
+
+    // HTML executable vs non-executable scripts
+    assert.deepEqual(
+      scanSource('src/gui/p.html', '<script>\nfetch("/a");\n</script>'),
+      [{ rule: 'fetch-outside-api-client', file: 'src/gui/p.html', line: 2 }],
+    );
+    assert.deepEqual(
+      scanSource('src/gui/p.html', '<script type="module">\nfetch("/a");\n</script>'),
+      [{ rule: 'fetch-outside-api-client', file: 'src/gui/p.html', line: 2 }],
+    );
+    assert.deepEqual(
+      scanSource('src/gui/p.html', '<script type="application/json">{"x":"fetch("}</script>'),
+      [],
+    );
+
+    // child-process-outside-allowlist
+    assert.deepEqual(
+      scanSource('src/gui/sub/exec.ts', "import { spawn } from 'child_process';"),
+      [{ rule: 'child-process-outside-allowlist', file: 'src/gui/sub/exec.ts', line: 1 }],
+    );
+    assert.deepEqual(
+      scanSource('src/a.ts', "export * from 'node:child_process';"),
+      [{ rule: 'child-process-outside-allowlist', file: 'src/a.ts', line: 1 }],
+    );
+    assert.deepEqual(
+      scanSource('src/a.ts', "await import('child_process');"),
+      [{ rule: 'child-process-outside-allowlist', file: 'src/a.ts', line: 1 }],
+    );
+    assert.deepEqual(
+      scanSource('src/a.ts', "require('node:child_process');"),
+      [{ rule: 'child-process-outside-allowlist', file: 'src/a.ts', line: 1 }],
+    );
+    assert.deepEqual(scanSource('src/git/exec.ts', "import { execFileSync } from 'node:child_process';"), []);
   });
 });
