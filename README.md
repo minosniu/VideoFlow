@@ -1,138 +1,155 @@
 # VideoFlow
 
-English | [简体中文](https://github.com/minosniu/VideoFlow/blob/main/README-zh-CN.md)
+English | [简体中文](README-zh-CN.md)
 
-VideoFlow is a local snapshot browser for video projects that use Git and Git LFS. You can inspect earlier cuts, preview media in the browser, compare clips side by side, copy selected assets into the current workspace, and tag approved cuts without pushing anything to a remote server.
+**Visual version history for video projects — without cloud lock-in or `final_v3_really_final.mp4`.**
 
-## Quick start
+VideoFlow sits on top of a local Git + Git LFS repository and gives you a browser UI to browse past cuts, compare clips side by side, pull a single shot or voiceover from an earlier version, and tag approved cuts — all on your own machine.
 
-Requirements:
+---
+
+## Why VideoFlow?
+
+If you iterate on videos — whether in an NLE, with code/AI pipelines, or in a small team — you quickly hit the same walls:
+
+- **Version chaos:** Copies of folders and files named `cut_v2_new_vo_final2.mp4` make it hard to remember what changed and which version was approved.
+- **All-or-nothing rollbacks:** You want *just* the voiceover from Tuesday's cut or *one* B-roll clip from `V1`, while keeping everything else from today.
+- **Hard to compare:** Flipping between Finder/Explorer windows to spot differences between two renders is slow.
+- **Git is great for history, terrible for video:** Git + Git LFS can store every snapshot cleanly, but you can't watch videos, compare takes, or cherry-pick media files comfortably in a terminal.
+
+VideoFlow bridges that gap: **Git + Git LFS handles the versioned storage, and VideoFlow gives you (and optionally your AI assistant) a visual workspace to inspect, compare, and remix cuts safely.**
+
+---
+
+## What VideoFlow Is — and Is Not
+
+| VideoFlow **IS** | VideoFlow **IS NOT** |
+| --- | --- |
+| A **local snapshot browser** for video projects backed by Git + Git LFS | **Not a video editor (NLE)** — keep editing in Premiere, DaVinci, CapCut, or your code/AI pipeline |
+| A **visual asset picker** to compare takes side by side and pull specific files from earlier cuts | **Not a cloud service or DAM** — your footage stays on your disk; nothing is pushed or uploaded automatically |
+| A **safe workflow layer** with preview-before-write, local release tags (`V1`, `V2`), and optional AI-assistant guardrails | **Not a frame-accurate review player** — multi-clip grid playback is for quick visual comparison, not frame-locked sync |
+
+---
+
+## Getting Started
+
+### Prerequisites
+
 - **Git ≥ 2.40**
 - **Git LFS**
-- **Node.js ≥ 22.13.0** (needed only for npm installs; the installer provides its own Node runtime)
+- **Node.js ≥ 22.13.0** (only required if installing via `npm`; the one-line installer bundles its own Node runtime)
 
-Install `vf` with the one-line installer.
+### 1. Install `vf`
 
-macOS / Linux:
+**macOS / Linux:**
 
 ```sh
 curl -fsSL https://github.com/minosniu/VideoFlow/releases/latest/download/install.sh | sh
 vf --version
 ```
 
-Windows (PowerShell):
+**Windows (PowerShell):**
 
 ```powershell
 irm https://github.com/minosniu/VideoFlow/releases/latest/download/install.ps1 | iex
 vf --version
 ```
 
-Options:
-- Pin a version (**Template**): pass `--version <version>` (or set `VF_VERSION=<version>`).
-- Skip modifying your shell profile: pass `--no-modify-path` (Windows: `-NoModifyPath`).
-- Uninstall: pass `--uninstall` (Windows: `-Uninstall`).
-
-Alternatively, install from npm:
+**Or via npm:**
 
 ```sh
 npm i -g videoflow
 vf --version
 ```
 
-Start VideoFlow for your project (replace `<your-project>` with the path to an existing Git project):
+<details>
+<summary>Installer options (pin version, PATH, uninstall)</summary>
+
+- Pin a version: `--version <version>` (or `VF_VERSION=<version>`)
+- Skip modifying shell profile: `--no-modify-path` (Windows: `-NoModifyPath`)
+- Uninstall: `--uninstall` (Windows: `-Uninstall`)
+
+</details>
+
+### 2. Initialize a video project (skip if already using Git + Git LFS)
+
+Preview the suggested folder layout, `.gitattributes`, and `.gitignore` rules before changing anything:
 
 ```sh
-vf serve [--repo <your-project>]
+vf init --repo <your-project> --dry-run
+vf init --repo <your-project>
 ```
 
-Open the printed URL in your browser, select a snapshot, and preview a video. Preview does not change your working files.
+`vf init` runs `git init` and `git lfs install --local` only when needed. It never commits or rewrites history — review with `git status` and make your first commit when ready.
 
-## Editor tasks
-
-### Browse earlier cuts
-
-Use the commit graph on the left to move through project history. Use the **Releases Only / All Commits** filter to focus on tagged cuts or view every commit. Double-click a commit or tag pill to check it out.
-
-If an asset shows **Missing locally**, fetch the object in your project and refresh:
+### 3. Launch VideoFlow
 
 ```sh
-git lfs fetch origin <full-sha>
+vf serve --repo <your-project>
 ```
 
-If no remote has the object, it cannot be previewed, applied, or saved.
+Open the printed local URL in your browser. Click any commit in the history graph to preview media — **browsing and previewing never modify your working files.**
 
-### Compare and play side by side
+---
 
-Click **Compare** to place the earlier and current versions in the Grid. Use **Add to grid** to add more clips (up to 4 videos at once). Use **Play all** and **Pause all** to control them together. Playback is not frame-synchronized.
+## Everyday Workflows
 
-### Copy a shot from an earlier cut
+### Browse & compare cuts side by side
+- Use the **commit graph** on the left to move through history, and toggle **Releases Only / All Commits** to focus on approved milestones. Double-click a commit or tag to check it out.
+- Click **Compare** to place the selected cut next to your current workspace, or **Add to grid** to view up to 4 clips at once with **Play all / Pause all**.
+- If a file shows **Missing locally**, fetch it from your Git LFS remote and refresh:
+  ```sh
+  git lfs fetch origin <full-sha>
+  ```
 
-Select an asset and add it to the cart. Choose **Replace current** to replace the file at the same path, or **Save copy** to add a copy.
+### Pull a shot or voiceover from an earlier cut
+1. Select an asset from any past snapshot and add it to the **cart**.
+2. Choose **Replace current** (overwrite the same path) or **Save copy** (add alongside it).
+3. Click **Apply** to copy new additions into your workspace, or **Save (n)** to apply replacements/removals and record a new snapshot.
 
-Click **Apply** to write only the selected additions to the workspace (**Apply** is disabled when a replace or drop is selected). Use **Save (n)** for replacements, removals, and creating a new snapshot.
-
-If HEAD is detached, Save creates a `draft/...` branch; see the [developer guide](https://github.com/minosniu/VideoFlow/blob/main/docs/developer.md) for details.
+*(If HEAD is detached, Save automatically creates a `draft/...` branch; see the [Developer guide](docs/developer.md).)*
 
 ### Tag an approved cut
-
-Use the GUI **Release** button, or run:
+Click **Release** in the UI, or run:
 
 ```sh
-vf release [--repo <your-project>] --sha <full-sha> --tag V1 -m "Approved cut"
+vf release --repo <your-project> --sha <full-sha> --tag V1 -m "Approved cut"
 ```
 
-`V1` and `V2` are local tags in your project, not VideoFlow software releases. Nothing is pushed.
+Tags like `V1` and `V2` are local Git tags in your video project — nothing is pushed to a remote.
 
-### Share a cut for remote review
-
-You need `cloudflared` and a VideoFlow source checkout:
+### Share a read-only cut for remote review
+Requires [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) and a VideoFlow source checkout:
 
 ```sh
 git clone https://github.com/minosniu/VideoFlow.git
-scripts/share-cloudflare.sh --repo <project>
+scripts/share-cloudflare.sh --repo <your-project>
 ```
 
-Run `scripts/share-cloudflare.sh` from the VideoFlow checkout. It is read-only by default; keep that default for review. Send the URL and the access token through separate channels. Press `Ctrl+C` to stop sharing. See the [remote sharing guide (Chinese)](https://github.com/minosniu/VideoFlow/blob/main/docs/guides/remote-sharing-cloudflare.md).
+Sharing is **read-only by default**. Send the URL and access token through separate channels, and press `Ctrl+C` to stop. See the [Remote sharing guide (Chinese)](docs/guides/remote-sharing-cloudflare.md).
 
-### Ask an AI assistant
+### Work with an AI assistant (optional Skill)
+You can ask an AI assistant things like:
+> *"Restore the voiceover from the V1 cut and keep everything else."*
 
-Example request:
+The assistant can browse and preview freely, and must show a plan and get your confirmation before running Apply, Save, checkout, or Release.
 
-> Restore the voiceover from the V1 cut and keep everything else.
-
-The assistant can browse and preview without asking. Before Apply, Save, checkout, or Release, it must show the plan and get your confirmation.
-
-## Install the optional Skill
-
-The Skill supplies instructions only; it does not install `vf`. It requires `npx`.
+Install the `videoflow` skill (requires `npx`; does not install `vf` itself):
 
 ```sh
 npx skills add minosniu/VideoFlow
 ```
 
-Select `videoflow` and the target assistant. To confirm installation, start a new assistant session and check that `videoflow` appears in its skill list. Running `vf skill path` does not prove the assistant installed the Skill.
+Start a new assistant session and confirm `videoflow` appears in its skill list. For Multica, see [Multica setup](skills/videoflow/integrations/multica/setup.md).
 
-For Multica, see [Multica setup](skills/videoflow/integrations/multica/setup.md).
+---
 
-## More information
+## More Information
 
-- [Developer guide](https://github.com/minosniu/VideoFlow/blob/main/docs/developer.md)
-- [Changelog](https://github.com/minosniu/VideoFlow/blob/main/CHANGELOG.md)
-- [Remote sharing guide (Chinese)](https://github.com/minosniu/VideoFlow/blob/main/docs/guides/remote-sharing-cloudflare.md)
+- [Developer guide](docs/developer.md) — architecture, CLI flags (including `vf init` and `vf save --strict-lfs`), and detached-HEAD behavior
+- [Changelog](CHANGELOG.md)
+- [Remote sharing guide (Chinese)](docs/guides/remote-sharing-cloudflare.md)
 
 ## Attribution
 
 This project is developed with [Multica](https://github.com/multica-ai/multica).
-
-## Initializing a project (`vf init`) and strict LFS Save
-
-Preview layout, `.gitattributes`, and `.gitignore` changes before modifying a project:
-
-```bash
-vf init --repo <dir> --dry-run
-vf init --repo <dir>
-```
-
-Options: `--layout openmontage|minimal`, `--branch <name>` (new repositories only), `--lfs-threshold <bytes>` (default `262144`), repeatable `--lfs-ext <ext>`, `--multica`, and `--json`. `vf init` only runs `git init` and `git lfs install --local` when needed; it never runs `git add`, commits, or migrates history. After applying, review and stage moved files and rules together (for example, `git status`). You can also use the `videoflow` skill to guide repository initialization ("初始化仓库/建库") via [`skills/videoflow/references/repo-init.md`](skills/videoflow/references/repo-init.md).
-
-`vf save --paths` accepts `--strict-lfs`, `--lfs-threshold <bytes>`, and repeatable `--lfs-ext <ext>`. By default, uncovered LFS candidates emit `UNTRACKED_LFS_BINARY` warnings to stderr; with `--strict-lfs`, Save exits with code `28` before committing.
