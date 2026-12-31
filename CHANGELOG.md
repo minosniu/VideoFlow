@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0-rc.1
+
+- **Reusable share session (T1)**: Extracted `startShareSession(opts, deps): ShareSession` from `runShare()` in `src/service/share.ts` with redacted diagnostics, idempotent concurrent `stop()`, cancellation before ready, and `test/v060-share-session.test.ts` + `test/fixtures/fake-cloudflared.sh`.
+- **Version bump plumbing (T0)**: Extended `scripts/release/bump-version.mjs`, `test/version.test.ts`, and `test/bump-version.test.ts` to cover `desktop/package.json` and `desktop/package-lock.json` alongside root `package.json`, `package-lock.json`, and `src/gui/index.html`. Fixed baseline README token and link checks in `README.md` and `README-zh-CN.md`.
+- **macOS arm64 Electron desktop app (T2–T5)**: Added `desktop/` with exact-pinned `electron` and `electron-builder`, `stage-core.mjs`, `fetch-cloudflared.mjs` (SHA-256 verified before extraction), `verify-app.mjs`, `utilityProcess` worker (`worker.ts`), isolated launcher preload & IPC sender validation (`ipc.ts`, `preload.ts`, `main.ts`, `ui/launcher.html`), repo path validation & state machine (`repo-session.ts`), share manager & tray (`share-manager.ts`, `tray.ts`), atomic `vf` CLI launcher installer (`cli-installer.ts`), and unit tests (`desktop/test/v060-desktop.test.ts`).
+- **CI & release workflows (T6)**: Added `desktop` CI job on `macos-14` in `.github/workflows/ci.yml` and split `.github/workflows/release.yml` into `build-core`, `release-desktop-macos`, and `publish` (with desktop version/tag verification and single `SHA256SUMS` generation).
+- **Compatibility**: `min_vf_version` remains `"0.5.32"`. No runtime dependencies added to root `package.json`.
+
 ## 0.5.35
 
 - **Repository selection (T1)**: Added `src/repo-target.ts` (`assertRepoValue`, `resolveImplicitWorktreeRoot`). Omitting `--repo` defaults to the current directory, requiring a Git worktree root for `serve`, `share`, `save`, `releases`, and `release` (`doctor` accepts any directory; `init` defaults to `.` only with `--dry-run`). Dash-prefixed `--repo` values fail with `INVALID_REPO` and suggest `--repo ./-name`. Updated CLI `--help`, `README.md`, and `README-zh-CN.md`; added `test/v0535-repo-target.test.ts`.

@@ -1,0 +1,7 @@
+{
+  "version": "2025.2.1",
+  "url": "https://github.com/cloudflare/cloudflared/releases/download/2025.2.1/cloudflared-darwin-arm64.tgz",
+  "asset": "cloudflared-darwin-arm64.tgz",
+  "sha256": "REPLACE_WITH_VERIFIED_SHA256",
+  "license": "Apache-2.0"
+}
