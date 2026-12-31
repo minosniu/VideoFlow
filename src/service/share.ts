@@ -242,17 +242,18 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
     return EXIT_CODE.GENERIC;
   }
 
-  let originFound = false;
+  let pendingOrigin: string | null = null;
+  let tunnelRegistered = false;
+  let announced = false;
   let startupTimer: NodeJS.Timeout | undefined;
 
   const stdoutScanner = { stopScanning: () => {} };
   const stderrScanner = { stopScanning: () => {} };
 
-  const handleCandidateLine = (line: string) => {
-    if (originFound || signalHandled) return;
-    const origin = parseQuickTunnelOrigin(line);
-    if (!origin) return;
-    originFound = true;
+  const finalizeReady = () => {
+    if (announced || signalHandled || !pendingOrigin || !tunnelRegistered) return;
+    announced = true;
+    const origin = pendingOrigin;
     if (startupTimer) clearTimeout(startupTimer);
     stdoutScanner.stopScanning();
     stderrScanner.stopScanning();
@@ -276,6 +277,22 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
       stdout.write(`${origin}\n`);
     }
     stderr.write(`Access token (send URL and token via separate channels): ${accessToken}\n`);
+  };
+
+  const handleCandidateLine = (line: string) => {
+    if (announced || signalHandled) return;
+    if (!pendingOrigin) {
+      const origin = parseQuickTunnelOrigin(line);
+      if (origin) {
+        pendingOrigin = origin;
+      }
+    }
+    if (!tunnelRegistered && /registered tunnel connection/i.test(line)) {
+      tunnelRegistered = true;
+    }
+    if (pendingOrigin && tunnelRegistered) {
+      finalizeReady();
+    }
   };
 
   try {
@@ -316,8 +333,14 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
   });
 
   startupTimer = setTimeout(() => {
-    if (originFound || signalHandled) return;
-    stderr.write('Timed out waiting for cloudflared quick tunnel URL.\n');
+    if (announced || signalHandled) return;
+    if (pendingOrigin && !tunnelRegistered) {
+      stderr.write(
+        'Timed out waiting for cloudflared tunnel connection to register (Error 1033 risk). Check network/proxy/firewall access to Cloudflare edge.\n',
+      );
+    } else {
+      stderr.write('Timed out waiting for cloudflared quick tunnel URL.\n');
+    }
     void cleanup().then(() => resolveExit(EXIT_CODE.GENERIC));
   }, timeoutMs);
   startupTimer.unref?.();
