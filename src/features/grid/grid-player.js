@@ -25,12 +25,18 @@ export function createGridPlayer({
     const timeline = getElementById('grid-timeline');
     const timeOut = getElementById('grid-time');
     const speedSel = getElementById('grid-speed');
+    const stepPrev = getElementById('grid-step-prev');
+    const stepNext = getElementById('grid-step-next');
+    const disabled = !(state.maxDuration > 0);
     if (timeline) {
-      timeline.max = String(state.maxDuration > 0 ? state.maxDuration : 0);
+      timeline.max = String(disabled ? 0 : state.maxDuration);
+      timeline.disabled = disabled;
       if (!state.scrubbing) {
         timeline.value = String(state.currentTime);
       }
     }
+    if (stepPrev) stepPrev.disabled = disabled;
+    if (stepNext) stepNext.disabled = disabled;
     if (timeOut) {
       timeOut.textContent = `${state.currentTime.toFixed(2)}s`;
     }
@@ -234,6 +240,7 @@ export function createGridPlayer({
     const onMetadata = () => {
       if (!players.isLive(key, cell)) return;
       sync.applySpeedToCell(cell);
+      sync.applyTimeToCell(cell);
       sync.recompute();
     };
     const onDurationChange = () => {

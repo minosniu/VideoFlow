@@ -106,4 +106,21 @@ describe('v0.5.34 T1: grid sync', () => {
     sync.onTimeUpdate(cells[0]);
     assert.equal(sync.getState().currentTime, 6);
   });
+
+  it('applies current time clamped to duration for a newly ready cell', () => {
+    const longV = fakeVideo(10, 0);
+    const shortNewV = fakeVideo(3, 0);
+    const longNewV = fakeVideo(8, 0);
+    const cells = [
+      { key: 'long', status: 'paused', userPaused: false, video: longV },
+    ];
+    const sync = createGridSync({ getCells: () => cells, isLive: () => true, render: () => {} });
+    sync.recompute();
+    sync.setTime(5);
+
+    sync.applyTimeToCell({ key: 'shortNew', status: 'paused', video: shortNewV });
+    sync.applyTimeToCell({ key: 'longNew', status: 'paused', video: longNewV });
+    assert.equal(shortNewV.currentTime, 3);
+    assert.equal(longNewV.currentTime, 5);
+  });
 });

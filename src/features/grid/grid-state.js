@@ -270,6 +270,11 @@ export function createGridSync({ getCells, isLive = () => true, render = () => {
     cell.video.playbackRate = speed;
   }
 
+  function applyTimeToCell(cell) {
+    if (!cell || !cell.video || cell.status === 'error') return;
+    cell.video.currentTime = seekTargetFor(currentTime, cell.video.duration);
+  }
+
   function recompute() {
     const live = Array.from(getCells() || []).filter((c) => c && isLive(c.key, c));
     const clock = selectClock(live);
@@ -357,6 +362,7 @@ export function createGridSync({ getCells, isLive = () => true, render = () => {
   return {
     getState: () => ({ clockKey, maxDuration, currentTime, speed, scrubbing }),
     applySpeedToCell,
+    applyTimeToCell,
     recompute,
     setTime,
     setSpeed,

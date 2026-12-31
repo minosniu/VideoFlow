@@ -854,7 +854,7 @@
     document.addEventListener('keydown', (e) => {
       if (shouldHandleGridKey(e, {
         dialogOpen: Boolean(($('artifact-dialog') && $('artifact-dialog').open) || ($('release-dialog') && $('release-dialog').open)),
-      }) && !$('grid-panel').hidden) {
+      }) && !$('grid-panel').hidden && gridSync.getState().maxDuration > 0) {
         e.preventDefault();
         gridSync.step(e.key === '.' ? 1 : -1);
         return;
