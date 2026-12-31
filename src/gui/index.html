@@ -270,8 +270,6 @@
     let assetSeq = 0;
     let hasInitialLoad = false;
 
-    const showToast = createToast($('toast')).show;
-
     let state = {
       workspaceId: '',
       repo: '',
@@ -329,6 +327,7 @@
     });
 
     const $ = (id) => document.getElementById(id);
+    const showToast = createToast($('toast')).show;
 
     const {
       playerReleaseOps,
