@@ -63,8 +63,8 @@ describe('v0.5.34 T3: vf share', () => {
       stderr: fakeStderr,
       exitCode: null as number | null,
       kill() {
-        this.exitCode = 0;
-        this.emit('exit', 0, null);
+        fakeChild.exitCode = 0;
+        fakeChild.emit('exit', 0, null);
         return true;
       },
     });
