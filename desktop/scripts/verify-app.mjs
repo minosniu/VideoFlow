@@ -74,12 +74,20 @@ function main() {
     );
   }
 
-  // Verify Electron fuse RunAsNode is enabled in the built binary (required by vf CLI launcher).
+  // Verify Electron fuse RunAsNode is enabled in the built framework binary (required by vf CLI launcher).
   const fuseSentinel = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX');
-  const binBuf = fs.readFileSync(exePath);
+  const frameworkPath = path.join(
+    appPath,
+    'Contents',
+    'Frameworks',
+    'Electron Framework.framework',
+    'Electron Framework',
+  );
+  const fuseTargetPath = fs.existsSync(frameworkPath) ? frameworkPath : exePath;
+  const binBuf = fs.readFileSync(fuseTargetPath);
   const sentinelIdx = binBuf.indexOf(fuseSentinel);
   if (sentinelIdx === -1) {
-    throw new Error('Could not locate Electron fuse wire sentinel in VideoFlow binary.');
+    throw new Error(`Could not locate Electron fuse wire sentinel in ${fuseTargetPath}.`);
   }
   const fuseVersion = binBuf[sentinelIdx + fuseSentinel.length];
   const fuseCount = binBuf[sentinelIdx + fuseSentinel.length + 1];
