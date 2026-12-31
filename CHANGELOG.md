@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.35
+
+- **Repository selection (T1)**: Added `src/repo-target.ts` (`assertRepoValue`, `resolveImplicitWorktreeRoot`). Omitting `--repo` defaults to the current directory, requiring a Git worktree root for `serve`, `share`, `save`, `releases`, and `release` (`doctor` accepts any directory; `init` defaults to `.` only with `--dry-run`). Dash-prefixed `--repo` values fail with `INVALID_REPO` and suggest `--repo ./-name`. Updated CLI `--help`, `README.md`, and `README-zh-CN.md`; added `test/v0535-repo-target.test.ts`.
+- **DOM clearing cleanup (T2a)**: Replaced all 30 `.innerHTML = ''` sites in `src/gui/index.html` and `src/gui/release-modal.js` with `.replaceChildren()`, preserving `stopPopoverMedia()` ordering before the popover clear.
+- **Source boundary scanner (T2b)**: Added `test/source-scan.ts` (TypeScript AST scanner) and `v0.5.35 source boundaries` in `test/feature-boundaries.test.ts` enforcing `no-eval`, `no-inner-html`, `fetch-outside-api-client`, and `child-process-outside-allowlist` rules.
+- **Save & GUI module split (T3)**: Split `src/save.ts` into 7 modules under `src/save/` (`types`, `errors`, `git-state`, `lfs-verify`, `journal`, `snapshot`, `apply-plan`) with `src/save.ts` as the pure re-export barrel. Extracted `src/gui/toast.js` and `src/gui/popover-content.js` (fixing `showToast` initialization order after `$`), added them to `GUI_JS_ALLOWLIST` and `scripts/release/check-pack.mjs`, and added `test/v0535-gui-modules.test.ts`.
+- **Release wrap-up**: Bumped version to `0.5.35` via `scripts/release/bump-version.mjs`.
+
 ## 0.5.34
 
 - **Linked grid controls (T1)**: Added `GRID_SPEEDS`, `GRID_STEP_SECONDS`, `selectClock`, `clampTime`, `seekTargetFor`, `stepTime`, `shouldHandleGridKey`, and `createGridSync` in `src/features/grid/grid-state.js` (re-exported via `src/features/grid/index.js`). Added `#grid-timeline`, `#grid-time`, `#grid-speed`, `#grid-step-prev`, `#grid-step-next`, and approximate-step labels in `src/gui/index.html` and `src/gui/i18n.js` (`zh-CN` and `en-US`). Removed the `currentTime = 0` reset on ended videos in Play All.
