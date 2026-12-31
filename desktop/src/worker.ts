@@ -28,7 +28,7 @@ interface CoreModules {
     cloudflaredPath: string;
     port?: number;
   }) => ShareSessionLike;
-  runDoctor?: (opts: { repo: string }) => Promise<{ ok: boolean; checks?: Array<{ name: string; status: string; detail?: string }> }>;
+  runDoctor?: (opts: { repo: string }) => Promise<{ ok: boolean; checks?: Array<{ id: string; status: string; message?: string }> }>;
 }
 
 const port = (process as unknown as {
@@ -120,7 +120,7 @@ if (port) {
             if (!doc.ok) {
               const failed = (doc.checks ?? [])
                 .filter((chk) => chk.status === 'fail')
-                .map((chk) => `${chk.name}: ${chk.detail ?? 'failed'}`)
+                .map((chk) => `${chk.id}: ${chk.message ?? 'failed'}`)
                 .join('; ');
               send({
                 type: 'repo-error',

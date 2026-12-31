@@ -199,7 +199,7 @@ jobs:
             echo "videoflow@${VER} already published; skipping."
             exit 0
           fi
-          TGZ=$(ls artifacts/videoflow-*.tgz)
+          TGZ="./$(ls artifacts/videoflow-*.tgz)"
           if [[ "$TAG" == *-rc.* ]]; then
             npm publish "$TGZ" --provenance --access public --tag next
           else

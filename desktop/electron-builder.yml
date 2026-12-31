@@ -4,6 +4,7 @@ directories:
   output: release
 files:
   - dist/src/**/*
+  - preload.cjs
   - ui/**/*
   - package.json
 extraResources:

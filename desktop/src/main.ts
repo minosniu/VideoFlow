@@ -27,7 +27,7 @@ import { DesktopTray } from './tray.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const launcherPath = path.resolve(__dirname, '..', '..', 'ui', 'launcher.html');
 const launcherUrl = pathToFileURL(launcherPath).href;
-const preloadPath = path.resolve(__dirname, 'preload.js');
+const preloadPath = path.resolve(__dirname, '..', '..', 'preload.cjs');
 const workerPath = path.resolve(__dirname, 'worker.js');
 
 const coreDir = app.isPackaged
