@@ -19,8 +19,8 @@ export interface ShareStreamLike {
 }
 
 export interface ShareSignalSource {
-  on: (event: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
-  off: (event: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
+  on: (event: 'SIGINT' | 'SIGTERM' | 'SIGHUP', listener: () => void) => void;
+  off: (event: 'SIGINT' | 'SIGTERM' | 'SIGHUP', listener: () => void) => void;
 }
 
 export interface ShareDeps {
@@ -250,6 +250,7 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
   };
   signals.on('SIGINT', onSignal);
   signals.on('SIGTERM', onSignal);
+  signals.on('SIGHUP', onSignal);
 
   try {
     serverHandle = await startServerFn(repoDir, {
@@ -264,6 +265,7 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
   } catch (err) {
     signals.off('SIGINT', onSignal);
     signals.off('SIGTERM', onSignal);
+    signals.off('SIGHUP', onSignal);
     stderr.write(`Failed to start local server: ${err instanceof Error ? err.message : String(err)}\n`);
     return EXIT_CODE.GENERIC;
   }
@@ -344,6 +346,7 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
   } catch (err) {
     signals.off('SIGINT', onSignal);
     signals.off('SIGTERM', onSignal);
+    signals.off('SIGHUP', onSignal);
     await cleanup();
     stderr.write(`Failed to start cloudflared: ${err instanceof Error ? err.message : String(err)}\n`);
     return EXIT_CODE.GENERIC;
@@ -393,5 +396,6 @@ export async function runShare(opts: ShareOptions, deps: ShareDeps = {}): Promis
     if (startupTimer) clearTimeout(startupTimer);
     signals.off('SIGINT', onSignal);
     signals.off('SIGTERM', onSignal);
+    signals.off('SIGHUP', onSignal);
   }
 }

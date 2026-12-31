@@ -170,4 +170,54 @@ describe('v0.5.34 T3: vf share', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('handles SIGHUP and escalates from SIGTERM to SIGKILL after graceMs', async () => {
+    const dir = makeTempRepo();
+    const signals = new EventEmitter();
+    const killCalls: string[] = [];
+    const fakeChild = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null as number | null,
+      kill(sig: string) {
+        killCalls.push(sig);
+        if (sig === 'SIGKILL') {
+          fakeChild.exitCode = 137;
+          fakeChild.emit('exit', 137, 'SIGKILL');
+        }
+        return true;
+      },
+    });
+    try {
+      const sharePromise = runShare(
+        { repo: dir },
+        {
+          findExecutable: () => '/usr/local/bin/cloudflared',
+          stderr: { isTTY: true, write: () => {} },
+          stdout: { write: () => {} },
+          signals: signals as never,
+          startServer: (async (_repo: string, opts: { onOriginRegistrar?: (fn: (o: string) => void) => void }) => {
+            opts.onOriginRegistrar?.(() => {});
+            return {
+              url: 'http://127.0.0.1:41236',
+              port: 41236,
+              close: async () => {},
+              stopAccepting: async () => {},
+              forceCloseConnections: () => {},
+            };
+          }) as never,
+          spawn: (() => fakeChild) as never,
+          timeoutMs: 2000,
+          graceMs: 30,
+        },
+      );
+      await new Promise((r) => setTimeout(r, 10));
+      signals.emit('SIGHUP');
+      const code = await sharePromise;
+      assert.equal(code, 130);
+      assert.deepEqual(killCalls, ['SIGTERM', 'SIGKILL']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
