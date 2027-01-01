@@ -224,21 +224,29 @@ button.in-cart-drop { background: #2a1618; border-color: var(--danger); color: v
 .asset-actions { display: flex; gap: 4px; align-items: center; }
 
 #grid-panel {
-  position: relative;
+  position: fixed;
+  left: 24px;
+  right: 24px;
+  bottom: 24px;
+  z-index: 40;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  gap: 6px;
-  border-top: 2px solid var(--border);
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
   background: var(--panel);
-  padding: 8px 10px;
-  min-height: 240px;
-  max-height: 85vh;
+  box-shadow: 0 18px 56px rgba(0, 0, 0, 0.72);
+  padding: 10px 12px;
+  min-width: 420px;
+  min-height: 320px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 72px);
   overflow: auto;
-  resize: vertical;
+  resize: both;
 }
 #grid-panel[hidden] { display: none; }
-#grid-panel.rows-1 { height: clamp(320px, 50vh, 560px); }
-#grid-panel.rows-2 { height: clamp(460px, 68vh, 780px); }
+#grid-panel.rows-1 { height: clamp(380px, 60vh, 640px); }
+#grid-panel.rows-2 { height: clamp(480px, 76vh, 840px); }
 #grid-toolbar {
   position: sticky;
   top: 0;
