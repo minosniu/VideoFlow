@@ -224,18 +224,26 @@ button.in-cart-drop { background: #2a1618; border-color: var(--danger); color: v
 .asset-actions { display: flex; gap: 4px; align-items: center; }
 
 #grid-panel {
+  position: relative;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 6px;
-  border-top: 1px solid var(--border);
+  border-top: 2px solid var(--border);
   background: var(--panel);
-  padding: 6px 10px;
-  min-height: 0;
+  padding: 8px 10px;
+  min-height: 240px;
+  max-height: 85vh;
+  overflow: auto;
+  resize: vertical;
 }
 #grid-panel[hidden] { display: none; }
-#grid-panel.rows-1 { height: clamp(220px, 42vh, 380px); }
-#grid-panel.rows-2 { height: clamp(340px, 58vh, 560px); }
+#grid-panel.rows-1 { height: clamp(320px, 50vh, 560px); }
+#grid-panel.rows-2 { height: clamp(460px, 68vh, 780px); }
 #grid-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -246,8 +254,9 @@ button.in-cart-drop { background: #2a1618; border-color: var(--danger); color: v
 #grid-cells {
   display: grid;
   gap: 6px;
-  min-height: 0;
+  min-height: 180px;
   min-width: 0;
+  overflow: auto;
 }
 #grid-cells.n1 { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
 #grid-cells.n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); }
@@ -257,7 +266,7 @@ button.in-cart-drop { background: #2a1618; border-color: var(--danger); color: v
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
-  min-height: 0;
+  min-height: 180px;
   background: #000;
   border: 1px solid var(--border);
   border-radius: 6px;
