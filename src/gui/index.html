@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VideoFlow v0.5.35</title>
+  <title>VideoFlow v0.6.0</title>
   <link rel="stylesheet" href="/gui/styles.css" />
 </head>
 <body>
   <header>
     <div>
-      <strong>VideoFlow v0.5.35</strong>
+      <strong>VideoFlow v0.6.0</strong>
       <span id="header-ref" class="muted mono"></span>
       <span id="readonly-badge" class="badge warn" style="display:none;margin-left:6px;" data-i18n="readonly.badge">只读审片</span>
     </div>
@@ -795,6 +795,52 @@
       updateGridToolbar();
     });
     $('grid-close').addEventListener('click', () => clearGrid());
+    (() => {
+      const panel = $('grid-panel');
+      const toolbar = $('grid-toolbar');
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let startLeft = 0;
+      let startTop = 0;
+
+      toolbar.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target && e.target.closest && e.target.closest('button, input, select, option, a, label')) return;
+        const rect = panel.getBoundingClientRect();
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        startLeft = rect.left;
+        startTop = rect.top;
+        panel.style.left = `${rect.left}px`;
+        panel.style.top = `${rect.top}px`;
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+        toolbar.classList.add('dragging');
+        toolbar.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+
+      toolbar.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const maxLeft = Math.max(0, window.innerWidth - panel.offsetWidth);
+        const maxTop = Math.max(0, window.innerHeight - panel.offsetHeight);
+        const nextLeft = Math.min(maxLeft, Math.max(0, startLeft + (e.clientX - startX)));
+        const nextTop = Math.min(maxTop, Math.max(0, startTop + (e.clientY - startY)));
+        panel.style.left = `${nextLeft}px`;
+        panel.style.top = `${nextTop}px`;
+      });
+
+      const stopDrag = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        toolbar.classList.remove('dragging');
+        try { toolbar.releasePointerCapture(e.pointerId); } catch {}
+      };
+      toolbar.addEventListener('pointerup', stopDrag);
+      toolbar.addEventListener('pointercancel', stopDrag);
+    })();
     document.addEventListener('keydown', (e) => {
       if (shouldHandleGridKey(e, {
         dialogOpen: Boolean(($('artifact-dialog') && $('artifact-dialog').open) || ($('release-dialog') && $('release-dialog').open)),

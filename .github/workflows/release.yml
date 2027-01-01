@@ -10,7 +10,7 @@ permissions:
   id-token: write
 
 jobs:
-  release:
+  build-core:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,19 +20,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.13'
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Install system dependencies
         run: sudo apt-get update && sudo apt-get install -y git-lfs ffmpeg
 
-      - name: Verify tag matches package.json version
+      - name: Verify tag matches root and desktop versions
         run: |
-          PKG_VER=$(node -p "require('./package.json').version")
           TAG="${GITHUB_REF_NAME}"
-          if [ "$TAG" != "v${PKG_VER}" ]; then
-            echo "Tag $TAG does not match package.json version v${PKG_VER}" >&2
-            exit 1
-          fi
+          ROOT_VER=$(node -p "require('./package.json').version")
+          DESK_VER=$(node -p "require('./desktop/package.json').version")
+          DESK_LOCK_VER=$(node -p "require('./desktop/package-lock.json').version")
+          DESK_LOCK_ROOT=$(node -p "require('./desktop/package-lock.json').packages[''].version")
+          for v in "$ROOT_VER" "$DESK_VER" "$DESK_LOCK_VER" "$DESK_LOCK_ROOT"; do
+            if [ "$TAG" != "v${v}" ]; then
+              echo "Tag $TAG does not match version v${v}" >&2
+              exit 1
+            fi
+          done
 
       - name: Install npm dependencies
         run: npm ci
@@ -40,7 +44,7 @@ jobs:
       - name: Typecheck and test
         run: npm run typecheck && npm test
 
-      - name: Check and build artifacts
+      - name: Check and build core artifacts
         run: |
           node scripts/release/check-pack.mjs
           mkdir -p artifacts
@@ -50,21 +54,139 @@ jobs:
           node scripts/release/verify-skill-bundle.mjs /tmp/vf-skill-verify/videoflow
           rm -rf /tmp/vf-skill-verify
           cp scripts/install.sh scripts/install.ps1 artifacts/
-          cd artifacts && sha256sum videoflow-*.tgz videoflow-skill-*.skill install.sh install.ps1 > SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-artifacts
+          path: artifacts/*
+
+  release-desktop-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Assert arm64 runner
+        run: test "$(uname -m)" = "arm64"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13'
+
+      - name: Build root core
+        run: npm ci && npm run build
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Fetch cloudflared and stage core
+        working-directory: desktop
+        run: npm run fetch:cloudflared && npm run stage:core
+
+      - name: Build macOS arm64 DMG and ZIP
+        working-directory: desktop
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          ANY_SET=0
+          ALL_SET=1
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${!v:-}" ]; then ANY_SET=1; else ALL_SET=0; fi
+          done
+          if [ "$ANY_SET" -eq 1 ] && [ "$ALL_SET" -eq 0 ]; then
+            echo "Partial signing/notarization secrets detected; all 5 are required." >&2
+            exit 1
+          fi
+          if [ "$ANY_SET" -eq 0 ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+          fi
+          npm run build && npm run pack:mac
+
+      - name: Verify built app bundle
+        working-directory: desktop
+        run: |
+          npm run verify:app
+          codesign --verify --deep --strict release/mac-arm64/VideoFlow.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-artifacts
+          path: |
+            desktop/release/VideoFlow-*.dmg
+            desktop/release/VideoFlow-*.zip
+
+  publish:
+    needs: [build-core, release-desktop-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13'
+          registry-url: 'https://registry.npmjs.org'
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Verify exact artifact set and write single SHA256SUMS
+        run: |
+          cd artifacts
+          VER="${GITHUB_REF_NAME#v}"
+          EXPECTED=(
+            "videoflow-${VER}.tgz"
+            "videoflow-skill-v${VER}.skill"
+            "install.sh"
+            "install.ps1"
+            "VideoFlow-${VER}-arm64.dmg"
+            "VideoFlow-${VER}-arm64.zip"
+          )
+          ACTUAL_COUNT=$(find . -maxdepth 1 -type f ! -name SHA256SUMS | wc -l | tr -d ' ')
+          if [ "$ACTUAL_COUNT" -ne "${#EXPECTED[@]}" ]; then
+            echo "Expected exactly ${#EXPECTED[@]} release files, found ${ACTUAL_COUNT}" >&2
+            ls -la >&2
+            exit 1
+          fi
+          for f in "${EXPECTED[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "Missing expected release artifact: $f" >&2
+              exit 1
+            fi
+          done
+          sha256sum "${EXPECTED[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          FILES=(
+            "artifacts/videoflow-${VER}.tgz"
+            "artifacts/videoflow-skill-v${VER}.skill"
+            "artifacts/install.sh"
+            "artifacts/install.ps1"
+            "artifacts/VideoFlow-${VER}-arm64.dmg"
+            "artifacts/VideoFlow-${VER}-arm64.zip"
+            "artifacts/SHA256SUMS"
+          )
           PRERELEASE_FLAG=""
           if [[ "$TAG" == *-rc.* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/videoflow-*.tgz artifacts/videoflow-skill-*.skill artifacts/install.sh artifacts/install.ps1 artifacts/SHA256SUMS --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" artifacts/videoflow-*.tgz artifacts/videoflow-skill-*.skill artifacts/install.sh artifacts/install.ps1 artifacts/SHA256SUMS --verify-tag --title "$TAG" --generate-notes $PRERELEASE_FLAG
+            gh release create "$TAG" "${FILES[@]}" --verify-tag --title "$TAG" --generate-notes $PRERELEASE_FLAG
           fi
 
       - name: Publish to npm
@@ -72,8 +194,14 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          if npm view "videoflow@${VER}" version >/dev/null 2>&1; then
+            echo "videoflow@${VER} already published; skipping."
+            exit 0
+          fi
+          TGZ="./$(ls artifacts/videoflow-*.tgz)"
           if [[ "$TAG" == *-rc.* ]]; then
-            npm publish --provenance --access public --tag next
+            npm publish "$TGZ" --provenance --access public --tag next
           else
-            npm publish --provenance --access public
+            npm publish "$TGZ" --provenance --access public
           fi

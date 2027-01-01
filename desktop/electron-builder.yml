@@ -1,0 +1,38 @@
+appId: io.github.minosniu.videoflow
+productName: VideoFlow
+directories:
+  output: release
+files:
+  - dist/src/**/*
+  - preload.cjs
+  - ui/**/*
+  - package.json
+extraResources:
+  - from: build/core
+    to: core
+  - from: build/bin/cloudflared
+    to: bin/cloudflared
+  - from: build/licenses
+    to: licenses
+mac:
+  category: public.app-category.video
+  target:
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
+  identity: "-"
+  hardenedRuntime: false
+  artifactName: VideoFlow-${version}-${arch}.${ext}
+dmg:
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+electronFuses:
+  runAsNode: true

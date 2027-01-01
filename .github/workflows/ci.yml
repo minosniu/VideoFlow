@@ -37,3 +37,22 @@ jobs:
 
       - name: Check npm pack contents
         run: node scripts/release/check-pack.mjs
+
+  desktop:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.13'
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Typecheck and test desktop
+        working-directory: desktop
+        run: npm run build && npm run typecheck && npm test

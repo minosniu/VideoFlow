@@ -1,0 +1,22 @@
+{
+  "name": "videoflow-desktop",
+  "version": "0.6.0",
+  "private": true,
+  "description": "VideoFlow macOS desktop app (Electron wrapper around VideoFlow core)",
+  "type": "module",
+  "main": "dist/src/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test dist/test/*.test.js",
+    "stage:core": "node scripts/stage-core.mjs",
+    "fetch:cloudflared": "node scripts/fetch-cloudflared.mjs",
+    "verify:app": "node scripts/verify-app.mjs",
+    "pack:mac": "electron-builder --mac --arm64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0",
+    "typescript": "5.8.3"
+  }
+}

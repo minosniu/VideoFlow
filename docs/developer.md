@@ -177,3 +177,10 @@ Inspect `V1 → V2 → V3` and the dashed reuse edge `V1 ⇢ V3` in the browser.
 - `src/git/lfs-policy.ts` is pure (no `fs` or `git` calls) and shared by `vf init` and `vf save --paths`. `src/git/blob-sample.ts` streams at most 8192 bytes from `git cat-file blob`.
 - `vf save --paths` supports `--strict-lfs`, `--lfs-threshold`, and repeatable `--lfs-ext`. Save requires a Git version supporting `check-attr --source=<tree>`.
 - `vf init` (`src/init/*`) uses `withWriteLock` for existing repositories and `.videoflow-init.lock` for new ones, re-checks under the lock, streams SHA-256 hashes during moves, and rolls back on failure while retaining temp backups if recovery is incomplete.
+
+## v0.6.0 macOS desktop app
+
+- Desktop source lives in `desktop/` (isolated from the root `package.json`, which has zero runtime dependencies).
+- Install desktop dependencies with `cd desktop && npm ci`.
+- Build and verify: `npm run stage:core`, `npm run fetch:cloudflared` (verifies pinned SHA-256 in `desktop/cloudflared.lock.json` before extraction), `npm run build`, `npm run pack:mac`, and `npm run verify:app`.
+- `verify-app.mjs` checks `Resources/core/dist/cli.js --version`, `skill path`, bundled Node against `engines.node`, bundled `cloudflared` arm64 architecture and executable bit, and the `RunAsNode` Electron fuse.

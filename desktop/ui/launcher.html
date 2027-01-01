@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'" />
+  <title>VideoFlow</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 32px; background: #141414; color: #f2f2f2; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    .meta { color: #a0a0a0; font-size: 13px; margin-bottom: 24px; }
+    .card { border: 1px solid #333; border-radius: 10px; padding: 18px; margin-bottom: 16px; background: #1c1c1c; }
+    button { background: #2d6cdf; color: #fff; border: none; border-radius: 6px; padding: 10px 16px; font-size: 14px; cursor: pointer; margin-right: 8px; }
+    button.secondary { background: #333; }
+    ul { list-style: none; padding: 0; margin: 8px 0 0; }
+    li { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #2a2a2a; }
+    #status { color: #9fc5ff; font-size: 13px; margin-top: 12px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <h1 id="title">VideoFlow</h1>
+  <div class="meta">Local Git + Git LFS visual workspace</div>
+  <div class="card">
+    <button id="openBtn" type="button">Open Repository...</button>
+    <button id="cliBtn" type="button" class="secondary">Install vf CLI</button>
+    <div id="status"></div>
+  </div>
+  <div class="card">
+    <strong>Recent Repositories</strong>
+    <ul id="recents"></ul>
+    <div style="margin-top: 12px;">
+      <button id="clearBtn" type="button" class="secondary">Clear Recents</button>
+    </div>
+  </div>
+  <script>
+    const api = window.videoflowDesktop;
+    const statusEl = document.getElementById('status');
+    const recentsEl = document.getElementById('recents');
+    const titleEl = document.getElementById('title');
+
+    function showError(err) {
+      statusEl.textContent = err instanceof Error ? err.message : String(err);
+    }
+
+    async function refresh() {
+      if (!api) {
+        showError('Desktop preload bridge unavailable.');
+        return;
+      }
+      try {
+        const version = await api.getVersion();
+        titleEl.textContent = `VideoFlow v${version}`;
+        const status = await api.getStatus();
+        recentsEl.replaceChildren();
+        for (const item of status.recents) {
+          const li = document.createElement('li');
+          const label = document.createElement('span');
+          label.textContent = item.name;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'secondary';
+          btn.textContent = 'Open';
+          btn.addEventListener('click', async () => {
+            try {
+              const res = await api.openRecent(item.id);
+              if (res && res.error) statusEl.textContent = res.error;
+            } catch (err) {
+              showError(err);
+            }
+          });
+          li.append(label, btn);
+          recentsEl.append(li);
+        }
+      } catch (err) {
+        showError(err);
+      }
+    }
+
+    document.getElementById('openBtn').addEventListener('click', async () => {
+      if (!api) {
+        showError('Desktop preload bridge unavailable.');
+        return;
+      }
+      try {
+        const res = await api.pickRepo();
+        if (res && res.error) statusEl.textContent = res.error;
+        await refresh();
+      } catch (err) {
+        showError(err);
+      }
+    });
+    document.getElementById('cliBtn').addEventListener('click', async () => {
+      if (!api) {
+        showError('Desktop preload bridge unavailable.');
+        return;
+      }
+      try {
+        const res = await api.installCli();
+        if (res && res.message) statusEl.textContent = res.message;
+        else if (res && res.error) statusEl.textContent = res.error;
+      } catch (err) {
+        showError(err);
+      }
+    });
+    document.getElementById('clearBtn').addEventListener('click', async () => {
+      if (!api) {
+        showError('Desktop preload bridge unavailable.');
+        return;
+      }
+      try {
+        await api.clearRecents();
+        await refresh();
+      } catch (err) {
+        showError(err);
+      }
+    });
+    document.addEventListener('dragover', (e) => {
+      e.preventDefault();
+    });
+    document.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      if (!api) {
+        showError('Desktop preload bridge unavailable.');
+        return;
+      }
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (!file) return;
+      try {
+        const res = await api.openDropped(file);
+        if (res && res.error) statusEl.textContent = res.error;
+        await refresh();
+      } catch (err) {
+        showError(err);
+      }
+    });
+    void refresh();
+  </script>
+</body>
+</html>

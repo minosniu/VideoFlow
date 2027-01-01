@@ -35,3 +35,11 @@ Maintainer runbook for publishing `videoflow` to npm and attaching release artif
    - Merge the PR into `main`.
    - Tag `vX.Y.Z` on `main` and push the tag.
    - Confirm GitHub Release lists `videoflow-X.Y.Z.tgz`, `videoflow-skill-vX.Y.Z.skill`, `install.sh`, `install.ps1`, and `SHA256SUMS`, and npm `latest` points to `X.Y.Z`.
+
+## v0.6.0 macOS desktop release artifacts
+
+- Additional release assets: `VideoFlow-<version>-arm64.dmg` and `VideoFlow-<version>-arm64.zip` (built on `macos-14` arm64).
+- Tag verification checks `package.json`, `desktop/package.json`, `desktop/package-lock.json` (`version` and `packages[""].version`).
+- Default macOS builds use ad-hoc signing (`identity: "-"`, `Signature=adhoc`). If any of the 5 Apple signing/notarization secrets is set, all 5 are required.
+- The `publish` job verifies the exact 6 release files (no stray files) before generating a single `SHA256SUMS` and uploading to GitHub Release.
+- Release-candidate (`-rc.N`) builds must be accepted on a real Apple Silicon Mac before bumping to the final version.
