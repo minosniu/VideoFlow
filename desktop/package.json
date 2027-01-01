@@ -1,6 +1,6 @@
 {
   "name": "videoflow-desktop",
-  "version": "0.6.0-rc.1",
+  "version": "0.6.0",
   "private": true,
   "description": "VideoFlow macOS desktop app (Electron wrapper around VideoFlow core)",
   "type": "module",

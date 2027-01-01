@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0-rc.1
+## 0.6.0
 
 - **Reusable share session (T1)**: Extracted `startShareSession(opts, deps): ShareSession` from `runShare()` in `src/service/share.ts` with redacted diagnostics, idempotent concurrent `stop()`, cancellation before ready, and `test/v060-share-session.test.ts` + `test/fixtures/fake-cloudflared.sh`.
 - **Version bump plumbing (T0)**: Extended `scripts/release/bump-version.mjs`, `test/version.test.ts`, and `test/bump-version.test.ts` to cover `desktop/package.json` and `desktop/package-lock.json` alongside root `package.json`, `package-lock.json`, and `src/gui/index.html`. Fixed baseline README token and link checks in `README.md` and `README-zh-CN.md`.
